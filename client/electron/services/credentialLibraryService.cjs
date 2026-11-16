@@ -452,9 +452,18 @@ function createCredentialLibraryService({ app, db }) {
     };
   }
 
-  /** 将数据库相对路径解析到资信库目录内。 */
+  /** 将数据库相对路径解析到资信库目录内；拒绝跳出根目录的路径。 */
   function resolveStoredPath(relativePath) {
-    return path.join(rootDir, ...String(relativePath || '').split('/').filter(Boolean));
+    const parts = String(relativePath || '').split(/[/\\]/).filter(Boolean);
+    if (parts.some((part) => part === '.' || part === '..')) {
+      throw new Error('非法资信库图片路径');
+    }
+    const baseDir = path.resolve(rootDir);
+    const resolved = path.resolve(baseDir, ...parts);
+    if (resolved !== baseDir && !resolved.startsWith(`${baseDir}${path.sep}`)) {
+      throw new Error('非法资信库图片路径');
+    }
+    return resolved;
   }
 
   /** 清理已从数据库移除的原图文件。 */

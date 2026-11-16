@@ -117,9 +117,19 @@ function createTechnicalPlanExport({ technicalPlanStore, templateStore, agentSer
       // 目录在第一个目录生成小节处按实际页码生成；目录页只允许一个，老项目多出的保留待填写提示。
       const tocItems = entries.filter(({ item }) => !item.children?.length && item.content_mode === 'directory-generate').map(({ item }) => item);
       const tocId = tocItems[0]?.id;
-      // 前置页：目录生成小节是一级节点时，它之前的一级节点（含子树）和它自己是封面等前置页，不编号；
+      // 前置页：目录生成小节所属一级节点（自身或祖先）及其之前的一级节点（含子树）是封面等前置页，不编号；
       // 其余节点的导出编号首段减去前置页个数，商务章节和 AI 标题统一使用，软件内目录编号不变。目录标题始终不编号。
-      const tocTopIndex = entries.findIndex(({ item, level }) => level === 1 && item.id === tocId);
+      // 旧逻辑只认“目录生成”本身为一级节点；嵌套在子目录时 tocTopIndex 会得到 -1，封面仍被编号。
+      const tocEntryIndex = tocId ? entries.findIndex(({ item }) => item.id === tocId) : -1;
+      let tocTopIndex = -1;
+      if (tocEntryIndex >= 0) {
+        for (let index = tocEntryIndex; index >= 0; index -= 1) {
+          if (entries[index].level === 1) {
+            tocTopIndex = index;
+            break;
+          }
+        }
+      }
       const frontCount = entries.slice(0, tocTopIndex + 1).filter(({ level }) => level === 1).length;
       const exportNumbers = entries.map(({ item }, index) => {
         if (index <= tocTopIndex || item.id === tocId) return '';

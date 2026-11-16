@@ -31,3 +31,10 @@ After import, the `upstream` remote points at the official GitHub repository for
 git remote add upstream https://github.com/FB208/OpenBidKit_Yibiao.git
 git fetch upstream main
 ```
+
+## Local desktop-client patches since import
+
+Small verified fixes applied on top of the imported SHA (see git history for details):
+
+1. Nested `directory-generate` TOC front-matter export numbering in `client/electron/services/technicalPlanExport.cjs`.
+2. Credential-library stored-path containment in `client/electron/services/credentialLibraryService.cjs` (delete/resolve path hardening; asset protocol already contained paths).
