@@ -1,6 +1,7 @@
 const fs = require('fs');
-const path = require('path');
+const http = require('http');
 const https = require('https');
+const path = require('path');
 const AdmZip = require('adm-zip');
 const { createPluginContext } = require('./pluginContext.cjs');
 
@@ -307,43 +308,74 @@ class PluginService {
   }
 
   /**
-   * 下载插件
+   * 下载插件；跟随相对/绝对重定向，仅接受 2xx，并在写盘失败时清理临时文件。
    */
   async downloadPlugin(releaseUrl) {
     const tempDir = path.join(this.app.getPath('temp'), 'yibiao-plugins');
     fs.mkdirSync(tempDir, { recursive: true });
-    
-    const fileName = path.basename(new URL(releaseUrl).pathname);
+
+    const fileName = path.basename(new URL(releaseUrl).pathname) || `plugin-${Date.now()}.zip`;
     const zipPath = path.join(tempDir, fileName);
-    
-    return new Promise((resolve, reject) => {
-      const file = fs.createWriteStream(zipPath);
-      
-      https.get(releaseUrl, (response) => {
-        if (response.statusCode === 302 || response.statusCode === 301) {
-          // 处理重定向
-          https.get(response.headers.location, (redirectResponse) => {
-            redirectResponse.pipe(file);
-            file.on('finish', () => {
-              file.close();
-              resolve(zipPath);
-            });
-          }).on('error', (err) => {
-            fs.unlinkSync(zipPath);
-            reject(err);
-          });
-        } else {
-          response.pipe(file);
-          file.on('finish', () => {
-            file.close();
+
+    const download = (url, redirectsLeft = 5) => new Promise((resolve, reject) => {
+      let target;
+      try {
+        target = new URL(url);
+      } catch {
+        reject(new Error('插件下载地址无效'));
+        return;
+      }
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+        reject(new Error(`不支持的插件下载协议：${target.protocol}`));
+        return;
+      }
+
+      const transport = target.protocol === 'http:' ? http : https;
+      const request = transport.get(target, { headers: { 'User-Agent': 'yibiao-client' } }, (response) => {
+        if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+          response.resume();
+          if (redirectsLeft <= 0) {
+            reject(new Error('插件下载重定向过多'));
+            return;
+          }
+          download(new URL(response.headers.location, target).toString(), redirectsLeft - 1).then(resolve, reject);
+          return;
+        }
+
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          response.resume();
+          reject(new Error(`插件下载失败：HTTP ${response.statusCode}`));
+          return;
+        }
+
+        const file = fs.createWriteStream(zipPath);
+        const fail = (error) => {
+          response.destroy();
+          file.destroy();
+          fs.rmSync(zipPath, { force: true });
+          reject(error);
+        };
+        file.on('error', fail);
+        response.on('error', fail);
+        response.pipe(file);
+        file.on('finish', () => {
+          file.close((closeError) => {
+            if (closeError) {
+              fs.rmSync(zipPath, { force: true });
+              reject(closeError);
+              return;
+            }
             resolve(zipPath);
           });
-        }
-      }).on('error', (err) => {
-        fs.unlinkSync(zipPath);
-        reject(err);
+        });
+      });
+      request.on('error', (error) => {
+        fs.rmSync(zipPath, { force: true });
+        reject(error);
       });
     });
+
+    return download(releaseUrl);
   }
 
   /**
@@ -363,12 +395,21 @@ class PluginService {
   }
 
   /**
-   * 解压插件
+   * 解压插件；先校验条目路径，拒绝跳出目标目录的 zip-slip 条目。
    */
   async extractPlugin(zipPath, targetDir) {
     try {
       const zip = new AdmZip(zipPath);
-      zip.extractAllTo(targetDir, true);
+      const baseDir = path.resolve(targetDir);
+      fs.mkdirSync(baseDir, { recursive: true });
+      for (const entry of zip.getEntries()) {
+        const entryName = String(entry.entryName || '');
+        const destination = path.resolve(baseDir, entryName);
+        if (destination !== baseDir && !destination.startsWith(`${baseDir}${path.sep}`)) {
+          throw new Error(`插件压缩包包含非法路径：${entryName}`);
+        }
+      }
+      zip.extractAllTo(baseDir, true);
     } catch (error) {
       throw new Error(`解压失败: ${error.message}`);
     }

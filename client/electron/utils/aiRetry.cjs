@@ -85,6 +85,17 @@ function isFetchNetworkError(error) {
   });
 }
 
+// Chromium/undici 永久拒绝的地址问题，重试无意义（例如自定义 Base URL 使用 6666 等坏端口）。
+function isPermanentNetworkError(error) {
+  return walkErrorChain(error, (item) => {
+    const message = String(item?.message || '').toLowerCase();
+    const code = String(item?.code || '').toUpperCase();
+    return message.includes('bad port')
+      || message.includes('invalid url')
+      || code === 'ERR_INVALID_URL';
+  });
+}
+
 function markAiRequestError(error, options = {}) {
   const target = error instanceof Error ? error : new Error(String(error || 'AI 请求失败'));
   target.isAiRequestError = true;
@@ -118,6 +129,10 @@ function copyAiRequestErrorMeta(source, target) {
 
 function isRetryableAiRequestError(error) {
   if (!error || error?.code === 'AI_QUEUE_SCOPE_PAUSED') {
+    return false;
+  }
+
+  if (isPermanentNetworkError(error)) {
     return false;
   }
 

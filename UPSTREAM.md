@@ -38,3 +38,6 @@ Small verified fixes applied on top of the imported SHA (see git history for det
 
 1. Nested `directory-generate` TOC front-matter export numbering in `client/electron/services/technicalPlanExport.cjs`.
 2. Credential-library stored-path containment in `client/electron/services/credentialLibraryService.cjs` (delete/resolve path hardening; asset protocol already contained paths).
+3. Plugin install hardening in `client/electron/services/pluginService.cjs`: reject non-2xx downloads, follow relative redirects, guard zip-slip on extract.
+4. Permanent Fetch failures such as undici `bad port` are non-retryable in `client/electron/utils/aiRetry.cjs`.
+5. `technical-plan:save-outline-selection` IPC now confirms via `taskService` (same as preload), instead of only writing the store.
