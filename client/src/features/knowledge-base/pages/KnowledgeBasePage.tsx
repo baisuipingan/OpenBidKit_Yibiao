@@ -781,12 +781,14 @@ function KnowledgeBasePage() {
       if (deleteConfirm.type === 'folder') {
         const { folderId } = deleteConfirm;
         const result = await window.yibiao?.knowledgeBase.deleteFolder(folderId);
-        const folders = index.folders.filter((item) => item.id !== folderId);
-        const documents = index.documents.filter((document) => document.folder_id !== folderId);
-        setIndex({ folders, documents });
-        if (activeFolderId === folderId) {
-          setActiveFolderId(folders[0]?.id || '');
-        }
+        let nextActiveFolderId = activeFolderId;
+        setIndex((prev) => {
+          const folders = prev.folders.filter((item) => item.id !== folderId);
+          const documents = prev.documents.filter((document) => document.folder_id !== folderId);
+          if (activeFolderId === folderId) nextActiveFolderId = folders[0]?.id || '';
+          return { folders, documents };
+        });
+        if (nextActiveFolderId !== activeFolderId) setActiveFolderId(nextActiveFolderId);
         setViewer((prev) => (prev?.document.folder_id === folderId ? null : prev));
         showToast(result?.message || '文件夹已删除', 'success');
       } else {

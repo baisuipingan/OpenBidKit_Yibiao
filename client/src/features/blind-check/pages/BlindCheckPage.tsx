@@ -115,10 +115,13 @@ export default function BlindCheckPage() {
   const checkStatusRef = useRef<string | undefined>(undefined);
   const saveSequenceRef = useRef(0);
 
-  const applyState = useCallback((state: BlindCheckWorkspaceState) => {
-    setStep(state.step);
-    setPresetTab(state.presetTab);
-    setResultTab(state.resultTab);
+  const applyState = useCallback((state: BlindCheckWorkspaceState, options: { syncViewState?: boolean } = {}) => {
+    const syncViewState = options.syncViewState !== false;
+    if (syncViewState) {
+      setStep(state.step);
+      setPresetTab(state.presetTab);
+      setResultTab(state.resultTab);
+    }
     setFile(state.file);
     setPresetId(state.presetId);
     setUseCredentialWords(state.useCredentialWords);
@@ -173,7 +176,7 @@ export default function BlindCheckPage() {
         applyState(state);
 
         unsubscribe = window.yibiao.tasks.onTaskEvent((event) => {
-          if (event.blindCheck) applyState(event.blindCheck);
+          if (event.blindCheck) applyState(event.blindCheck, { syncViewState: false });
           const patch = event.blindCheckPatch;
           if (!patch) return;
           if (Object.prototype.hasOwnProperty.call(patch, 'checkTask')) setCheckTask(patch.checkTask);
@@ -233,7 +236,7 @@ export default function BlindCheckPage() {
     void Promise.all([window.yibiao.blindCheck.listPresets(), window.yibiao.blindCheck.loadState()])
       .then(([presetList, state]) => {
         setPresets(presetList);
-        applyState(state);
+        applyState(state, { syncViewState: false });
         setPresetTab('source');
         showToast(extractionTask.logs.at(-1) || '已从招标文件生成预设', extractionTask.stats?.unverified || extractionTask.stats?.omissions || extractionTask.stats?.fewFields ? 'info' : 'success');
       })
@@ -246,7 +249,7 @@ export default function BlindCheckPage() {
     checkStatusRef.current = checkTask?.status;
     if (previous !== 'running' || !checkTask || checkTask.status === 'running') return;
     void window.yibiao.blindCheck.loadState()
-      .then(applyState)
+      .then((state) => applyState(state, { syncViewState: false }))
       .catch((error) => showToast(errorMessage(error, '读取暗标检查结果失败'), 'error'));
   }, [applyState, checkTask, showToast]);
 

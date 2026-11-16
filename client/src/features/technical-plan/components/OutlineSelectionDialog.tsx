@@ -85,7 +85,7 @@ function OutlineSelectionDialog({
     setItems(selection.items);
     setSelectedIds(selection.selected_ids);
     interactionReportedRef.current = false;
-  }, [open]);
+  }, [open, selection]);
 
   useEffect(() => {
     if (!selection.auto_answer_at) {

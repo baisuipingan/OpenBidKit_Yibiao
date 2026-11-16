@@ -378,7 +378,10 @@ function OutlineEditPage({
       setSelectionDialogOpen(false);
       return;
     }
-    setSelectionDialogOpen(true);
+    // 任务切换时先关再开，迫使对话框按新的 selection 重同步草稿。
+    setSelectionDialogOpen(false);
+    const frame = window.requestAnimationFrame(() => setSelectionDialogOpen(true));
+    return () => window.cancelAnimationFrame(frame);
   }, [awaitingOutlineSelection, task?.task_id]);
 
   useEffect(() => {

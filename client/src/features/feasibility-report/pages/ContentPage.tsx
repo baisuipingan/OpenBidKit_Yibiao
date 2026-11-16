@@ -165,8 +165,9 @@ function ContentPage({
   );
 
   useEffect(() => {
-    if (!selectedItemId && leaves[0]) setSelectedItemId(leaves[0].id);
-  }, [leaves, selectedItemId]);
+    const validIds = new Set(leaves.map((item) => item.id));
+    setSelectedItemId((prev) => (prev && validIds.has(prev) ? prev : leaves[0]?.id || ''));
+  }, [leaves]);
 
   useEffect(() => {
     window.yibiao?.config.load()

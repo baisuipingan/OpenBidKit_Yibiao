@@ -138,9 +138,10 @@ function OutlinePage({
 
   useEffect(() => {
     const ids = outlineData?.outline ? collectIds(outlineData.outline) : [];
+    const validIds = new Set(ids);
     setExpandedItems(new Set(ids));
-    if (!selectedItemId && ids[0]) setSelectedItemId(ids[0]);
-  }, [outlineData, selectedItemId]);
+    setSelectedItemId((prev) => (prev && validIds.has(prev) ? prev : ids[0] || ''));
+  }, [outlineData]);
 
   useEffect(() => {
     if (!running) return;

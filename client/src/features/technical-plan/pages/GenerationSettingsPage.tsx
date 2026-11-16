@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { AppDialog, AppSwitch, isLibreOfficeRequiredMessage, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
 import type { ImageModelStatus, OutlineExpansionMode, OutlineMode, OutlineWordControlOptions } from '../../../shared/types';
 import type { ExportTemplateRecord, ExportTemplateScope } from '../../../shared/types/exportFormat';
@@ -271,6 +271,7 @@ function GenerationSettingsPage({
   const [knowledgeIndex, setKnowledgeIndex] = useState<KnowledgeBaseIndex>(emptyKnowledgeIndex);
   const [loadingKnowledge, setLoadingKnowledge] = useState(false);
   const [knowledgeSaving, setKnowledgeSaving] = useState(false);
+  const knowledgeSavingRef = useRef(false);
   const [globalFactsModeBusy, setGlobalFactsModeBusy] = useState(false);
   const [exportTemplateBusy, setExportTemplateBusy] = useState(false);
   const [exportTemplateScopeBusy, setExportTemplateScopeBusy] = useState(false);
@@ -521,12 +522,13 @@ function GenerationSettingsPage({
 
   // 保存目录与正文生成共用的参考知识库。
   const saveReferenceKnowledgeDocumentIds = async (nextDocumentIds: string[]) => {
-    if (generationConfigLocked || knowledgeSaving) return;
+    if (generationConfigLocked || knowledgeSavingRef.current) return;
     const unchanged = nextDocumentIds.length === referenceKnowledgeDocumentIds.length
       && nextDocumentIds.every((documentId, index) => documentId === referenceKnowledgeDocumentIds[index]);
     setDraftKnowledgeDocumentIds(nextDocumentIds);
     if (unchanged) return;
     try {
+      knowledgeSavingRef.current = true;
       setKnowledgeSaving(true);
       await onReferenceKnowledgeDocumentIdsChange(nextDocumentIds);
       showToast('保存成功', 'success');
@@ -534,6 +536,7 @@ function GenerationSettingsPage({
       setDraftKnowledgeDocumentIds(referenceKnowledgeDocumentIds);
       showToast(error instanceof Error ? error.message : '保存参考知识库失败', 'error');
     } finally {
+      knowledgeSavingRef.current = false;
       setKnowledgeSaving(false);
     }
   };
@@ -603,7 +606,7 @@ function GenerationSettingsPage({
     }
   };
 
-  // 改为 0 时关闭全部生图方式；从 0（或无任何生图方式）改为非 0 时恢复默认开启；非 0 档位之间切换保留用户已选的生图方式。
+  // 改为 0 时关闭全部生图方式与版式；从 0（或无任何生图方式）改为非 0 时恢复默认开启；非 0 档位之间切换保留用户已选的生图方式与版式。
   const changeImageQuantity = (imageQuantity: ContentImageQuantity) => {
     const enabled = imageQuantity > 0;
     const restoreDefaults = draftIllustrationOptions.imageQuantity <= 0 || !(draftIllustrationOptions.useAiImages
@@ -615,10 +618,10 @@ function GenerationSettingsPage({
       useAiImages: enabled && (restoreDefaults ? imageModelAvailable : draftIllustrationOptions.useAiImages),
       useMermaidImages: enabled && (restoreDefaults || draftIllustrationOptions.useMermaidImages),
       useHtmlImages: enabled && (restoreDefaults || draftIllustrationOptions.useHtmlImages),
-      useSingleImageLayout: true,
-      useImageTextLayout: true,
-      useThreeImagesLayout: true,
-      useFourImagesLayout: true,
+      useSingleImageLayout: enabled && (restoreDefaults ? true : draftIllustrationOptions.useSingleImageLayout),
+      useImageTextLayout: enabled && (restoreDefaults ? true : draftIllustrationOptions.useImageTextLayout),
+      useThreeImagesLayout: enabled && (restoreDefaults ? true : draftIllustrationOptions.useThreeImagesLayout),
+      useFourImagesLayout: enabled && (restoreDefaults ? true : draftIllustrationOptions.useFourImagesLayout),
     });
   };
 

@@ -41,3 +41,4 @@ Small verified fixes applied on top of the imported SHA (see git history for det
 3. Plugin install hardening in `client/electron/services/pluginService.cjs`: reject non-2xx downloads, follow relative redirects, guard zip-slip on extract.
 4. Permanent Fetch failures such as undici `bad port` are non-retryable in `client/electron/utils/aiRetry.cjs`.
 5. `technical-plan:save-outline-selection` IPC now confirms via `taskService` (same as preload), instead of only writing the store.
+6. Renderer fixes: feasibility outline/content selection revalidation; preserve illustration layout toggles when changing配图比例; knowledge folder delete uses functional state; knowledge reference save race guard; blind-check task updates skip UI step reset; outline selection dialog resyncs on task/selection change.
