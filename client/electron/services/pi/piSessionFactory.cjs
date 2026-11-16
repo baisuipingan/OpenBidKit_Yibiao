@@ -61,12 +61,12 @@ async function createPiSession({ workspaceDir, sessionsDir, sessionFile, environ
     allowModelNetwork: false,
   });
   modelRuntime.registerProvider('yibiao', {
-    name: 'Yibiao AI',
+    name: '标书工作台 AI',
     baseUrl: `${proxyInfo.baseUrl}/v1`,
     api: 'openai-completions',
     models: [{
       id: 'default',
-      name: 'Yibiao Current Text Model',
+      name: '标书工作台 Current Text Model',
       reasoning: false,
       input: ['text'],
       contextWindow: normalizeContextLimit(config.context_length_limit),

@@ -285,21 +285,3 @@ export function trackConfigUsage(payload: ConfigUsagePayload = {}, config?: Clie
     .catch(() => send(null));
 }
 
-export function trackResourceClick(resourceKey: string) {
-  const key = resourceKey.trim();
-  if (!/^[a-zA-Z0-9._:-]{1,80}$/.test(key)) return;
-
-  sendAnalytics('resource_click', 'resources', { resource_key: key });
-}
-
-export function trackAdClick(adKey: string) {
-  const key = adKey.trim();
-  if (!/^[a-zA-Z0-9._:-]{1,120}$/.test(key)) return;
-
-  sendAnalytics('ad_click', 'sidebar', { ad_key: key });
-}
-
-// 公告弹窗每次打开都上报，不参与页面切换去重。
-export function trackNoticeBoardOpen() {
-  sendAnalytics('page_view', 'notice');
-}

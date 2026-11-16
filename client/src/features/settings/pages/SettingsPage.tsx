@@ -59,7 +59,7 @@ function getLicenseSourceLabel(status: LicenseRuntimeStatus | null) {
 }
 
 const textModelProviders: Array<{ value: TextModelProvider; label: string }> = [
-  { value: 'official', label: '易标官方API' },
+  { value: 'official', label: '标书工作台官方API' },
   { value: 'jinlong', label: '金龙中转站【推荐】' },
   { value: 'volcengine', label: '火山方舟' },
   { value: 'deepseek', label: 'DeepSeek' },
@@ -208,7 +208,7 @@ function textProfileFromState(textModel: SettingsPageState['textModel']): TextMo
 }
 
 const imageProviders: Array<{ value: ImageModelProvider; label: string }> = [
-  { value: 'official', label: '易标官方API' },
+  { value: 'official', label: '标书工作台官方API' },
   { value: 'jinlong', label: '金龙中转站【推荐】' },
   { value: 'volcengine', label: '火山方舟' },
   { value: 'google-ai-studio', label: 'Google AI Studio' },
@@ -382,7 +382,7 @@ const imageProviderApiKeyUrls: Record<ImageModelProvider, string> = {
 };
 
 const imageProviderLabels: Record<ImageModelProvider, string> = {
-  official: '易标官方API',
+  official: '标书工作台官方API',
   jinlong: '金龙中转站',
   volcengine: '火山方舟',
   'google-ai-studio': 'Google AI Studio',
@@ -2647,6 +2647,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             </article>
             <article className="about-info-card about-links-card">
               <span>信息与授权</span>
+              <p className="about-attribution">基于 OpenBidKit 开源项目</p>
               <ul className="about-links-list">
                 <li className="about-links-item">
                   <span className="about-links-label">GitHub 仓库</span>

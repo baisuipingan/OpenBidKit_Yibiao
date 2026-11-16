@@ -44,7 +44,7 @@ const ANALYTICS_PROJECT_NAME = 'yibiao-client';
 const MODEL_INFO_ENDPOINT = 'https://analytics.agnet.top/model-info';
 const OPENAI_IMAGE_PROVIDER_META = {
   official: {
-    label: '易标官方API',
+    label: '标书工作台官方API',
     defaultBaseUrl: 'https://v3.yibiao.pro/qhp-ai/anonymous/openai/v1',
     logProvider: 'official',
     modelLabel: '生图模型名称',
@@ -1727,7 +1727,7 @@ async function testOpenAICompatibleImageModel(app, config, provider) {
   const requestBody = createOpenAICompatibleImageRequestBody(
     provider,
     imageConfig,
-    '大字报，内容是“易标AI老好了”',
+    '大字报，内容是“标书工作台真好用”',
   );
 
   try {
@@ -1838,7 +1838,7 @@ async function testGoogleImageModel(app, config) {
   const requestMode = normalizeImageRequestMode(imageConfig);
   const requestId = createRequestId();
   const logTitle = 'AI生图测试-Google AI Studio';
-  const requestBody = createGoogleImageRequestBody('大字报，内容是“易标AI老好了”', normalizeGoogleImageSize(imageConfig));
+  const requestBody = createGoogleImageRequestBody('大字报，内容是“标书工作台真好用”', normalizeGoogleImageSize(imageConfig));
   const url = createGoogleImageUrl(baseUrl, imageConfig.model_name, requestMode);
   let responseData = null;
 
@@ -2541,7 +2541,7 @@ async function generateComfyUIImage(app, config, request) {
 async function testComfyUIImageModel(app, config) {
   const testRequest = {
     title: '测试',
-    prompt: '大字报，内容是"易标AI老好了"',
+    prompt: '大字报，内容是"标书工作台真好用"',
   };
   const { image, workflow_source: workflowSource } = await runComfyUIImageGeneration(app, config, testRequest, {
     returnRawImage: true,

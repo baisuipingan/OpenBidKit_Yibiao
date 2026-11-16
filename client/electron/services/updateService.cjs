@@ -35,7 +35,7 @@ function clearManualUpdateDownloads(app) {
         if (Number(partialMatch[1]) !== process.pid) fs.rmSync(path.join(updatesDir, entry.name), { force: true });
         continue;
       }
-      const match = /^Yibiao-(.+?)-(?:win-x64\.exe|mac-(?:x64|arm64)\.dmg)$/i.exec(entry.name);
+      const match = /^BidWorkbench-(.+?)-(?:win-x64\.exe|mac-(?:x64|arm64)\.dmg)$/i.exec(entry.name);
       if (!match || compareVersions(match[1], app.getVersion()) > 0) continue;
       fs.rmSync(path.join(updatesDir, entry.name), { force: true });
     }
@@ -353,7 +353,7 @@ function sanitizeDownloadFileName(fileName, fallback) {
 
 function getManualUpdateDownloadPath(app, release, file) {
   const platformSuffix = process.platform === 'win32' ? 'win-x64.exe' : `mac-${getMacUpdateArch()}.dmg`;
-  const fallbackName = `Yibiao-${release.version || 'update'}-${platformSuffix}`;
+  const fallbackName = `BidWorkbench-${release.version || 'update'}-${platformSuffix}`;
   const fileName = sanitizeDownloadFileName(file?.name, fallbackName);
   return path.join(app.getPath('userData'), 'updates', fileName);
 }

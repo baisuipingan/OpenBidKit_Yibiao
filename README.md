@@ -1,4 +1,4 @@
-# 易标投标工具箱 - AI智能标书写作助手
+# 标书工作台 - AI智能标书写作助手
 
 <p align="center">
   <strong>简体中文</strong> | <a href="./README.en.md">English</a>
@@ -28,7 +28,7 @@
 <p align="left">
   <strong>🚀 开箱即用-开源免费AI标书编写工具</strong>
   <br>
-  易标投标工具箱是一款面向招投标场景的智能标书制作工具，完全开源，包括AI生成技术方案、图文生成、商务标、企业知识库管理、标书查重、废标项检查、标讯等，更多功能还在开发中。
+  标书工作台是一款面向招投标场景的智能标书制作工具，基于 OpenBidKit 开源项目，包括AI生成技术方案、图文生成、商务标、企业知识库管理、标书查重、废标项检查、标讯等，更多功能还在开发中。
   <br>
   支持OpenAI like模式的所有AI api，也支持ollama、lm studio等接入本地模型。
   <br>
@@ -205,7 +205,7 @@ npm run dist:mac    # macOS Intel / Apple Silicon DMG 和 ZIP
 ### 🏗️ 项目结构
 
 ```
-易标投标工具箱/
+标书工作台/
 ├── client/                    # Electron 桌面客户端
 │   ├── electron/              # Main、Preload、IPC 与本地服务
 │   ├── src/                   # Renderer 应用源码

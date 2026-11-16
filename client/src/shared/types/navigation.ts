@@ -7,7 +7,6 @@ export type SectionId =
   | 'credential-library'
   | 'image-knowledge-base'
   | 'resource-download'
-  | 'resources'
   | 'bid-check'
   | 'duplicate-check'
   | 'rejection-check'

@@ -10,7 +10,7 @@ async function invokeOfficialAccount(action, ...args) {
 }
 
 const bridge = {
-  appName: '易标投标工具箱',
+  appName: '标书工作台',
   platform: process.platform,
   getVersion: () => ipcRenderer.invoke('app:get-version'),
   getGpuHardwareAccelerationStatus: () => ipcRenderer.invoke('app:get-gpu-hardware-acceleration-status'),

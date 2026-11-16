@@ -1635,6 +1635,10 @@ fieldset.settings-list {
   line-height: 1.7;
 }
 
+.about-attribution {
+  margin: 0 0 4px;
+}
+
 .about-links-list {
   display: grid;
   gap: 0;

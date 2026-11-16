@@ -1,5 +1,8 @@
-import type { AppMenuItem, SectionId } from '../shared/types/navigation';
-import { githubStarNotice } from '../shared/ui/useNoticeToast';
+import type { AppMenuItem, AppMenuNotice, SectionId } from '../shared/types/navigation';
+
+const comingSoonNotice: AppMenuNotice = {
+  message: '该功能仍在开发中，敬请期待。',
+};
 
 export const appMenuItems: AppMenuItem[] = [
   {
@@ -49,7 +52,7 @@ export const appMenuItems: AppMenuItem[] = [
         label: '图片知识库',
         description: '管理图片素材、图示和视觉参考资料',
         icon: 'file',
-        notice: githubStarNotice,
+        notice: comingSoonNotice,
       },
     ],
   },
@@ -81,14 +84,14 @@ export const appMenuItems: AppMenuItem[] = [
         label: 'AI评标',
         description: '模拟AI评标，对标书进行打分，出具评标报告',
         icon: 'tool',
-        notice: githubStarNotice,
+        notice: comingSoonNotice,
       },
     ],
   },
   {
     id: 'resource-download',
     label: '其他功能',
-    description: '实用工具、插件扩展与投标资料下载',
+    description: '实用工具与插件扩展',
     children: [
       {
         id: 'dual-layer-pdf',
@@ -101,12 +104,6 @@ export const appMenuItems: AppMenuItem[] = [
         label: '插件管理',
         description: '安装和管理插件，扩展软件功能',
         icon: 'code',
-      },
-      {
-        id: 'resources',
-        label: '精选资源',
-        description: '投标相关资料、工具下载',
-        icon: 'export',
       },
     ],
   },

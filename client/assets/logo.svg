@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="标书工作台">
+  <defs>
+    <linearGradient id="bg" x1="32" y1="28" x2="224" y2="228" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1F6FE5"/>
+      <stop offset="1" stop-color="#0E4DB5"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <rect x="58" y="46" width="140" height="164" rx="18" fill="#FFFFFF" opacity="0.96"/>
+  <path d="M86 78h84M86 108h84M86 138h58" stroke="#1F6FE5" stroke-width="12" stroke-linecap="round"/>
+  <circle cx="176" cy="168" r="28" fill="#0E4DB5"/>
+  <path d="M166 168h20M176 158v20" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+</svg>

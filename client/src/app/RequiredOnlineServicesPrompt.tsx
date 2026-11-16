@@ -47,7 +47,7 @@ function RequiredOnlineServicesPrompt() {
             ))}
           </ul>
           <p className="required-online-services-offline-note">
-            如需内网使用，请联系作者购买离线包
+            如需在内网环境使用，请确认相关联网服务可用后再重试。
           </p>
           <div className="content-regenerate-actions">
             <button type="button" className="primary-action" onClick={() => setUnavailableServices([])}>我知道了</button>

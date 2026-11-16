@@ -256,7 +256,7 @@ async function createDualLayerPdfWriter(outputPath) {
     const outlineObject = await writeOutline(outline);
     await writeObject(OBJ_PAGES, `<< /Type /Pages /Count ${pageObjects.length} /Kids [${pageObjects.map((number) => `${number} 0 R`).join(' ')}] >>`);
     await writeObject(OBJ_CATALOG, `<< /Type /Catalog /Pages ${OBJ_PAGES} 0 R${outlineObject ? ` /Outlines ${outlineObject} 0 R /PageMode /UseOutlines` : ''} >>`);
-    await writeObject(OBJ_INFO, `<< /Producer (OpenBidKit Yibiao)${title ? ` /Title ${unicodeString(title)}` : ''} >>`);
+    await writeObject(OBJ_INFO, `<< /Producer (标书工作台)${title ? ` /Title ${unicodeString(title)}` : ''} >>`);
 
     const xrefPosition = position;
     const lines = [`xref\n0 ${nextObject}\n`, '0000000000 65535 f \n'];
