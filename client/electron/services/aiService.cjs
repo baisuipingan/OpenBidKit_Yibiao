@@ -39,9 +39,9 @@ const MULTIMODAL_IMAGE_MAX_EDGE = 2048;
 const MULTIMODAL_IMAGE_JPEG_QUALITY = 85;
 
 const IMAGE_MODEL_TEST_TIMEOUT_MESSAGE = '生图模型测试超时，请检查 Base URL、API Key 或模型名称';
-const ANALYTICS_ENDPOINT = 'https://analytics.agnet.top/track';
+const ANALYTICS_ENDPOINT = 'https://analytics.editor.vip/track';
 const ANALYTICS_PROJECT_NAME = 'yibiao-client';
-const MODEL_INFO_ENDPOINT = 'https://analytics.agnet.top/model-info';
+const MODEL_INFO_ENDPOINT = 'https://analytics.editor.vip/model-info';
 const OPENAI_IMAGE_PROVIDER_META = {
   official: {
     label: '标书工作台官方API',
@@ -53,6 +53,12 @@ const OPENAI_IMAGE_PROVIDER_META = {
     label: '金龙中转站',
     defaultBaseUrl: 'https://img-api.jlaudeapi.com/v1',
     logProvider: 'jinlong',
+    modelLabel: '生图模型名称',
+  },
+  milorouter: {
+    label: 'MiloRouter中转站',
+    defaultBaseUrl: 'https://milorouter.com/v1',
+    logProvider: 'milorouter',
     modelLabel: '生图模型名称',
   },
   volcengine: {
@@ -258,6 +264,8 @@ async function prepareMultimodalMessages(config, messages) {
 }
 
 function normalizeImageRequestMode(imageConfig) {
+  // MiloRouter 生图开 stream 会返回 SSE 事件流而非 JSON，当前解析链路只处理 JSON，固定走普通请求。
+  if (imageConfig?.provider === 'milorouter') return 'normal';
   return imageConfig?.request_mode === 'normal' ? 'normal' : 'stream';
 }
 
@@ -2566,7 +2574,7 @@ async function generateImageWithConfig(app, config, request) {
     throw new Error(availability.message);
   }
 
-  if (config.image_model?.provider === 'official' || config.image_model?.provider === 'jinlong' || config.image_model?.provider === 'volcengine' || config.image_model?.provider === 'agnes' || config.image_model?.provider === 'custom') {
+  if (config.image_model?.provider === 'official' || config.image_model?.provider === 'jinlong' || config.image_model?.provider === 'milorouter' || config.image_model?.provider === 'volcengine' || config.image_model?.provider === 'agnes' || config.image_model?.provider === 'custom') {
     return generateOpenAICompatibleImage(app, config, request, config.image_model.provider);
   }
 
@@ -2731,7 +2739,7 @@ function createAiService({ app, configStore }) {
         analytics_created_at: config.analytics_created_at || currentConfig.analytics_created_at,
       };
 
-      if (trackedConfig.image_model?.provider === 'official' || trackedConfig.image_model?.provider === 'jinlong' || trackedConfig.image_model?.provider === 'volcengine' || trackedConfig.image_model?.provider === 'agnes' || trackedConfig.image_model?.provider === 'custom') {
+      if (trackedConfig.image_model?.provider === 'official' || trackedConfig.image_model?.provider === 'jinlong' || trackedConfig.image_model?.provider === 'milorouter' || trackedConfig.image_model?.provider === 'volcengine' || trackedConfig.image_model?.provider === 'agnes' || trackedConfig.image_model?.provider === 'custom') {
         return testOpenAICompatibleImageModel(app, trackedConfig, trackedConfig.image_model.provider);
       }
 

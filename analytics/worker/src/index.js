@@ -26,6 +26,7 @@ import { MODEL_INFO_SYNC_CRON } from './constants.js';
 import { syncModelInfoCache } from './services/modelInfoCache.js';
 import { cleanupExpiredAgentErrors } from './services/agentErrorStore.js';
 import { isRequestIpBlocked } from './services/ipBlockStore.js';
+import { handleRelease } from './routes/release.js';
 import {
   OVERVIEW_AI_TOTALS_CRON,
   refreshOverviewAiTotals,
@@ -95,6 +96,11 @@ export default {
     if (url.pathname !== '/ip-blocks' && !url.pathname.startsWith('/api/') && await isRequestIpBlocked(env, request)) {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
+    // /release/ 下是任意文件名的安装包与清单，用前缀匹配而非精确路由表。
+    if (url.pathname.startsWith('/release/')) {
+      return handleRelease(request, env, url);
+    }
+
     const handler = routes.get(url.pathname);
     if (handler) {
       return handler(request, env, url);

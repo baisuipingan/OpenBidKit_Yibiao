@@ -23,10 +23,6 @@ function getNoticeCacheDir(app) {
   return path.join(getUserDataPath(app), 'notice-cache');
 }
 
-function getLicenseFilePath(app) {
-  return path.join(getUserDataPath(app), 'license.json');
-}
-
 function getDonationStateFilePath(app) {
   return path.join(getUserDataPath(app), 'donation_state.json');
 }
@@ -275,7 +271,6 @@ module.exports = {
   getGeneratedImagesDir,
   getImportedImagesDir,
   getKnowledgeBaseDir,
-  getLicenseFilePath,
   getNoticeCacheDir,
   getOfficialApiSessionFilePath,
   getOfficialRechargeQrCachePath,

@@ -11,7 +11,7 @@
   "keep_vars": true,
   "routes": [
     {
-      "pattern": "analytics.agnet.top",
+      "pattern": "analytics.editor.vip",
       "custom_domain": true
     }
   ],
@@ -23,7 +23,6 @@
   ],
   "triggers": {
     "crons": [
-      "0 17 * * *",
       "30 17 * * *",
       "0 18 * * *",
       "30 18 * * *",
@@ -34,20 +33,20 @@
   "kv_namespaces": [
     {
       "binding": "NOTICE_STORE",
-      "id": "2fdc318b450342e9a1d29eb89518ee33"
+      "id": "5d33a0bdf58d4bc69ab4fa76e41f8610"
     }
   ],
   "d1_databases": [
     {
       "binding": "ANALYTICS_DB",
       "database_name": "openbidkit-analytics",
-      "database_id": "6de1e310-4de7-48e3-ac62-2c2788845107",
+      "database_id": "ddc62658-1c77-461b-b89b-1c7570ff1478",
       "migrations_dir": "analytics-migrations"
     },
     {
       "binding": "RESOURCE_DB",
       "database_name": "openbidkit-resources",
-      "database_id": "c6d4d4f1-8436-4466-b4bb-5e8869acc691"
+      "database_id": "7a2afa22-22ac-489b-8cef-90d69b68ee83"
     }
   ],
   "r2_buckets": [

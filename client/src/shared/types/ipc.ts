@@ -296,40 +296,6 @@ export interface AgentQuestionAnswerResult {
   success: boolean;
 }
 
-export type LicenseStatusValue = 'missing' | 'active' | 'expired' | 'invalid' | 'invalidated' | 'machine_mismatch' | 'refresh_failed' | 'debug_disabled';
-
-export interface LicenseRuntimeStatus {
-  status: LicenseStatusValue | string;
-  plan: 'free' | 'personal_premium' | 'enterprise_premium' | string;
-  expiresAt: string;
-  licenseExpiresAt: string;
-  licenseStatus: string;
-  activationMode: 'online' | 'offline' | 'debug_disabled' | string;
-  sourceTrusted: boolean;
-  sourceTrustedText: string;
-  untrustedReason: string;
-  machineFingerprintHash: string;
-  fingerprintVersion: string;
-  buildTrusted: boolean;
-  buildChanged: boolean;
-  buildId: string;
-  keyId: string;
-  lastCheckedAt: string;
-  refreshError?: string;
-  config: {
-    freeLicenseDays: number;
-    expirePopupEnabled: boolean;
-    expirePopupDismissible: boolean;
-  };
-}
-
-export interface LicenseOfflineActivationResult {
-  success: boolean;
-  canceled?: boolean;
-  message: string;
-  status: LicenseRuntimeStatus;
-}
-
 export interface AgentRuntimeStatus {
   runtime_id: 'pi';
   runtime_name: string;
@@ -680,12 +646,6 @@ export interface YibiaoBridge {
   storage: {
     getUsage: () => Promise<StorageUsage>;
     clean: (groupId: StorageCleanGroupId) => Promise<StorageCleanResult>;
-  };
-  license: {
-    getStatus: () => Promise<LicenseRuntimeStatus>;
-    refresh: () => Promise<LicenseRuntimeStatus>;
-    importOfflineFile: () => Promise<LicenseOfflineActivationResult>;
-    activateOfflineCode: (code: string) => Promise<LicenseOfflineActivationResult>;
   };
   officialAccount: {
     redeemCode: (input: { code: string }) => Promise<{ redeemedPoint: string }>;

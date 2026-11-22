@@ -2,6 +2,8 @@ const { buildBidSectionContextHint } = require('../utils/bidSectionContext.cjs')
 const { splitUserTextByContextLimit } = require('../utils/userTextSplitter.cjs');
 
 const DEFAULT_CONTEXT_LENGTH_LIMIT = 400000;
+// 单次请求正文预算软上限，避免超大上下文把单次请求拖到中转站超时。
+const MAX_SEGMENT_CONTEXT_LIMIT = 200000;
 const GLOBAL_FACTS_CONTEXT_LIMIT_RATIO = 0.8;
 const MIN_GLOBAL_FACTS_SEGMENT_CHARS = 1000;
 
@@ -362,7 +364,10 @@ function getMessagesContentLength(messages) {
 
 function getGlobalFactsSegmentLimit(aiService, fixedMessages) {
   const config = typeof aiService?.getConfig === 'function' ? aiService.getConfig() : {};
-  const contextLengthLimit = normalizePositiveInteger(config?.context_length_limit, DEFAULT_CONTEXT_LENGTH_LIMIT);
+  const contextLengthLimit = Math.min(
+    normalizePositiveInteger(config?.context_length_limit, DEFAULT_CONTEXT_LENGTH_LIMIT),
+    MAX_SEGMENT_CONTEXT_LIMIT,
+  );
   const requestBudget = Math.floor(contextLengthLimit * GLOBAL_FACTS_CONTEXT_LIMIT_RATIO);
   return Math.max(MIN_GLOBAL_FACTS_SEGMENT_CHARS, requestBudget - getMessagesContentLength(fixedMessages));
 }

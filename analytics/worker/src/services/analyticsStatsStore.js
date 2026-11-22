@@ -1637,8 +1637,7 @@ export async function queryStatsRetention(env, projectName) {
 }
 
 export const ROLLUP_CRON_STAGES = [
-  { cron: '0 17 * * *', stages: ['discover', 'daily'], beijingTime: '01:00', description: '发现昨日项目，写入每日总量和概览累计值' },
-  { cron: '30 17 * * *', stages: ['clients'], beijingTime: '01:30', description: '写入客户端生命周期和最后访问信息' },
+  { cron: '30 17 * * *', stages: ['discover', 'daily', 'clients'], beijingTime: '01:30', description: '发现昨日项目，写入每日总量、概览累计值、客户端生命周期和最后访问信息' },
   { cron: '0 18 * * *', stages: ['pages', 'versions'], beijingTime: '02:00', description: '写入页面访问累计值，写入版本事件量并刷新版本客户端数' },
   { cron: '30 18 * * *', stages: ['configs', 'models', 'agents'], beijingTime: '02:30', description: '写入配置使用、模型请求、Agent 执行和 Total Tokens 累计值' },
   { cron: '0 19 * * *', stages: ['retention', 'resources'], beijingTime: '03:00', description: '写入留存快照，累加资源和广告昨日点击量并完成整日汇总' },

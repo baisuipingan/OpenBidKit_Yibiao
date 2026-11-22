@@ -12,7 +12,6 @@ const {
   getGpuStartupProbePath,
   getImportedImagesDir,
   getKnowledgeBaseDir,
-  getLicenseFilePath,
   getOfficialApiSessionFilePath,
   getOfficialRechargeQrCachePath,
   getOpenXmlJobsDir,
@@ -319,7 +318,6 @@ function createStorageSpaceService({ app, db, taskService, agentService, openXml
       getConfigFilePath(app),
       getOfficialApiSessionFilePath(app),
       getOfficialRechargeQrCachePath(app),
-      getLicenseFilePath(app),
       getDonationStateFilePath(app),
       getGpuStartupProbePath(app),
     ]);

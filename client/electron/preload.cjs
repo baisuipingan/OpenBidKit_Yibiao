@@ -89,12 +89,6 @@ const bridge = {
     getUsage: () => ipcRenderer.invoke('storage:get-usage'),
     clean: (groupId) => ipcRenderer.invoke('storage:clean', groupId),
   },
-  license: {
-    getStatus: () => ipcRenderer.invoke('license:get-status'),
-    refresh: () => ipcRenderer.invoke('license:refresh'),
-    importOfflineFile: () => ipcRenderer.invoke('license:import-offline-file'),
-    activateOfflineCode: (code) => ipcRenderer.invoke('license:activate-offline-code', code),
-  },
   officialAccount: {
     redeemCode: (input) => invokeOfficialAccount('redeem-code', input),
     getInvoiceApplication: (orderNo) => invokeOfficialAccount('get-invoice-application', orderNo),

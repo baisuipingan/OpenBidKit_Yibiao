@@ -23,11 +23,18 @@ function normalizePositiveRatio(value, fallback) {
   return Number.isFinite(number) && number > 0 ? number : fallback;
 }
 
+// 单次请求的正文预算软上限。模型上下文可以更大，但一次塞满会让单次请求耗时数分钟，
+// 中转站普遍按 2-5 分钟超时，反而更容易失败。
+const MAX_SEGMENT_CONTEXT_LIMIT = 200000;
+
 function normalizeContextLengthLimit(config, options) {
   const source = options.contextLengthLimit !== undefined
     ? options.contextLengthLimit
     : config?.context_length_limit;
-  return normalizePositiveInteger(source, DEFAULT_CONTEXT_LENGTH_LIMIT);
+  return Math.min(
+    normalizePositiveInteger(source, DEFAULT_CONTEXT_LENGTH_LIMIT),
+    MAX_SEGMENT_CONTEXT_LIMIT,
+  );
 }
 
 function collectMarkdownFenceRanges(text) {

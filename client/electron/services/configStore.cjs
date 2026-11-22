@@ -4,8 +4,8 @@ const { getConfigFilePath } = require('../utils/paths.cjs');
 const { createAnalyticsClientId } = require('../utils/machineIdentity.cjs');
 const { defaultExportFormat, normalizeExportFormat } = require('./exportFormatDefaults.cjs');
 
-const textModelProviders = ['official', 'jinlong', 'volcengine', 'deepseek', 'agnes', 'custom'];
-const imageModelProviders = ['official', 'jinlong', 'volcengine', 'google-ai-studio', 'agnes', 'custom', 'comfyui'];
+const textModelProviders = ['official', 'jinlong', 'milorouter', 'volcengine', 'deepseek', 'agnes', 'custom'];
+const imageModelProviders = ['official', 'jinlong', 'milorouter', 'volcengine', 'google-ai-studio', 'agnes', 'custom', 'comfyui'];
 const aiRequestModes = ['normal', 'stream'];
 const updateChannels = ['github', 'cloudflare', 'atomgit'];
 const DEFAULT_TEXT_CONTEXT_LENGTH_LIMIT = 400000;
@@ -24,6 +24,7 @@ const agnesImageRatios = ['1:1', '3:4', '4:3', '16:9', '9:16', '2:3', '3:2', '21
 const textProviderBaseUrls = {
   official: 'https://v3.yibiao.pro/qhp-ai/anonymous/openai/v1',
   jinlong: 'https://jlaudeapi.com/v1',
+  milorouter: 'https://milorouter.com/v1',
   volcengine: 'https://ark.cn-beijing.volces.com/api/v3',
   deepseek: 'https://api.deepseek.com',
   agnes: 'https://apihub.agnes-ai.com/v1',
@@ -52,6 +53,19 @@ const defaultTextModelProfiles = {
     reasoning_effort: '',
     context_length_limit: DEFAULT_TEXT_CONTEXT_LENGTH_LIMIT,
     output_token_limit: DEFAULT_TEXT_OUTPUT_TOKEN_LIMIT,
+    concurrency_limit: DEFAULT_TEXT_CONCURRENCY_LIMIT,
+    temperature_enabled: false,
+    temperature: DEFAULT_TEXT_TEMPERATURE,
+    request_mode: 'stream',
+  },
+  milorouter: {
+    api_key: '',
+    base_url: textProviderBaseUrls.milorouter,
+    model_name: 'deepseek-v4.1-flash',
+    multimodal_enabled: true,
+    reasoning_effort: 'high',
+    context_length_limit: 1048576,
+    output_token_limit: 393216,
     concurrency_limit: DEFAULT_TEXT_CONCURRENCY_LIMIT,
     temperature_enabled: false,
     temperature: DEFAULT_TEXT_TEMPERATURE,
@@ -136,11 +150,23 @@ const defaultImageModelProfiles = {
     tested_at: '',
     last_error: '',
   },
+  milorouter: {
+    provider: 'milorouter',
+    base_url: 'https://milorouter.com/v1',
+    api_key: '',
+    model_name: 'gpt-image-2',
+    image_size: '1024x1024',
+    request_mode: 'normal',
+    concurrency_limit: DEFAULT_IMAGE_CONCURRENCY_LIMIT,
+    status: 'untested',
+    tested_at: '',
+    last_error: '',
+  },
   volcengine: {
     provider: 'volcengine',
     base_url: 'https://ark.cn-beijing.volces.com/api/v3',
     api_key: '',
-    model_name: '',
+    model_name: 'doubao-seedream-4-0-20260415',
     image_size: '1024x1024',
     image_ratio: '1:1',
     image_watermark: true,
@@ -202,12 +228,12 @@ const defaultImageModelProfiles = {
 };
 
 const defaultConfig = {
-  text_model_provider: 'official',
+  text_model_provider: 'milorouter',
   official_api_model_type: 'cost-effective',
   text_model_profiles: defaultTextModelProfiles,
-  ...defaultTextModelProfiles.official,
+  ...defaultTextModelProfiles.milorouter,
   image_model: {
-    ...defaultImageModelProfiles.jinlong,
+    ...defaultImageModelProfiles.milorouter,
   },
   image_model_profiles: defaultImageModelProfiles,
   components: {
@@ -218,7 +244,7 @@ const defaultConfig = {
     mermaid_concurrency_limit: DEFAULT_COMPONENT_CONCURRENCY_LIMIT,
     html_concurrency_limit: DEFAULT_COMPONENT_CONCURRENCY_LIMIT,
   },
-  update_channel: 'atomgit',
+  update_channel: 'cloudflare',
   gpu_hardware_acceleration_enabled: true,
   gpu_hardware_acceleration_configured: true,
   export_format: defaultExportFormat,

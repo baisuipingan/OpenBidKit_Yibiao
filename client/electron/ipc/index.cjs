@@ -11,7 +11,6 @@ const { registerBlindCheckIpc } = require('./blindCheckIpc.cjs');
 const { registerExportIpc } = require('./exportIpc.cjs');
 const { registerFileIpc } = require('./fileIpc.cjs');
 const { registerKnowledgeBaseIpc } = require('./knowledgeBaseIpc.cjs');
-const { registerLicenseIpc } = require('./licenseIpc.cjs');
 const { registerNoticeIpc } = require('./noticeIpc.cjs');
 const { createNoticeMediaCacheService } = require('../services/noticeMediaCacheService.cjs');
 const { registerOfficialAccountIpc, registerOfficialInvoiceIpc } = require('./officialAccountIpc.cjs');
@@ -45,7 +44,6 @@ const { createExportService } = require('../services/exportService.cjs');
 const { createFileService } = require('../services/fileService.cjs');
 const { createKnowledgeBaseService } = require('../services/knowledgeBaseService.cjs');
 const { createKnowledgeBaseStore } = require('../services/knowledgeBaseStore.cjs');
-const { createLicenseService } = require('../services/licenseService.cjs');
 const { createOfficialAccountService } = require('../services/officialAccountService.cjs');
 const { createRejectionCheckStore } = require('../services/rejectionCheckStore.cjs');
 const { createSqliteDatabase } = require('../services/sqliteDatabase.cjs');
@@ -396,7 +394,6 @@ function registerIpcHandlers({ app, mainWindow, checkAndDownloadUpdate, triggerU
   void checkRequiredOnlineServices();
   const configStore = createConfigStore(app);
   initLocalImageRenderService({ configStore });
-  const licenseService = createLicenseService({ app, configStore });
   const noticeMediaCacheService = createNoticeMediaCacheService({ app });
   const officialAccountService = createOfficialAccountService({ app, configStore, powerMonitor });
   const aiService = createAiService({ app, configStore });
@@ -404,7 +401,7 @@ function registerIpcHandlers({ app, mainWindow, checkAndDownloadUpdate, triggerU
   const developerLayoutFigureService = createDeveloperLayoutFigureService({ app, aiService });
   const donationService = createDonationService();
   const autoConfirmationService = createAutoConfirmationService({ configStore });
-  const agentService = createAgentService({ app, configStore, aiService, licenseService, autoConfirmationService });
+  const agentService = createAgentService({ app, configStore, aiService, autoConfirmationService });
   const fileService = createFileService({ app, configStore });
   const openXmlHelperService = createOpenXmlHelperService({ app, configStore });
   let technicalPlanExport;
@@ -516,7 +513,6 @@ function registerIpcHandlers({ app, mainWindow, checkAndDownloadUpdate, triggerU
     openXmlHelperService,
   });
   registerDonationIpc({ donationService });
-  registerLicenseIpc({ licenseService });
   registerNoticeIpc({ noticeMediaCacheService });
   registerOfficialAccountIpc({ officialAccountService });
   void officialAccountService.start().catch(() => undefined);
@@ -540,12 +536,6 @@ function registerIpcHandlers({ app, mainWindow, checkAndDownloadUpdate, triggerU
     return { success: true };
   });
   registerPendingWorkspaceDatabaseIpc(databaseStatus.getStatus);
-
-  setTimeout(() => {
-    void licenseService.refreshOnStartup?.().catch((error) => {
-      console.warn('[license] startup refresh failed', error?.message || String(error));
-    });
-  }, 800);
 
   const startWorkspaceDatabase = () => {
     if (workspaceDatabaseStarted) return;

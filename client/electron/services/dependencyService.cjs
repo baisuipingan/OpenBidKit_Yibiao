@@ -4,7 +4,7 @@ const AdmZip = require('adm-zip');
 const { downloadFile } = require('../utils/downloadFile.cjs');
 const { getDependenciesDir } = require('../utils/paths.cjs');
 
-const DEPENDENCY_API_URL = process.env.YIBIAO_DEPENDENCY_API_URL || 'https://analytics.agnet.top/dependencies';
+const DEPENDENCY_API_URL = process.env.YIBIAO_DEPENDENCY_API_URL || 'https://analytics.editor.vip/dependencies';
 const DEPENDENCY_REQUEST_TIMEOUT_MS = 15000;
 const INSTALL_RECORD_FILE = 'dependency.json';
 

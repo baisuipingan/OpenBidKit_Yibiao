@@ -5,7 +5,7 @@ const path = require('path');
 const AdmZip = require('adm-zip');
 const { createPluginContext } = require('./pluginContext.cjs');
 
-const PLUGIN_MARKET_URL = 'https://analytics.agnet.top/plugins';
+const PLUGIN_MARKET_URL = 'https://analytics.editor.vip/plugins';
 const PLUGIN_DOWNLOAD_URL = `${PLUGIN_MARKET_URL}/download`;
 const PLUGIN_STATE_FILE = 'plugin-states.json';
 

@@ -16,6 +16,8 @@ const semanticMergeTargetChars = 500;
 const recoveryMaxAttempts = 2;
 const DEFAULT_CONTEXT_LENGTH_LIMIT = 400000;
 const KNOWLEDGE_CONTEXT_LIMIT_RATIO = 0.8;
+// 单次请求正文预算软上限，避免超大上下文把单次请求拖到中转站超时。
+const MAX_SEGMENT_CONTEXT_LIMIT = 200000;
 /** 统一 block 分段时预留给任务说明+条目等 L2 后缀的预算比例（策略 B） */
 const TASK_AND_ITEMS_RESERVE_RATIO = 0.2;
 
@@ -401,7 +403,8 @@ function getKnowledgeBaseSegmentLimit(aiService, fixedMessages) {
   const contextLengthLimit = Number.isFinite(rawLimit) && rawLimit > 0
     ? Math.floor(rawLimit)
     : DEFAULT_CONTEXT_LENGTH_LIMIT;
-  const requestBudget = Math.floor(contextLengthLimit * KNOWLEDGE_CONTEXT_LIMIT_RATIO);
+  const effectiveLimit = Math.min(contextLengthLimit, MAX_SEGMENT_CONTEXT_LIMIT);
+  const requestBudget = Math.floor(effectiveLimit * KNOWLEDGE_CONTEXT_LIMIT_RATIO);
   return Math.max(1, requestBudget - getMessagesContentLength(fixedMessages));
 }
 

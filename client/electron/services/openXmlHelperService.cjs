@@ -47,7 +47,7 @@ function getAbortError(signal) {
  * 超时和取消都要终止整个助手，所以互不相干的用途必须各自持有一个，
  * 否则模板预览超时会连带杀掉正在跑的导出任务。
  */
-function createHelperRunner({ app, writeLog, ensureExecutable, name }) {
+function createHelperRunner({ app, writeLog, ensureExecutable, resolveCommand, name }) {
   let child = null;
   let stdoutBuffer = '';
   let queue = Promise.resolve();
@@ -110,9 +110,7 @@ function createHelperRunner({ app, writeLog, ensureExecutable, name }) {
     const workspace = getWorkspaceDir(app);
     fs.mkdirSync(getOpenXmlJobsDir(app), { recursive: true });
 
-    const command = app.isPackaged
-      ? getBundledOpenXmlHelperPath(app)
-      : getOpenXmlHelperDebugExecutablePath();
+    const command = resolveCommand();
     const args = ['--workspace', workspace];
 
     if (!fs.existsSync(command)) {
@@ -411,14 +409,29 @@ function createOpenXmlHelperService({ app, configStore } = {}) {
     return debugBuildPromise;
   }
 
-  async function ensureExecutable() {
-    if (!app.isPackaged) await buildDebugHelper();
+  /**
+   * 助手可执行文件：打包态用随包的自包含产物；开发态同样优先复用 vendor 里的同一份产物，
+   * 开发机因此不需要安装 .NET SDK。改完 C# 想立即生效时，重新执行
+   * `npm run prepare-openxml-helper` 发布，或设置 YIBIAO_OPENXML_BUILD_HELPER=1 改走本机 dotnet 编译。
+   */
+  function resolveHelperCommand() {
+    const bundled = getBundledOpenXmlHelperPath(app);
+    if (app.isPackaged) return bundled;
+    if (process.env.YIBIAO_OPENXML_BUILD_HELPER === '1') return getOpenXmlHelperDebugExecutablePath();
+    return fs.existsSync(bundled) ? bundled : getOpenXmlHelperDebugExecutablePath();
   }
 
-  const runner = createHelperRunner({ app, writeLog, ensureExecutable, name: 'main' });
-  const previewRunner = createHelperRunner({ app, writeLog, ensureExecutable, name: 'preview' });
+  async function ensureExecutable() {
+    if (app.isPackaged) return;
+    // 已有可执行文件就直接复用，只有产物缺失（且没装 .NET）时才需要本机编译。
+    if (fs.existsSync(resolveHelperCommand())) return;
+    await buildDebugHelper();
+  }
+
+  const runner = createHelperRunner({ app, writeLog, ensureExecutable, resolveCommand: resolveHelperCommand, name: 'main' });
+  const previewRunner = createHelperRunner({ app, writeLog, ensureExecutable, resolveCommand: resolveHelperCommand, name: 'preview' });
   // 暗标检查大文档会占用较多内存且可能被取消，用独立进程，不影响导出和预览队列。
-  const blindCheckRunner = createHelperRunner({ app, writeLog, ensureExecutable, name: 'blind-check' });
+  const blindCheckRunner = createHelperRunner({ app, writeLog, ensureExecutable, resolveCommand: resolveHelperCommand, name: 'blind-check' });
 
   function ping() {
     return runner.runJob({ action: 'ping', timeoutMs: PING_TIMEOUT_MS });
@@ -771,7 +784,8 @@ function createOpenXmlHelperService({ app, configStore } = {}) {
     await Promise.all([runner.close(), previewRunner.close()]);
   }
 
-  if (!app.isPackaged) {
+  // 开发态仅在缺少可执行文件时预热编译；已有自包含产物时不调用 dotnet。
+  if (!app.isPackaged && !fs.existsSync(resolveHelperCommand())) {
     void buildDebugHelper().catch((error) => {
       writeLog('openxml.helper.build_error', { error: compactLogError(error) });
     });

@@ -154,8 +154,8 @@ function normalizeSelfCheckResult(rawResult = {}) {
 }
 
 // 协调共享 Pi 运行基础设施，并为每个 Agent 任务创建独立 Runtime/Session。
-function createAgentService({ app, configStore, aiService, licenseService, autoConfirmationService }) {
-  const agentErrorReporter = createAgentErrorReporter({ app, configStore, licenseService });
+function createAgentService({ app, configStore, aiService, autoConfirmationService }) {
+  const agentErrorReporter = createAgentErrorReporter();
   const listeners = new Set();
   const monitorListeners = new Set();
   const questionListeners = new Set();

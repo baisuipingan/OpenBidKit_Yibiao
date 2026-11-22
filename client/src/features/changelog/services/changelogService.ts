@@ -1,4 +1,4 @@
-const CHANGELOG_ENDPOINT = 'https://analytics.agnet.top/changelogs';
+const CHANGELOG_ENDPOINT = 'https://analytics.editor.vip/changelogs';
 const PROJECT_NAME = 'yibiao-client';
 const SEEN_PUBLISHED_AT_KEY = 'changelog_seen_published_at';
 const LOG_PREFIX = '[changelog]';

@@ -1,6 +1,6 @@
 import type { ClientConfig } from '../types/config';
 
-const ANALYTICS_ENDPOINT = 'https://analytics.agnet.top/track';
+const ANALYTICS_ENDPOINT = 'https://analytics.editor.vip/track';
 const PROJECT_NAME = 'yibiao-client';
 const LEGACY_CLIENT_ID_KEY = 'analytics_client_id';
 
@@ -150,34 +150,21 @@ function getVersion() {
   return versionPromise;
 }
 
+// 客户端授权体系已移除；埋点字段按原协议保留，恒上报空值，统计口径不变。
 async function getAnalyticsLicenseSnapshot(): Promise<AnalyticsLicenseSnapshot> {
-  const now = Date.now();
-  if (licenseSnapshot && licenseSnapshot.expiresAt > now) {
-    return licenseSnapshot.value;
+  if (!licenseSnapshot) {
+    licenseSnapshot = {
+      value: {
+        licenseStatus: '',
+        licensePlan: '',
+        licenseExpiresAt: '',
+        sourceTrusted: '',
+        untrustedReason: '',
+      },
+      expiresAt: Number.POSITIVE_INFINITY,
+    };
   }
-
-  const empty: AnalyticsLicenseSnapshot = {
-    licenseStatus: '',
-    licensePlan: '',
-    licenseExpiresAt: '',
-    sourceTrusted: '',
-    untrustedReason: '',
-  };
-
-  try {
-    const status = await window.yibiao?.license?.getStatus();
-    const value = status ? {
-      licenseStatus: String(status.licenseStatus || status.status || ''),
-      licensePlan: String(status.plan || ''),
-      licenseExpiresAt: String(status.licenseExpiresAt || '').slice(0, 10),
-      sourceTrusted: String(status.sourceTrustedText || (status.sourceTrusted ? 'true' : 'false')),
-      untrustedReason: String(status.untrustedReason || ''),
-    } : empty;
-    licenseSnapshot = { value, expiresAt: now + 60_000 };
-    return value;
-  } catch {
-    return empty;
-  }
+  return licenseSnapshot.value;
 }
 
 function booleanText(value: boolean | undefined) {

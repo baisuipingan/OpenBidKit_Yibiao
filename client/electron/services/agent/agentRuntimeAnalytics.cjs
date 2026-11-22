@@ -1,4 +1,4 @@
-const ANALYTICS_ENDPOINT = 'https://analytics.agnet.top/track';
+const ANALYTICS_ENDPOINT = 'https://analytics.editor.vip/track';
 const ANALYTICS_PROJECT_NAME = 'yibiao-client';
 const PI_RUNTIME_ID = 'pi';
 
