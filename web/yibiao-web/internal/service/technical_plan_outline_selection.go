@@ -76,6 +76,31 @@ WHERE tenant_id = $1 AND project_id = $2
 	return result, err
 }
 
+// LoadConfirmedOutlineSelection reads the server-confirmed tree for applying task artifacts.
+func (s *TechnicalPlanService) LoadConfirmedOutlineSelection(ctx context.Context, tenantID, projectID, taskID string) (outline.Selection, error) {
+	tid, pid, err := s.resolve(tenantID, projectID)
+	if err != nil {
+		return outline.Selection{}, err
+	}
+	var raw []byte
+	err = s.pool.QueryRow(ctx, `
+SELECT extra #> '{outlineGenerationTask,stats,outline_selection}'
+FROM technical_plan_meta
+WHERE tenant_id = $1 AND project_id = $2
+  AND extra #>> '{outlineGenerationTask,task_id}' = $3
+  AND extra #>> '{outlineGenerationTask,status}' IN ('running', 'error')
+  AND extra #>> '{outlineGenerationTask,stats,outline_selection,confirmed}' = 'true'
+`, tid, pid, taskID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return outline.Selection{}, ErrOutlineSelectionChanged
+	}
+	var selection outline.Selection
+	if err == nil {
+		err = json.Unmarshal(raw, &selection)
+	}
+	return selection, err
+}
+
 func (s *TechnicalPlanService) ChangeOutlineSelectionDeadline(ctx context.Context, tenantID, projectID, taskID string, enabled bool) (bool, error) {
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {

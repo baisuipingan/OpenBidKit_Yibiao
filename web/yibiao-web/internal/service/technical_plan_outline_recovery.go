@@ -20,6 +20,7 @@ type OutlineRecoveryPlan struct {
 	SectionWords      int    `json:"section_words"`
 	NoTechnicalScores bool   `json:"no_technical_scores"`
 	HasOriginal       bool   `json:"has_original"`
+	HasWordSources    bool   `json:"has_word_sources,omitempty"`
 }
 
 type OutlineRestartTask struct {

@@ -21,6 +21,7 @@ type SelectionItem struct {
 	ContentMode string           `json:"content_mode,omitempty"`
 	RuleBasis   string           `json:"rule_basis,omitempty"`
 	PostAward   bool             `json:"post_award,omitempty"`
+	Source      *FormatRange     `json:"source,omitempty"`
 	Children    []*SelectionItem `json:"children,omitempty"`
 }
 
@@ -29,6 +30,7 @@ type Selection struct {
 	SelectedIDs  []string         `json:"selected_ids"`
 	Confirmed    bool             `json:"confirmed"`
 	AutoAnswerAt *time.Time       `json:"auto_answer_at,omitempty"`
+	Basis        string           `json:"basis,omitempty"`
 }
 
 type ConfirmationRequest struct {
@@ -39,6 +41,7 @@ type ConfirmationRequest struct {
 
 func newSelection(contents []byte, maxLevels int, mode string) (Selection, error) {
 	var raw struct {
+		Basis   string           `json:"basis"`
 		Outline []*SelectionItem `json:"outline"`
 	}
 	if err := json.Unmarshal(cleanJSON(contents), &raw); err != nil {
@@ -90,7 +93,7 @@ func newSelection(contents []byte, maxLevels int, mode string) (Selection, error
 	if len(raw.Outline) == 0 {
 		return Selection{}, errors.New("一级目录为空")
 	}
-	selection := Selection{Items: raw.Outline, SelectedIDs: []string{}}
+	selection := Selection{Items: raw.Outline, SelectedIDs: []string{}, Basis: raw.Basis}
 	// A post-award ancestor excludes its entire branch from default selection.
 	var retain func([]*SelectionItem)
 	retain = func(items []*SelectionItem) {
@@ -177,7 +180,7 @@ func (s Selection) Confirm(req ConfirmationRequest) (Selection, error) {
 	if selectedLeaves == 0 || seen != len(selected) || directoryLeaves > 1 {
 		return Selection{}, errors.New("请选择有效目录，只能选择一个投标文件目录")
 	}
-	return Selection{Items: items, SelectedIDs: req.SelectedIDs, Confirmed: true}, nil
+	return Selection{Items: items, SelectedIDs: req.SelectedIDs, Confirmed: true, Basis: s.Basis}, nil
 }
 
 func anySelectedChild(children []*SelectionItem, selected map[string]bool) bool {
@@ -189,7 +192,7 @@ func anySelectedChild(children []*SelectionItem, selected map[string]bool) bool 
 	return false
 }
 
-func (s Selection) selectedItems() []*SelectionItem {
+func (s Selection) SelectedItems() []*SelectionItem {
 	var pick func([]*SelectionItem) []*SelectionItem
 	pick = func(items []*SelectionItem) []*SelectionItem {
 		var result []*SelectionItem
@@ -205,20 +208,33 @@ func (s Selection) selectedItems() []*SelectionItem {
 	return pick(s.Items)
 }
 
-func reviewInitialOutline(ctx context.Context, workspace string, maxLevels int, mode string, review func(context.Context, string, Selection) (Selection, error)) error {
+func reviewInitialOutline(ctx context.Context, workspace string, maxLevels int, mode string, formats *formatMaterial, review func(context.Context, string, Selection) (Selection, error)) error {
 	raw, err := readWorkspaceFile(workspace, initialFile)
 	if err != nil {
 		return err
+	}
+	if formats != nil {
+		if err := ValidateFormatOutline(raw, formats.sources); err != nil {
+			return err
+		}
 	}
 	selection, err := newSelection(raw, maxLevels, mode)
 	if err != nil {
 		return err
 	}
+	if formats != nil {
+		if err := formats.attribute(selection.Items); err != nil {
+			return err
+		}
+	} else {
+		selection.Basis = ""
+		clearUnverifiedSources(selection.Items)
+	}
 	accepted, err := review(ctx, filepath.Base(workspace), selection)
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(map[string]any{"outline": accepted.selectedItems()})
+	data, err := json.Marshal(map[string]any{"outline": accepted.SelectedItems()})
 	if err != nil {
 		return err
 	}
@@ -226,18 +242,15 @@ func reviewInitialOutline(ctx context.Context, workspace string, maxLevels int, 
 	return os.WriteFile(filepath.Join(workspace, confirmedInitialFile), data, 0o600)
 }
 
-func validateConfirmedOutline(workspace string) error {
-	data, err := readWorkspaceFile(workspace, confirmedInitialFile)
-	if err != nil {
-		return err
+func clearUnverifiedSources(items []*SelectionItem) {
+	for _, item := range items {
+		item.Source = nil
+		clearUnverifiedSources(item.Children)
 	}
-	var confirmed struct {
-		Outline []*SelectionItem `json:"outline"`
-	}
-	if err := json.Unmarshal(data, &confirmed); err != nil {
-		return err
-	}
-	data, err = readWorkspaceFile(workspace, OutlineFile)
+}
+
+func validateConfirmedOutline(workspace string, confirmed Selection) error {
+	data, err := readWorkspaceFile(workspace, OutlineFile)
 	if err != nil {
 		return err
 	}
@@ -273,5 +286,5 @@ func validateConfirmedOutline(workspace string) error {
 		}
 		return nil
 	}
-	return check(confirmed.Outline, actual.Outline)
+	return check(confirmed.SelectedItems(), actual.Outline)
 }

@@ -166,9 +166,78 @@ func TestTemplateExtractsOnlyAllowedWordBlocks(t *testing.T) {
 	}
 }
 
+func TestTemplateListsAndExtractsExactWordBlocks(t *testing.T) {
+	binary := os.Getenv("OPENXML_BINARY")
+	if binary == "" {
+		t.Skip("OPENXML_BINARY is required for the helper integration test")
+	}
+	ctx := t.Context()
+	client, err := openxml.NewClient(ctx, openxml.Config{Binary: binary, PoolSize: 1}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	const title = "资格审查表"
+	makeSource := func(id, detail string, excluded []int) WordSource {
+		t.Helper()
+		filename := filepath.Join(t.TempDir(), "同名招标文件.docx")
+		doc := businessTenderFixtureWithDetails(t, title, "后一张表", detail, false)
+		if err := os.WriteFile(filename, doc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return WordSource{SourceID: id, FileName: filepath.Base(filename), ContentHash: "hash-" + id, Path: filename, ExcludedBlocks: excluded}
+	}
+	first := makeSource("first", "其他标段唯一标记", []int{0, 1})
+	second := makeSource("second", "所选标段唯一标记", []int{2, 3})
+	sources := []WordSource{first, second}
+	listed, err := ListWordBlocks(ctx, client, sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 2 || listed[0].SourceID != first.SourceID || listed[1].SourceID != second.SourceID ||
+		listed[1].ContentHash != second.ContentHash || listed[0].FileName != listed[1].FileName {
+		t.Fatalf("unexpected listed source identities: %+v", listed)
+	}
+	blocks := listed[1].Blocks
+	if len(blocks) != 5 || blocks[0].Index != 0 || blocks[0].Text != title || blocks[0].Heading ||
+		blocks[0].Excluded || blocks[1].Text != "所选标段唯一标记" || !blocks[2].Excluded || !blocks[4].SectionBreak {
+		t.Fatalf("unexpected original block projection: %+v", blocks)
+	}
+	anchor := &SourceRange{SourceID: listed[1].SourceID, ContentHash: listed[1].ContentHash, StartBlock: 0, EndBlock: 2}
+	chapter := Chapter{ID: "qualification", Title: "改名后的资格表", SourceRange: anchor}
+	data, ranges, err := ExtractSources(ctx, client, sources, []Chapter{chapter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	xml := readDocumentXML(t, data)
+	if len(ranges) != 1 || !strings.Contains(xml, "所选标段唯一标记") ||
+		strings.Contains(xml, "其他标段唯一标记") || strings.Contains(xml, "后一张表") {
+		t.Fatalf("unexpected Word chapter: %+v, %s", ranges, xml)
+	}
+	anchor.ContentHash = "stale"
+	if _, _, err := ExtractSources(ctx, client, sources, []Chapter{chapter}); err == nil || !strings.Contains(err.Error(), "原件已变更") {
+		t.Fatalf("expected stale revision to fail, got %v", err)
+	}
+	anchor.ContentHash = second.ContentHash
+	anchor.StartBlock, anchor.EndBlock = 2, 4
+	if _, _, err := ExtractSources(ctx, client, sources, []Chapter{chapter}); err == nil || !strings.Contains(err.Error(), "所选标段") {
+		t.Fatalf("expected other lot to fail, got %v", err)
+	}
+}
+
 func businessTenderFixture(t *testing.T, firstTitle, secondTitle string) []byte {
 	t.Helper()
+	return businessTenderFixtureWithDetails(t, firstTitle, secondTitle, "项目名称：________", true)
+}
+
+func businessTenderFixtureWithDetails(t *testing.T, firstTitle, secondTitle, detail string, styled bool) []byte {
+	t.Helper()
 	const wp = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	firstStyle := ""
+	if styled {
+		firstStyle = `<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>`
+	}
 	parts := map[string]string{
 		"[Content_Types].xml": `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -186,8 +255,8 @@ func businessTenderFixture(t *testing.T, firstTitle, secondTitle string) []byte 
 <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
 </w:styles>`,
 		"word/document.xml": `<w:document xmlns:w="` + wp + `"><w:body>
-<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>` + firstTitle + `</w:t></w:r></w:p>
-<w:p><w:r><w:t>项目名称：________</w:t></w:r></w:p>
+<w:p>` + firstStyle + `<w:r><w:t>` + firstTitle + `</w:t></w:r></w:p>
+<w:p><w:r><w:t>` + detail + `</w:t></w:r></w:p>
 <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>` + secondTitle + `</w:t></w:r></w:p>
 <w:p><w:r><w:t>其他章节独有标记</w:t></w:r></w:p>
 <w:sectPr/></w:body></w:document>`,

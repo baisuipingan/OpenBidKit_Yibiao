@@ -61,6 +61,10 @@ rule-page 叶子附加 rule_basis，为 technical、business 或 both。商务�
 原件有投标文件格式或填写模板时，按原件条目的名称、顺序和层级编制初始目录。保留模板实际标题。将表单填写说明、签署位置、表格列名及页码要求留在条目 description 内，只有原件明确单列为章节时，才作为子目录。
 商务或技术点对点应答表、偏离表和评分索引表逐行对应招标要求，使用 rule-page，并按实际覆盖范围填写 rule_basis。仅填写投标人资料、承诺内容等固定表单使用 template-fill。只有列出当前投标文件章节和页码的目录使用 directory-generate。`
 	}
+	if len(opts.WordSources) != 0 {
+		formatRules += `
+另读 tender-word-blocks.txt，使用其中的来源 ID 和 Word 块号定位原件。发现原件给出的投标格式时，输出 basis: "format-template" 和 format_scope 数组。每个范围使用 {"source":"来源 ID","start":起始块号,"end":结束后第一个块号}。每个目录条目都给出同样结构的 source，start 指到标题。父子范围包含，同级范围互不重叠。只有原件中没有投标格式时，输出 basis: "response-requirements"、format_scope: null 和平铺的一级目录，省略 source 和 post_award。`
+	}
 	if opts.ReviewSelection != nil {
 		initialInput = confirmedInitialFile
 		proposalFields = "一级节点给出 attr，取通用、商务/资信、技术、其他、目录、报价、业绩之一。只在确定是中标后使用时设置 post_award:true。"

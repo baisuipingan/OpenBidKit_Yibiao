@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,8 +92,13 @@ func businessTemplateInputs(state *PlanState) businessTemplateInput {
 				visit(node.Children)
 				continue
 			}
-			if node.ContentMode == "template-fill" || node.ContentMode == "manual-fill" || node.ContentMode == "rule-page" {
-				input.Chapters = append(input.Chapters, businesstemplate.Chapter{ID: node.ID, Title: node.Title, RulePage: node.ContentMode == "rule-page"})
+			source := state.OutlineWordSources[node.ID]
+			if node.ContentMode == "template-fill" || node.ContentMode == "manual-fill" || node.ContentMode == "rule-page" ||
+				(node.ContentMode == "other" && source != nil) {
+				input.Chapters = append(input.Chapters, businesstemplate.Chapter{
+					ID: node.ID, Title: node.Title, SourceRange: source, RulePage: node.ContentMode == "rule-page",
+					AutoFill: source != nil && (node.ContentMode == "template-fill" || node.ContentMode == "rule-page"),
+				})
 			}
 		}
 	}
@@ -100,11 +106,30 @@ func businessTemplateInputs(state *PlanState) businessTemplateInput {
 	return input
 }
 
+func supportsBusinessWordAnchor(mode string) bool {
+	switch mode {
+	case "template-fill", "manual-fill", "rule-page", "other":
+		return true
+	default:
+		return false
+	}
+}
+
 func (input businessTemplateInput) fingerprint() string {
 	if len(input.Chapters) == 0 {
 		return ""
 	}
-	// This input contains only plain strings and chapter options.
+	// Anchored chapters are identified by their node and original Word range.
+	// Titles remain part of old templates' fingerprints and unanchored lookups.
+	if slices.ContainsFunc(input.Chapters, func(chapter businesstemplate.Chapter) bool { return chapter.SourceRange != nil }) {
+		input.Chapters = slices.Clone(input.Chapters)
+		for index := range input.Chapters {
+			if input.Chapters[index].SourceRange != nil {
+				input.Chapters[index].Title = ""
+			}
+		}
+		slices.SortFunc(input.Chapters, func(a, b businesstemplate.Chapter) int { return strings.Compare(a.ID, b.ID) })
+	}
 	raw, _ := json.Marshal(input)
 	return storage.HashBytes(raw)
 }
@@ -269,10 +294,11 @@ func (s *TechnicalPlanService) materializeBusinessSources(ctx context.Context, s
 			continue
 		}
 		path := filepath.Join(folder, fmt.Sprintf("source-%d.docx", index+1))
-		if err := s.copyBusinessSource(ctx, scope, file.SourceDocxPath, path); err != nil {
+		contentHash, err := s.copyBusinessSource(ctx, scope, file.SourceDocxPath, path)
+		if err != nil {
 			return nil, err
 		}
-		word := businesstemplate.WordSource{Path: path}
+		word := businesstemplate.WordSource{SourceID: file.ID, FileName: file.FileName, ContentHash: contentHash, Path: path}
 		if masks != nil {
 			result, err := docparse.ToMarkdown(ctx, path)
 			if err != nil {
@@ -291,6 +317,24 @@ func (s *TechnicalPlanService) materializeBusinessSources(ctx context.Context, s
 	return sources, nil
 }
 
+// ListTenderWordBlocks lists original DOCX blocks for the captured plan and lot.
+func (s *TechnicalPlanService) ListTenderWordBlocks(ctx context.Context, client *openxml.Client, tenantID, projectID string, state *PlanState) ([]businesstemplate.WordSourceBlocks, error) {
+	if state == nil {
+		return nil, nil
+	}
+	folder, err := os.MkdirTemp("", "tender-word-sources-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(folder)
+	scope := storage.Scope{TenantID: tenantID, ProjectID: projectID}
+	sources, err := s.materializeBusinessSources(ctx, state, scope, folder)
+	if err != nil {
+		return nil, err
+	}
+	return businesstemplate.ListWordBlocks(ctx, client, sources)
+}
+
 // Exclude a Word block when any of its lines belong exclusively to another lot.
 func excludedWordBlocks(blocks [][]int, keep []bool) []int {
 	var excluded []int
@@ -305,18 +349,18 @@ func excludedWordBlocks(blocks [][]int, keep []bool) []int {
 	return excluded
 }
 
-func (s *TechnicalPlanService) copyBusinessSource(ctx context.Context, scope storage.Scope, name, local string) error {
-	reader, _, err := s.artifacts.Get(ctx, scope, name, 0)
+func (s *TechnicalPlanService) copyBusinessSource(ctx context.Context, scope storage.Scope, name, local string) (string, error) {
+	reader, asset, err := s.artifacts.Get(ctx, scope, name, 0)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer reader.Close()
 	output, err := os.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return "", err
 	}
 	_, copyErr := io.Copy(output, reader)
-	return errors.Join(copyErr, output.Close())
+	return asset.ContentHash, errors.Join(copyErr, output.Close())
 }
 
 type BusinessReviewValue struct {

@@ -75,8 +75,9 @@ func (s *TechnicalPlanService) MarkOutlineFailed(
 	if message == "" {
 		message = "目录生成失败"
 	}
+	previous, _ := extra["outlineGenerationTask"].(map[string]any)
 	delete(extra, "outlineRecovery")
-	extra["outlineGenerationTask"] = map[string]any{
+	failed := map[string]any{
 		"task_id":      taskID,
 		"type":         "outline-generation",
 		"status":       "error",
@@ -86,6 +87,10 @@ func (s *TechnicalPlanService) MarkOutlineFailed(
 		"logs":         []string{message},
 		"completed_at": time.Now().UTC().Format(time.RFC3339),
 	}
+	if previous["task_id"] == taskID && previous["stats"] != nil {
+		failed["stats"] = previous["stats"]
+	}
+	extra["outlineGenerationTask"] = failed
 	raw, _ := json.Marshal(extra)
 	if err := s.q.UpdateTechnicalPlanExtra(ctx, store.UpdateTechnicalPlanExtraParams{
 		TenantID: tid, ProjectID: pid, Extra: raw,

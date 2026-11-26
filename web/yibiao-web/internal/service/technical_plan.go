@@ -20,6 +20,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/service/agent/outline"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
+	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
 	"github.com/patrick/yibiao-web/internal/service/docparse"
 	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"github.com/patrick/yibiao-web/internal/store"
@@ -177,11 +178,12 @@ type PlanState struct {
 
 	DocumentAdjustmentHistory []DocumentAdjustmentRecord `json:"documentAdjustmentHistory"`
 
-	BusinessContentReview    *BusinessContentReview `json:"-"`
-	BusinessTemplateRevision string                 `json:"-"`
-	BusinessTemplateBaseID   string                 `json:"-"`
-	ContentTechnicalStatus   string                 `json:"-"`
-	RulePageRun              *RulePageRun           `json:"-"`
+	BusinessContentReview    *BusinessContentReview                   `json:"-"`
+	BusinessTemplateRevision string                                   `json:"-"`
+	BusinessTemplateBaseID   string                                   `json:"-"`
+	ContentTechnicalStatus   string                                   `json:"-"`
+	RulePageRun              *RulePageRun                             `json:"-"`
+	OutlineWordSources       map[string]*businesstemplate.SourceRange `json:"-"`
 
 	// ContentGenerationRuntime 是正文生成运行时状态。
 	// 前端从这里读 section_words 显示每节字数。
@@ -579,6 +581,7 @@ func toPlanState(
 		})
 	}
 	st.ContentTechnicalStatus, _ = st.ContentGenerationTask["status"].(string)
+	st.OutlineWordSources = readAppliedOutline(meta.Extra).WordSources
 	applyBusinessTemplateState(st, meta.Extra)
 	applyRulePageTaskState(st, meta.Extra)
 	return st
@@ -933,47 +936,84 @@ func firstTenderFileName(raw []byte) string {
 	return ""
 }
 
-// SaveOutline 保存目录树。
-//
-// 语义与桌面版 saveOutline 的 reason=replace 一致：
-// 清空全部旧节点再插入新节点。
-//
-// 注意：桌面版还有 edit/delete/add-*/sort 等增量语义，
-// 用于「只改动一部分」的场景。这里先实现 replace（目录生成后整体覆盖），
-// 增量语义等前端需要时再补。
+// SaveOutline replaces the entire outline.
 func (s *TechnicalPlanService) SaveOutline(
 	ctx context.Context,
 	tenantID, projectID string,
 	nodes []*outline.Node,
 	projectName, projectOverview string,
 ) error {
+	_, err := s.saveOutline(ctx, tenantID, projectID, nodes, projectName, projectOverview, appliedOutline{})
+	return err
+}
+
+type appliedOutline struct {
+	TaskID      string                                   `json:"task_id"`
+	WordSources map[string]*businesstemplate.SourceRange `json:"word_sources,omitempty"`
+}
+
+func readAppliedOutline(extra []byte) appliedOutline {
+	var state struct {
+		Applied appliedOutline `json:"appliedOutline"`
+	}
+	_ = json.Unmarshal(extra, &state)
+	return state.Applied
+}
+
+func (s *TechnicalPlanService) saveOutline(
+	ctx context.Context, tenantID, projectID string, nodes []*outline.Node, projectName, projectOverview string, applied appliedOutline,
+) (int, error) {
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := s.ensureProject(ctx, tid, pid); err != nil {
-		return err
-	}
-	if _, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
-		ProjectID: pid, TenantID: tid,
-	}); err != nil {
-		return err
+		return 0, err
 	}
 
 	// 事务：清空 + 插入必须原子
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("开启事务失败: %w", err)
+		return 0, fmt.Errorf("开启事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := s.q.WithTx(tx)
+	meta, err := q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{ProjectID: pid, TenantID: tid})
+	if err != nil {
+		return 0, err
+	}
+	if applied.TaskID != "" {
+		var runtime struct {
+			Task struct {
+				ID     string `json:"task_id"`
+				Status string `json:"status"`
+			} `json:"outlineGenerationTask"`
+		}
+		if err := json.Unmarshal(meta.Extra, &runtime); err != nil {
+			return 0, err
+		}
+		if runtime.Task.ID != applied.TaskID {
+			return 0, ErrOutlineSelectionChanged
+		}
+		previous := readAppliedOutline(meta.Extra)
+		if previous.TaskID == applied.TaskID {
+			var count int
+			err := tx.QueryRow(ctx, `SELECT count(*) FROM technical_plan_outline_nodes WHERE tenant_id=$1 AND project_id=$2`, tid, pid).Scan(&count)
+			if err != nil || count != 0 {
+				return count, err
+			}
+		}
+		if runtime.Task.Status != "running" && runtime.Task.Status != "error" && runtime.Task.Status != "success" {
+			return 0, ErrOutlineSelectionChanged
+		}
+	}
 
 	if err := q.DeleteOutlineNodesByProjectTx(ctx, store.DeleteOutlineNodesByProjectTxParams{
 		ProjectID: pid,
 		TenantID:  tid,
 	}); err != nil {
-		return fmt.Errorf("清空旧目录失败: %w", err)
+		return 0, fmt.Errorf("清空旧目录失败: %w", err)
 	}
 
 	// 递归插入，维护父子关系与排序
@@ -1020,7 +1060,10 @@ func (s *TechnicalPlanService) SaveOutline(
 	}
 
 	if err := insert(nodes, nil, 1); err != nil {
-		return err
+		return 0, err
+	}
+	if err := saveAppliedOutline(ctx, tx, tid, pid, applied); err != nil {
+		return 0, err
 	}
 
 	// 更新项目名与概览
@@ -1031,13 +1074,193 @@ func (s *TechnicalPlanService) SaveOutline(
 			OutlineProjectName:     projectName,
 			OutlineProjectOverview: projectOverview,
 		}); err != nil {
-			return fmt.Errorf("更新项目信息失败: %w", err)
+			return 0, fmt.Errorf("更新项目信息失败: %w", err)
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("提交事务失败: %w", err)
+		return 0, fmt.Errorf("提交事务失败: %w", err)
 	}
 
-	return nil
+	return countOutlineNodes(nodes), nil
+}
+
+func saveAppliedOutline(ctx context.Context, tx pgx.Tx, tenant, project uuid.UUID, applied appliedOutline) error {
+	if applied.TaskID == "" {
+		_, err := tx.Exec(ctx, `UPDATE technical_plan_meta SET extra=extra - 'appliedOutline' WHERE tenant_id=$1 AND project_id=$2`, tenant, project)
+		return err
+	}
+	data, err := json.Marshal(applied)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE technical_plan_meta SET extra=jsonb_set(extra, '{appliedOutline}', $3::jsonb) WHERE tenant_id=$1 AND project_id=$2`, tenant, project, data)
+	return err
+}
+
+func (s *TechnicalPlanService) SaveEditedOutline(
+	ctx context.Context, tenantID, projectID string, nodes []*outline.Node, projectName, projectOverview, reason string, affectedNodeIDs []string,
+) error {
+	switch reason {
+	case "", "replace":
+		return s.SaveOutline(ctx, tenantID, projectID, nodes, projectName, projectOverview)
+	case "edit", "sort", "add-root", "add-child", "delete":
+	default:
+		return httpx.BadRequest("未知的目录修改方式")
+	}
+	tid, pid, err := s.resolve(tenantID, projectID)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureProject(ctx, tid, pid); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		meta, err := q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{TenantID: tid, ProjectID: pid})
+		if err != nil {
+			return err
+		}
+		var runtime struct {
+			Content map[string]any `json:"contentGenerationTask"`
+			Rules   map[string]any `json:"rulePageCompileTask"`
+		}
+		if err := json.Unmarshal(meta.Extra, &runtime); err != nil {
+			return err
+		}
+		for _, task := range []map[string]any{runtime.Content, runtime.Rules} {
+			switch task["status"] {
+			case "running", "pausing", "paused":
+				return httpx.Conflict("TASK_RUNNING", "请先结束当前正文或规则和页码任务，再调整目录")
+			}
+		}
+		oldRows, err := q.ListOutlineNodes(ctx, store.ListOutlineNodesParams{TenantID: tid, ProjectID: pid})
+		if err != nil {
+			return err
+		}
+		existing := make(map[uuid.UUID]bool, len(oldRows))
+		oldBranches := make(map[uuid.UUID]bool)
+		for _, row := range oldRows {
+			existing[row.NodeID] = true
+			if row.ParentNodeID != nil {
+				oldBranches[*row.ParentNodeID] = true
+			}
+		}
+		affected := make(map[uuid.UUID]bool, len(affectedNodeIDs))
+		for _, id := range affectedNodeIDs {
+			if parsed, err := uuid.Parse(id); err == nil {
+				affected[parsed] = true
+			}
+		}
+		sourceMap := readAppliedOutline(meta.Extra)
+		structural := reason != "edit" && reason != "sort"
+		seen := make(map[uuid.UUID]bool, len(oldRows))
+		ids := make([]uuid.UUID, 0, len(oldRows))
+		invalidated := make([]uuid.UUID, 0)
+		var write func([]*outline.Node, *uuid.UUID, int32) error
+		write = func(entries []*outline.Node, parent *uuid.UUID, level int32) error {
+			for index, node := range entries {
+				id, _ := uuid.Parse(node.ID)
+				exists := existing[id]
+				if seen[id] || (!exists && (!structural || reason == "delete")) {
+					return httpx.BadRequest("目录节点已变化，请刷新后重试")
+				}
+				if !exists {
+					id = uuid.New()
+				}
+				seen[id] = true
+				ids = append(ids, id)
+				branch := len(node.Children) > 0
+				switch {
+				case reason == "edit":
+					if _, err := tx.Exec(ctx, `UPDATE technical_plan_outline_nodes SET title=$4, description=$5, updated_at=now()
+WHERE tenant_id=$1 AND project_id=$2 AND node_id=$3 AND (title<>$4 OR description<>$5)`, tid, pid, id, node.Title, node.Description); err != nil {
+						return err
+					}
+				case reason == "sort":
+					if branch != oldBranches[id] {
+						return httpx.BadRequest("调整顺序时须保留已有父子章节")
+					}
+					if _, err := tx.Exec(ctx, `UPDATE technical_plan_outline_nodes SET parent_node_id=$4, sort_order=$5, level=$6, updated_at=now()
+WHERE tenant_id=$1 AND project_id=$2 AND node_id=$3`, tid, pid, id, parent, index, level); err != nil {
+						return err
+					}
+				case exists:
+					clear := affected[id] || branch != oldBranches[id]
+					if clear {
+						invalidated = append(invalidated, id)
+					}
+					if _, err := tx.Exec(ctx, `UPDATE technical_plan_outline_nodes SET parent_node_id=$4, sort_order=$5, level=$6,
+  title=$7, description=$8, content_mode=NULLIF($9,''), rule_basis=NULLIF($10,''),
+  content=CASE WHEN $11 THEN '' ELSE content END,
+  content_mode_note=CASE WHEN content_mode IS DISTINCT FROM NULLIF($9,'') THEN NULL ELSE content_mode_note END, updated_at=now()
+WHERE tenant_id=$1 AND project_id=$2 AND node_id=$3`,
+						tid, pid, id, parent, index, level, node.Title, node.Description, node.ContentMode, node.RuleBasis, clear); err != nil {
+						return err
+					}
+					if branch || !supportsBusinessWordAnchor(node.ContentMode) {
+						delete(sourceMap.WordSources, id.String())
+					}
+				default:
+					if err := q.InsertOutlineNode(ctx, store.InsertOutlineNodeParams{
+						NodeID: id, ProjectID: pid, TenantID: tid, ParentNodeID: parent, SortOrder: int32(index), Level: level,
+						Title: node.Title, Description: node.Description, ExternalID: id.String(),
+						ContentMode: pgtype.Text{String: node.ContentMode, Valid: node.ContentMode != ""},
+						RuleBasis:   pgtype.Text{String: node.RuleBasis, Valid: node.RuleBasis != ""},
+					}); err != nil {
+						return err
+					}
+				}
+				if err := write(node.Children, &id, level+1); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if err := write(nodes, nil, 1); err != nil {
+			return err
+		}
+		if !structural && len(seen) != len(existing) {
+			return httpx.BadRequest("目录节点已变化，请刷新后重试")
+		}
+		if structural {
+			for id := range existing {
+				if !seen[id] {
+					invalidated = append(invalidated, id)
+					delete(sourceMap.WordSources, id.String())
+				}
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM technical_plan_outline_nodes
+WHERE tenant_id=$1 AND project_id=$2 AND NOT (node_id=ANY($3::uuid[]))`, tid, pid, ids); err != nil {
+				return err
+			}
+			if err := saveAppliedOutline(ctx, tx, tid, pid, sourceMap); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM technical_plan_content_sections WHERE tenant_id=$1 AND project_id=$2 AND node_id=ANY($3::uuid[])`, tid, pid, invalidated); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE technical_plan_meta SET extra=extra - 'contentGenerationTask'
+  || jsonb_build_object(
+    'contentGenerationSections',coalesce(extra->'contentGenerationSections','{}'::jsonb)-$3::text[],
+    'contentGenerationPlans',coalesce(extra->'contentGenerationPlans','{}'::jsonb)-$3::text[])
+WHERE tenant_id=$1 AND project_id=$2`, tid, pid, stringifyOutlineIDs(invalidated)); err != nil {
+				return err
+			}
+		}
+		if projectName != "" || projectOverview != "" {
+			return q.UpdateOutlineProjectInfo(ctx, store.UpdateOutlineProjectInfoParams{
+				TenantID: tid, ProjectID: pid, OutlineProjectName: projectName, OutlineProjectOverview: projectOverview,
+			})
+		}
+		return nil
+	})
+}
+
+func stringifyOutlineIDs(ids []uuid.UUID) []string {
+	result := make([]string, 0, len(ids))
+	for _, id := range ids {
+		result = append(result, id.String())
+	}
+	return result
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/agent/outline"
+	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
 	"github.com/patrick/yibiao-web/internal/service/storage"
 )
 
@@ -75,6 +76,23 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 	if plan.ProviderEndpoint != storage.HashBytes([]byte(provider.BaseURL)) {
 		return errors.New("文本模型地址已变化")
 	}
+	var wordSources []businesstemplate.WordSourceBlocks
+	if plan.HasWordSources {
+		if t.rulePageWord == nil {
+			return errors.New("Word 助手未就绪")
+		}
+		state, err := t.tpSvc.LoadState(ctx, task.TenantID, task.ProjectID)
+		if err != nil {
+			return err
+		}
+		wordSources, err = t.tpSvc.ListTenderWordBlocks(ctx, t.rulePageWord, task.TenantID, task.ProjectID, state)
+		if err != nil {
+			return err
+		}
+		if len(wordSources) == 0 {
+			return errors.New("缺少原始招标 Word 文件")
+		}
+	}
 	if err := t.tpSvc.PrepareOutlineRestart(ctx, task); err != nil {
 		return err
 	}
@@ -92,8 +110,9 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 		Mode: plan.Mode, ProjectName: plan.ProjectName, MaxLevels: plan.MaxLevels,
 		MinimumWords: plan.MinimumWords, MaximumWords: plan.MaximumWords, SectionWords: plan.SectionWords,
 		OriginalMarkdownPath: originalPath, NoTechnicalScoreMode: plan.NoTechnicalScores,
-		Resume: &agent.ResumeSpec{TaskID: task.TaskID, WorkspaceDir: task.WorkspaceDir, SessionFile: plan.SessionFile},
-		Ready:  ready,
+		WordSources: wordSources,
+		Resume:      &agent.ResumeSpec{TaskID: task.TaskID, WorkspaceDir: task.WorkspaceDir, SessionFile: plan.SessionFile},
+		Ready:       ready,
 		ReviewSelection: func(ctx context.Context, taskID string, selection outline.Selection) (outline.Selection, error) {
 			return t.waitForOutlineSelection(ctx, task.TenantID, task.ProjectID, task.OwnerID, taskID, selection, plan)
 		},

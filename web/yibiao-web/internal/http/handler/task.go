@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/agent/globalfacts"
 	"github.com/patrick/yibiao-web/internal/service/agent/outline"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
+	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
 	"github.com/patrick/yibiao-web/internal/service/image"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/service/settings"
@@ -195,6 +197,21 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		provider, modelCfg = p, mc
 	}
 
+	ctx := c.Request().Context()
+	if t.outlineRecoveryDone != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.outlineRecoveryDone:
+		}
+	}
+	scope := bidScopeKey{tenantID, projectID}
+	release, err := t.reserveBidScope(scope)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	// 招标文件：物化到临时文件（agent 需要真实路径）。
 	// 前端不传路径时，从资产库取出 tender.md 写临时文件。
 	tenderPath, cleanup, err := requestTenderMarkdown(c, t.planSvc, tenantID, projectID)
@@ -203,7 +220,6 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 	}
 	defer cleanup()
 
-	ctx := c.Request().Context()
 	state, err := t.planSvc.LoadState(ctx, tenantID, projectID)
 	if err != nil {
 		return httpx.Internal(err)
@@ -218,19 +234,6 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		originalPath = path
 	}
 
-	if t.outlineRecoveryDone != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.outlineRecoveryDone:
-		}
-	}
-	scope := bidScopeKey{tenantID, projectID}
-	release, err := t.reserveBidScope(scope)
-	if err != nil {
-		return err
-	}
-	defer release()
 	// 检查是否已有运行中的目录任务
 	t.mu.RLock()
 	for _, rec := range t.tasks {
@@ -241,6 +244,19 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 	}
 	t.mu.RUnlock()
 
+	var wordSources []businesstemplate.WordSourceBlocks
+	hasNonWordSource := slices.ContainsFunc(state.TenderFiles, func(file service.TenderFile) bool {
+		return file.SourceDocxPath == ""
+	})
+	if t.rulePageWord != nil && !hasNonWordSource && (state.OutlineMode == "response-file" || state.OutlineMode == "standalone-business") &&
+		(state.OutlineExpansionMode != "original-only" || originalPath == "") {
+		// The project reservation keeps the original files and selected lot stable during inspection.
+		wordSources, err = t.tpSvc.ListTenderWordBlocks(ctx, t.rulePageWord, tenantID, projectID, state)
+		if err != nil {
+			return httpx.Fail(c, "OUTLINE_SOURCE_UNAVAILABLE", err.Error())
+		}
+	}
+
 	recovery := &service.OutlineRecoveryPlan{
 		Mode: state.OutlineMode, ProjectName: state.OutlineProjectName, MaxLevels: outline.NormalizeLevels(req.MaxLevels),
 		ProviderEndpoint:  storage.HashBytes([]byte(provider.BaseURL)),
@@ -248,6 +264,7 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		MaximumWords:      pickInt(state.OutlineWordControlOptions, "maximumWords"),
 		SectionWords:      pickInt(state.OutlineWordControlOptions, "sectionWords"),
 		NoTechnicalScores: req.NoTechnicalScoreMode, HasOriginal: originalPath != "",
+		HasWordSources: len(wordSources) > 0,
 	}
 	// One-off request credentials are not retained or replaced with a different configured provider after restart.
 	explicitProvider := req.Provider != nil && req.Provider.BaseURL != "" && req.Provider.APIKey != ""
@@ -291,6 +308,7 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		MaximumWords:         pickInt(state.OutlineWordControlOptions, "maximumWords"),
 		SectionWords:         pickInt(state.OutlineWordControlOptions, "sectionWords"),
 		OriginalMarkdownPath: originalPath,
+		WordSources:          wordSources,
 		Ready:                ready,
 		OnEvent:              onEvent,
 		ReviewSelection: func(ctx context.Context, taskID string, selection outline.Selection) (outline.Selection, error) {

@@ -22,6 +22,7 @@ type Chapter struct {
 	ID          string              `json:"id"`
 	Title       string              `json:"title"`
 	SourceTitle string              `json:"sourceTitle,omitempty"`
+	SourceRange *SourceRange        `json:"source_range,omitempty"`
 	StartBlock  int                 `json:"start_block"`
 	EndBlock    int                 `json:"end_block"`
 	AutoFill    bool                `json:"auto_fill"`
@@ -67,6 +68,9 @@ func Extract(ctx context.Context, client *openxml.Client, sourcePath string, cha
 }
 
 type WordSource struct {
+	SourceID       string
+	FileName       string
+	ContentHash    string
 	Path           string
 	ExcludedBlocks []int
 }
@@ -85,7 +89,17 @@ func ExtractSources(ctx context.Context, client *openxml.Client, sourcePaths []W
 	sources := make([]string, 0, len(sourcePaths))
 	files := make(map[string]string, len(sourcePaths))
 	excluded := make(map[string][]int)
+	sourceIndices := make(map[string]int, len(sourcePaths))
 	for i, source := range sourcePaths {
+		if source.Path == "" {
+			return nil, nil, errors.New("缺少商务模版招标原件")
+		}
+		if source.SourceID != "" {
+			if _, exists := sourceIndices[source.SourceID]; exists {
+				return nil, nil, fmt.Errorf("招标 Word 原件编号重复：%s", source.SourceID)
+			}
+			sourceIndices[source.SourceID] = i
+		}
 		name := workspace.remote(fmt.Sprintf("source-%d.docx", i+1))
 		sources = append(sources, name)
 		files[name] = source.Path
@@ -104,14 +118,33 @@ func ExtractSources(ctx context.Context, client *openxml.Client, sourcePaths []W
 			"id": chapter.ID, "title": chapter.Title,
 			"auto_fill": chapter.AutoFill, "rule_page": chapter.RulePage,
 		}
-		if chapter.StartBlock != 0 || chapter.EndBlock != 0 {
+		switch {
+		case chapter.SourceRange != nil:
+			anchor := chapter.SourceRange
+			index, ok := sourceIndices[anchor.SourceID]
+			if !ok || anchor.ContentHash == "" || sourcePaths[index].ContentHash != anchor.ContentHash {
+				return nil, nil, fmt.Errorf("商务模版章节 %s 的原件已变更，请重新生成目录", chapter.Title)
+			}
+			if anchor.StartBlock < 0 || anchor.EndBlock <= anchor.StartBlock {
+				return nil, nil, fmt.Errorf("商务模版章节 %s 的原文块范围无效", chapter.Title)
+			}
+			if slices.Contains(sourcePaths[index].ExcludedBlocks, anchor.StartBlock) {
+				return nil, nil, fmt.Errorf("商务模版章节 %s 的原文位置不在所选标段", chapter.Title)
+			}
+			spec["source"] = sources[index]
+			spec["startBlock"] = anchor.StartBlock
+			spec["endBlock"] = anchor.EndBlock
+		case chapter.StartBlock != 0 || chapter.EndBlock != 0:
 			if len(sources) != 1 || !validRange(chapter) {
 				return nil, nil, fmt.Errorf("商务模版章节 %s 的原文块范围无效", chapter.Title)
+			}
+			if slices.Contains(sourcePaths[0].ExcludedBlocks, chapter.StartBlock) {
+				return nil, nil, fmt.Errorf("商务模版章节 %s 的原文位置不在所选标段", chapter.Title)
 			}
 			spec["source"] = sources[0]
 			spec["startBlock"] = chapter.StartBlock
 			spec["endBlock"] = chapter.EndBlock
-		} else {
+		default:
 			sourceTitle := strings.TrimSpace(chapter.SourceTitle)
 			if sourceTitle == "" {
 				sourceTitle = chapter.Title

@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.31-web',
+    changes: [
+      '商务标和整本投标的 Word 目录按原文件与块位置核对，支持从多份同名原件抽取确定的表单。',
+      '目录改名和排序保留章节、正文及已确认的 Word 原件位置。',
+    ],
+  },
+  {
     version: '0.1.30-web',
     changes: [
       '顶部状态栏显示当前项目的后台任务和阶段进度。切换页面后仍可查看。',

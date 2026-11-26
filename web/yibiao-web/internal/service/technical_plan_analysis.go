@@ -15,6 +15,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
 	"github.com/patrick/yibiao-web/internal/service/agent/outline"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
+	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
 	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"github.com/patrick/yibiao-web/internal/store"
 )
@@ -263,7 +264,7 @@ func (s *TechnicalPlanService) SyncOutlineFromArtifacts(
 
 	var outlineJSON string
 	for _, a := range assets {
-		if a.Name == "outline.json" {
+		if a.Scope.ProjectID == projectID && a.Name == "outline.json" {
 			content, readErr := readAssetContent(ctx, artifacts, tenantID, a.ID)
 			if readErr != nil {
 				return 0, fmt.Errorf("读取目录内容失败: %w", readErr)
@@ -304,23 +305,69 @@ func (s *TechnicalPlanService) SyncOutlineFromArtifacts(
 	_ = json.Unmarshal([]byte(outlineJSON), &name)
 	projectName := strings.TrimSpace(name.ProjectName)
 
-	if err := s.SaveOutline(ctx, tenantID, projectID, nodes, projectName, ""); err != nil {
+	applied := appliedOutline{TaskID: taskID}
+	selected, err := s.LoadConfirmedOutlineSelection(ctx, tenantID, projectID, taskID)
+	if err != nil && !errors.Is(err, ErrOutlineSelectionChanged) {
 		return 0, err
 	}
+	if selected.Basis == outline.FormatBasisTemplate {
+		applied.WordSources = make(map[string]*businesstemplate.SourceRange)
+		if err := attachConfirmedWordSources(selected.SelectedItems(), nodes, applied.WordSources); err != nil {
+			return 0, err
+		}
+	}
 
-	total := countOutlineNodes(nodes)
-	if err := s.PersistOutlineGenerationSuccess(ctx, tenantID, projectID, taskID, total); err != nil {
+	total, err := s.saveOutline(ctx, tenantID, projectID, nodes, projectName, "", applied)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.PersistOutlineGenerationSuccess(ctx, tenantID, projectID, taskID, total); err != nil && log != nil {
 		log.Warn("写入目录成功状态失败", slog.String("error", err.Error()))
 	}
-	if _, snapErr := s.PersistOutlineWordControlSnapshot(ctx, tenantID, projectID); snapErr != nil {
+	if _, snapErr := s.PersistOutlineWordControlSnapshot(ctx, tenantID, projectID); snapErr != nil && log != nil {
 		log.Warn("写入字数控制快照失败", slog.String("error", snapErr.Error()))
 	}
-	log.Info("目录已写进节点表",
-		slog.String("task_id", taskID),
-		slog.Int("nodes", total),
-	)
+	if log != nil {
+		log.Info("目录已写进节点表", slog.String("task_id", taskID), slog.Int("nodes", total))
+	}
 
 	return total, nil
+}
+
+func attachConfirmedWordSources(confirmed []*outline.SelectionItem, nodes []*outline.Node, sources map[string]*businesstemplate.SourceRange) error {
+	if len(confirmed) != len(nodes) {
+		return errors.New("最终目录与确认的章节数量不符")
+	}
+	for i, node := range nodes {
+		selected := confirmed[i]
+		if selected == nil || strings.TrimSpace(node.Title) != strings.TrimSpace(selected.Title) {
+			return errors.New("最终目录与确认的章节标题或顺序不符")
+		}
+		if len(selected.Children) > 0 {
+			if err := attachConfirmedWordSources(selected.Children, node.Children, sources); err != nil {
+				return err
+			}
+			continue
+		}
+		if selected.ContentMode == "ai-generate" && len(node.Children) > 0 {
+			continue
+		}
+		if len(node.Children) > 0 || selected.ContentMode != node.ContentMode ||
+			(selected.ContentMode == "rule-page" && selected.RuleBasis != node.RuleBasis) {
+			return fmt.Errorf("最终目录与确认的章节「%s」处理方式或应答依据不符", node.Title)
+		}
+		anchor := selected.Source
+		if anchor == nil || anchor.ContentHash == "" || !supportsBusinessWordAnchor(node.ContentMode) {
+			continue
+		}
+		if anchor.Source == "" || anchor.Start < 0 || anchor.End <= anchor.Start {
+			return fmt.Errorf("已确认的章节「%s」缺少有效 Word 原文位置", node.Title)
+		}
+		sources[node.ID] = &businesstemplate.SourceRange{
+			SourceID: anchor.Source, ContentHash: anchor.ContentHash, StartBlock: anchor.Start, EndBlock: anchor.End,
+		}
+	}
+	return nil
 }
 
 // buildOutlineNodesFromMap 把 map 形式的目录树转成 outline.Node。

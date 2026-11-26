@@ -252,7 +252,7 @@ SET step = $3, outline_word_control_snapshot = NULL, outline_project_name = '',
     extra = extra - ARRAY[
         'bidAnalysisTask', 'bidAnalysisTasks', 'bidAnalysisProgress', 'bidAnalysisSummary',
         'projectOverview', 'techRequirements', 'projectInfo',
-        'outlineGenerationTask', 'outlineSelection', 'outlineRecovery', 'outlineProjectName', 'outlineProjectOverview',
+        'outlineGenerationTask', 'outlineSelection', 'outlineRecovery', 'outlineProjectName', 'outlineProjectOverview', 'appliedOutline',
         'globalFacts', 'globalFactsTask', 'contentGenerationTask', 'contentGenerationSections',
         'contentGenerationPlans', 'businessFillReview', 'documentAdjustmentEnabled',
         'bidDocumentAdjustmentTask', 'documentAdjustmentHistory', 'documentExportFailure', 'documentAdjustmentSession'

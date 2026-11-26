@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -170,9 +171,11 @@ func (h *TechnicalPlan) SaveOutlineState(c echo.Context) error {
 		return httpx.Conflict("DOCUMENT_ADJUSTMENT_ENABLED", "请通过整本 AI 调整修改目录，或重置正文阶段")
 	}
 
-	// 兼容两种入参：{ outline: {...} } 或直接传目录树
+	// 浏览器提交 outlineData，旧调用也可以直接传目录树。
 	root := payload
-	if inner, ok := payload["outline"].(map[string]any); ok {
+	if inner, ok := payload["outlineData"].(map[string]any); ok {
+		root = inner
+	} else if inner, ok := payload["outline"].(map[string]any); ok {
 		root = inner
 	}
 
@@ -186,7 +189,9 @@ func (h *TechnicalPlan) SaveOutlineState(c echo.Context) error {
 		return httpx.BadRequest("缺少目录节点")
 	}
 
-	nodes := buildOutlineNodes(nodeList)
+	reason, _ := payload["reason"].(string)
+	edited := reason != "" && reason != "replace"
+	nodes := buildOutlineNodes(nodeList, edited)
 
 	projectName, _ := root["project_name"].(string)
 	if projectName == "" {
@@ -197,8 +202,25 @@ func (h *TechnicalPlan) SaveOutlineState(c echo.Context) error {
 		projectOverview, _ = root["projectOverview"].(string)
 	}
 
-	if err := h.svc.SaveOutline(c.Request().Context(), tenantID.String(), projectID.String(),
-		nodes, projectName, projectOverview); err != nil {
+	if edited {
+		var affected []string
+		if ids, ok := payload["affectedNodeIds"].([]any); ok {
+			for _, value := range ids {
+				if id, ok := value.(string); ok {
+					affected = append(affected, id)
+				}
+			}
+		}
+		err = h.svc.SaveEditedOutline(c.Request().Context(), tenantID.String(), projectID.String(), nodes,
+			projectName, projectOverview, reason, affected)
+	} else {
+		err = h.svc.SaveOutline(c.Request().Context(), tenantID.String(), projectID.String(), nodes, projectName, projectOverview)
+	}
+	if err != nil {
+		var apiError *httpx.APIError
+		if errors.As(err, &apiError) {
+			return err
+		}
 		return httpx.Internal(fmt.Errorf("保存目录失败: %w", err))
 	}
 
@@ -206,7 +228,7 @@ func (h *TechnicalPlan) SaveOutlineState(c echo.Context) error {
 }
 
 // buildOutlineNodes 把前端传来的目录 JSON 转成 outline.Node 树。
-func buildOutlineNodes(items []any) []*outline.Node {
+func buildOutlineNodes(items []any, edited bool) []*outline.Node {
 	out := make([]*outline.Node, 0, len(items))
 
 	for idx, item := range items {
@@ -231,19 +253,23 @@ func buildOutlineNodes(items []any) []*outline.Node {
 		}
 
 		node := &outline.Node{
-			// ID 由程序分配，不信任前端传的值
 			ID:          fmt.Sprintf("n%d", idx+1),
 			Title:       title,
 			Description: desc,
 			ContentMode: mode,
 			RuleBasis:   ruleBasis,
 		}
+		if edited {
+			// Existing IDs are verified against the current project when saving.
+			node.ID, _ = m["id"].(string)
+		}
 
 		if children, ok := m["children"].([]any); ok && len(children) > 0 {
-			node.Children = buildOutlineNodes(children)
-			// 子节点 ID 加前缀，保证全局唯一
-			for i, ch := range node.Children {
-				ch.ID = fmt.Sprintf("%s-%d", node.ID, i+1)
+			node.Children = buildOutlineNodes(children, edited)
+			if !edited {
+				for i, ch := range node.Children {
+					ch.ID = fmt.Sprintf("%s-%d", node.ID, i+1)
+				}
 			}
 		}
 
