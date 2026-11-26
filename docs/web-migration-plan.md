@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.47-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.48-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -110,6 +110,10 @@ flowchart LR
 - 在无公网的临时 PostgreSQL 及独立目录恢复 `0.1.46-web` 发布前备份。恢复 39 个项目、219 个资产文件，213 条有效资产记录与文件大小和哈希匹配。Agent 目录归档可展开，该备份当时无 Agent 文件。[独立恢复日志](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.46公网/restore.log>)
 - `0.1.47-web` 的 Word 导出预检逐条列出异常小节。隔离 Chrome 在两种错误返回路径上核对问题顺序、逐节修正入口和整本修复入口。发布构建的 Linux OpenXmlHelper 验证了两层嵌套商务表格普通行增删及字段按原 ID 回填。相邻表格、书签和锁定控件保留。[导出与嵌套表格验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.47公网/验收记录.md>)
 - `0.1.47-web` 公网 Chrome 验证 Word 下载、PDF 目录跳转、预览与下载一致、版本、源码及退出。三个 A4 页面用浏览器打印后文字和渲染像素一致。发布前快照已在无公网的临时 PostgreSQL 恢复，39 个项目和 214 条有效资产引用均通过核对。原入口的两个端口仍在监听。[公网打印与备份恢复](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.47公网>)
+- `0.1.48-web` 修复目录生成完成后「下一步」仍禁用的问题。隔离 Chrome 从上传合成双标段文件开始，验证选定标段、确认一级目录、直接从六级目录进入全局事实，以及正文按原任务 ID 暂停、刷新和继续。导出的 Word 有六级标题，只含选定标段内容。文本模型使用模拟服务。[双标段浏览器验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.46六级技术标浏览器/README.md>)
+- `0.1.48-web` 将 Word 批量转换队列和产物链接写入 PostgreSQL。隔离 Chrome 结合实际 LibreOffice 与 pikepdf 验证服务重启后队列和选项恢复，原 PDF 和图片 ZIP 逐字节一致，待转换项沿用同一上传。Go 竞态测试覆盖文件保存失败、事务回滚及提交响应丢失后重读。旧版内存列表没有恢复记录，待转换源文件继续遵循临时上传保留期。[批量转换重启验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/批量转换验收/服务重启恢复/验收记录.md>)
+- `0.1.48-web` 公网 Chrome 验证 Word、PDF 目录跳转和下载、浏览器打印、版本、源码和退出。在隔离环境验证 `0.1.47-web` 可在迁移后的 schema 31 启动。切换前备份恢复了 39 个项目和 221 份资产文件，215 条有效引用与文件大小和哈希匹配。原服务的两个端口均在监听。[公网验收和回滚演练](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.48公网>)
+- 使用 `0.1.47-web` 隔离运行真实 Pi 和 MiloRouter `deepseek-v4.1-flash`。技术正文采用所选知识库原文独有的两项事实，Word 保留这两项事实，未选资料的标记未进入产物。空选择时旧章节关联不生成知识文件。知识条目索引属性由合成夹具预置。[技术标知识真实模型验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/技术标知识真实模型/验收记录.md>)
 
 ### 试用步骤
 
@@ -141,7 +145,7 @@ Go 路径使用同源 `/api` 前缀。下表的「公网」指浏览器在独立
 | 单节 Word 预览与整本导出 | 正文「查看 Word」「导出 Word」和导出完成后的「预览整本排版」，`/technical-plan/preview-content-word`、`/export/word`、`/export/preview-word-pdf` | 公网三类演示的章节预览和浏览器下载均通过，整本样本的服务端分页、中文正文与目录跳转已在浏览器通过。隔离 DOCX 样本核对插图、附表、目录域及指定页码。继续核验复杂底稿组合。 |
 | 可研报告 | 内容生成 → 可行性研究报告，`/feasibility-report/load-state`、`/tasks/start-feasibility-content` | 隔离浏览器覆盖导入、目录、参数、审校、续写、编辑、Word 下载和整本分页预览。Web `0.1.40` 与同版 C# 助手使用模拟模型走完四小节，核对人工修改和四页 PDF。随后用模拟模型核对已选知识资料全文、自动匹配及刷新后的正文。真实可研模型验收仍待执行。[全流程与知识引用复跑](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/可研全流程验收>) |
 | 模板设置 | 模板设置，`/templates/list`、`/templates/duplicate`、`/templates/render-preview` | 隔离验证内置复制、编辑、设默认、删除、真实服务器字体、样张和导出。全文和仅技术内容套用模板已核对首个适用分节、页眉页脚和目录缓存。 |
-| 文档知识库、资信库 | 知识库和资信库，`/knowledge-base/upload-documents`、`/knowledge-base/search`、`/credential-library/load` | 隔离 Chrome 验证文件夹新建、改名、拖拽排序、刷新、删除，以及文档解析、移动和中文搜索。所选资料在生成上下文只出现一次，未选资料未进入上下文，使用模拟模型。资信附件原图写入商务 Word，暗标检查命中资信库中的公司名。真实模型引用待验。[知识与资信验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/知识与资信验收) |
+| 文档知识库、资信库 | 知识库和资信库，`/knowledge-base/upload-documents`、`/knowledge-base/search`、`/credential-library/load` | 隔离 Chrome 验证文件夹新建、改名、拖拽排序、刷新、删除，以及文档解析、移动和中文搜索。模拟及真实模型通过技术正文的已选资料引用。资信附件原图写入商务 Word，暗标检查命中资信库中的公司名。目录生成的知识库引用另行验收。[知识与资信验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/知识与资信验收) |
 | 查重、废标、暗标 | 标书检查，`/duplicate-check/analyze`、`/rejection-check/start-check`、`/blind-check/start-check` | 隔离浏览器及真实文档夹具验证查重和检查报告、暗标修复下载。AI 复核用模拟服务。 |
 | Word 批量转换 | 其他功能 → Word 批量转换，`/dual-layer-pdf/start`、`/dual-layer-pdf/cancel` | 隔离 Chrome 双样本通过 PDF、逐页 JPG 和混合输出。0.1.34 Linux 复测取消、原条目重试、临时目录清理和下载，校验了中英文搜索和书签。另有扫描件 OCR 样本。[批量转换验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/批量转换验收/0.1.34复测/验收记录.md) |
 | 插件、开发者功能、设置 | 其他功能 → 插件管理及设置，`/agent/monitor`、`/agent/self-check` | 公网复测市场和存储面板。隔离验证模型、账号、诊断及执行监视。官方目录核对时仅有易标桌宠 v1.5.2，插件入口使用 Electron 窗口、屏幕及 IPC。桌宠的任务状态、问答、目录确认和 AI 调整已在网页提供。市场可浏览和打开插件链接，桌面插件的 ZIP 安装、启停和配置随桌面运行。 |
