@@ -285,7 +285,7 @@ func New(d Deps) (*echo.Echo, func()) {
 		if taskH != nil {
 			taskH.MarkDone(taskID, status)
 		}
-		// 推送最终任务事件 + outlineData，让页面立刻离开「等待生成任务启动」
+		// 目录和字数快照一并推送，生成完成后即可进入下一步。
 		state, loadErr := tpSvc.LoadState(ctx, tenantID, projectID)
 		if loadErr != nil {
 			d.Logger.Warn("目录完成后读状态失败", slog.String("error", loadErr.Error()))
@@ -299,8 +299,9 @@ func New(d Deps) (*echo.Echo, func()) {
 			"projectId": projectID,
 			"task":      taskPayload,
 			"technicalPlanPatch": map[string]any{
-				"outlineGenerationTask": taskPayload,
-				"outlineData":           state.OutlineData,
+				"outlineGenerationTask":      taskPayload,
+				"outlineData":                state.OutlineData,
+				"outlineWordControlSnapshot": state.OutlineWordControlSnapshot,
 			},
 		})
 	})
