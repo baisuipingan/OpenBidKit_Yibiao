@@ -3,6 +3,7 @@ package outline
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/patrick/yibiao-web/internal/service/agent"
@@ -13,6 +14,7 @@ const (
 	confirmedInitialFile = "outline-confirmed.json"
 	allocationFile       = "outline-allocation.md"
 	expandedFile         = "outline-expanded.json"
+	defaultSectionWords  = 3000
 )
 
 func generationStages(opts StartOptions) []agent.Stage {
@@ -58,7 +60,7 @@ rule-page 叶子附加 rule_basis，为 technical、business 或 both。商务�
 	formatRules := ""
 	if opts.Mode == "response-file" || opts.Mode == "standalone-business" {
 		formatRules = `
-原件有投标文件格式或填写模板时，按原件条目的名称、顺序和层级编制初始目录。保留模板实际标题。将表单填写说明、签署位置、表格列名及页码要求留在条目 description 内，只有原件明确单列为章节时，才作为子目录。
+在初始格式提取阶段，按招标原件条目的名称、顺序和层级编制目录。保留模板实际标题。将表单填写说明、签署位置、表格列名及页码要求留在条目 description 内，只提取原件明确列出的子目录。
 商务或技术点对点应答表、偏离表和评分索引表逐行对应招标要求，使用 rule-page，并按实际覆盖范围填写 rule_basis。仅填写投标人资料、承诺内容等固定表单使用 template-fill。只有列出当前投标文件章节和页码的目录使用 directory-generate。`
 	}
 	if len(opts.WordSources) != 0 {
@@ -78,15 +80,43 @@ rule-page 叶子附加 rule_basis，为 technical、business 或 both。商务�
 		proposalFields = "一级节点给出 attr，取通用、商务/资信、技术、其他、目录、报价、业绩之一。只在确定是中标后使用时设置 post_award:true。"
 		fixed = " \n" + confirmedInitialFile + " 仅含用户确认的章节。保留其标题、顺序及商务叶子的处理方式，不加入被排除的一级章节。仅在已选的 AI 写作章节下增加必要小节。"
 	}
+	technicalExpansion := ""
+	if opts.ReviewSelection != nil && opts.Mode != "standalone-business" && opts.MaxLevels > 1 {
+		technicalExpansion = "\n初始阶段的格式提取规则只约束从招标原件取得的目录。招标文件列出一级目录或以整章计分时，仍可在已确认的 AI 写作技术章节下新增子目录。招标文件明确限制章内分节或层级时遵守该限制。将有独立应答内容的小节写成实际的 children 节点。"
+		if opts.OriginalMarkdownPath != "" {
+			technicalExpansion += "读取 original-plan.md，把适合当前招标要求的原方案技术章节放入相应 AI 写作技术分支，保留这些章节的原标题及相对次序，并为原方案未覆盖的应答要点补充小节。"
+		}
+		if target := targetAILeafCount(opts); target > 0 {
+			technicalExpansion += fmt.Sprintf("整份目录中 AI 生成叶子节点的字数编排目标约为 %d 个，含已确认且无需扩展的 AI 叶子。优先保障招标要求和小节质量。", target)
+		}
+	}
 	add("initial-outline", initialFile,
 		"编制初始目录，确定一级章节次序及直接承接的模版或目录页。以招标文件明确要求为准。"+scoreNote+"\n"+schema+proposalFields+formatRules)
 	add("leaf-allocation", allocationFile,
-		"读取 "+initialInput+"。为各需撰写正文的章节拟定叶子分布，结合已配置字数、内容分量和评分覆盖，不改变商务模版结构。输出 Markdown。"+scoreNote+fixed)
+		"读取 "+initialInput+"。为各需撰写正文的章节拟定叶子分布，结合已配置字数、内容分量和评分覆盖，不改变商务模版结构。输出 Markdown。"+scoreNote+fixed+technicalExpansion)
 	add("children-generation", expandedFile,
-		"读取 "+initialInput+" 和 outline-allocation.md，生成实际子目录。保持各类投标文件的既定版式要求。"+scoreNote+"\n"+schema+fixed)
+		"读取 "+initialInput+" 和 outline-allocation.md，按分配生成实际子目录。保持各类投标文件的既定版式要求。"+scoreNote+"\n"+schema+fixed+technicalExpansion)
 	add("outline-review", OutlineFile,
-		"读取 outline-expanded.json，对照招标原文复核章节、覆盖、正文方式和层级。修正重复或遗漏，写出完整最终目录。"+scoreNote+"\n"+schema+fixed)
+		"读取 outline-expanded.json，对照招标原文复核章节、覆盖、正文方式和层级。修正重复或遗漏，写出完整最终目录。"+scoreNote+"\n"+schema+fixed+technicalExpansion)
 	return stages
+}
+
+func targetAILeafCount(opts StartOptions) int {
+	sectionWords := float64(opts.SectionWords)
+	if sectionWords <= 0 {
+		sectionWords = defaultSectionWords
+	}
+	minimum, maximum := float64(opts.MinimumWords), float64(opts.MaximumWords)
+	switch {
+	case minimum > 0 && maximum > 0:
+		return int(math.Ceil((minimum + maximum) / 2 / sectionWords))
+	case maximum > 0:
+		return max(1, int(math.Floor(maximum/sectionWords))-2)
+	case minimum > 0:
+		return int(math.Ceil(minimum/sectionWords)) + 2
+	default:
+		return 0
+	}
 }
 
 func StageTitle(id string) string {

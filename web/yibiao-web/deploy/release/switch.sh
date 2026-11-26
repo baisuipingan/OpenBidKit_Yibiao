@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=/opt/openbidkit-web-migration
-release="$root/releases/0.1.49-web"
+release="$root/releases/0.1.50-web"
 site=/opt/1panel/www/openbidkit-web-migration
 api=openbidkit-migration-api
 agent=openbidkit-migration-agent
@@ -38,17 +38,17 @@ case "${1:-}" in
     test -s "$release/render/src/chrome/index.mjs"
     test -x "$release/openxml/openxmlhelper"
     for service in "$api" "$agent" "$render"; do
-      if docker container inspect "$service-pre0490" >/dev/null 2>&1; then
-        echo "Rollback container already exists: $service-pre0490" >&2
+      if docker container inspect "$service-pre0500" >/dev/null 2>&1; then
+        echo "Rollback container already exists: $service-pre0500" >&2
         exit 1
       fi
     done
     rollback() { bash "$0" rollback; }
     trap rollback ERR
-    docker rename "$api" "$api-pre0490"
-    docker rename "$agent" "$agent-pre0490"
-    docker rename "$render" "$render-pre0490"
-    docker stop "$api-pre0490" "$agent-pre0490" "$render-pre0490" >/dev/null
+    docker rename "$api" "$api-pre0500"
+    docker rename "$agent" "$agent-pre0500"
+    docker rename "$render" "$render-pre0500"
+    docker stop "$api-pre0500" "$agent-pre0500" "$render-pre0500" >/dev/null
     docker run -d --name "$render" --network openbidkit-migration --network-alias render \
       --restart unless-stopped --log-driver json-file --log-opt max-size=20m --log-opt max-file=4 --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
       --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --init \
@@ -87,16 +87,16 @@ case "${1:-}" in
   publish)
     curl -fsS http://127.0.0.1:18453/health/ready >/dev/null
     docker exec "$api" curl -fsS --max-time 3 http://agent:7070/health >/dev/null
-    install -m 644 "$release/dist/index.html" "$site/.index-0490.html"
-    mv "$site/.index-0490.html" "$site/index.html"
+    install -m 644 "$release/dist/index.html" "$site/.index-0500.html"
+    mv "$site/.index-0500.html" "$site/index.html"
     ;;
   rollback)
     for service in "$render" "$agent" "$api"; do
-      if docker container inspect "$service-pre0490" >/dev/null 2>&1; then
+      if docker container inspect "$service-pre0500" >/dev/null 2>&1; then
         if docker container inspect "$service" >/dev/null 2>&1; then
           docker rm -f "$service" >/dev/null
         fi
-        docker rename "$service-pre0490" "$service"
+        docker rename "$service-pre0500" "$service"
         docker start "$service" >/dev/null
       fi
     done

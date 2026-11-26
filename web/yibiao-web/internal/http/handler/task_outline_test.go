@@ -6,6 +6,19 @@ import (
 	"time"
 )
 
+func TestOutlineWordLimitsUseDatabaseIntegers(t *testing.T) {
+	options := map[string]any{
+		"minimumWords": int32(300),
+		"maximumWords": int32(1200),
+		"sectionWords": int32(180),
+	}
+	if got := [3]int{
+		pickInt(options, "minimumWords"), pickInt(options, "maximumWords"), pickInt(options, "sectionWords"),
+	}; got != [3]int{300, 1200, 180} {
+		t.Fatalf("outline word limits = %v, want [300 1200 180]", got)
+	}
+}
+
 func TestOutlineMarkDoneClearsFindRunning(t *testing.T) {
 	h := &Task{tasks: make(map[string]*taskRecord)}
 	taskID := "a177e8ee-77ca-425a-b754-c12987839c5f"

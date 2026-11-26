@@ -612,13 +612,15 @@ func pickString(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// pickInt 取整数，兼容 float64（JSON 数字默认解析成 float64）。
+// pickInt 读取 JSON 数字或数据库整数。
 func pickInt(m map[string]any, key string) int {
 	switch v := m[key].(type) {
 	case float64:
 		return int(v)
 	case int:
 		return v
+	case int32:
+		return int(v)
 	case int64:
 		return int(v)
 	}
