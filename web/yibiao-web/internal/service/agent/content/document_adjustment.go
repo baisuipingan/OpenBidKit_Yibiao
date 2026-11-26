@@ -1,0 +1,75 @@
+package content
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/patrick/yibiao-web/internal/service/agent/outline"
+	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
+)
+
+const DocumentAdjustmentTaskType = "bid-document-adjustment"
+const DocumentAdjustmentFile = "document.adjustment.json"
+
+const DocumentAdjustmentPrompt = `按 adjustment-request.md 调整当前整本投标文件。先读取 outline.current.json，目录中的文件名由章节固定 ID 决定。当前工作区反映最新已保存版本，每轮读取新文件和本次要求。现有正文分别保存在 sections/ 下；按需查阅 tender.md、事实和招标分析材料。export-failure.json 如存在，记录本次导出失败位置及原始排版选项。
+只编辑任务要求涉及的章节，保留未涉及的事实、承诺、正文、商务数据和图片。目录可新增、移动或调整技术章节。现有章节保留原 ID；新章节 id 留空，client_id 为本次唯一临时名，新章节正文通过该临时名关联。原有商务、人工和规则章节保留固定标题、顺序、模式和规则依据。
+把每个调整过的完整小节 HTML 写入 adjusted/ 下单独的 .html 文件，只写受限正文（p、ul、ol、table、figure），不要加小节标题、代码围栏或解释。配图原样引用，原方案图片保留原次数和顺序。未修改的小节不要在 sections 中列出。
+如果 workspace 中有 business.current.json，可按本次要求调整其中列出的可编辑商务字段。沿用字段 ID 和给定选项。签章、派生项及规则表由程序管理。只提交确实要求改动的字段。文字填 value，下拉或勾选填 selected，资信库附件引用填 image_id，需清空现有值时提交空值。
+只在本次要求涉及底稿原文时提交 business_paragraph_edits。按 business.current.json 中的 chapters 和 layout 定位，项为 {"chapter_id":"商务章节 ID","block":0,"op":"insert_after","text":"要插入的一个纯文字段落"}。op 支持 insert_after、replace、delete。每个块最多一个操作，索引基于当前 Word 底稿的原始顺序。表格、字段、模板标题与书签、规则和页码保留，字段填写继续使用 business_values。
+如果本次要求涉及新增配图且工作区有 figure-kinds.json，可在清单的 figures 中声明待生成的图。正文用 data-yb-asset-ref="adjustment-figures/名称.png" 引用。名称用小写英文字母、数字和连字符。kind 必须来自 figure-kinds.json。mermaid 填 code，htmlImage 填静态 html，aiImage 填画面 prompt。无需新增配图时省略 figures。
+最后把清单写入 document.adjustment.json，结构为 {"summary":"用简体中文说明完成内容","outline":[完整目录，仅需要改目录时才提供],"sections":{"已有章节ID或新章节的client_id":"adjusted/1.html"},"business_values":[{"key":"字段ID","value":"本次确认的值"}]}。没有商务修改时省略 business_values。没有正文修改时 sections 填空对象。完成写入后结束，程序会校验并保存。导出修复时程序会按失败时的配置执行实际 Word 转换，按反馈继续修复直至通过。`
+
+type DocumentBusinessValue struct {
+	Key      string   `json:"key"`
+	Value    string   `json:"value,omitempty"`
+	Selected []string `json:"selected,omitempty"`
+	ImageID  string   `json:"image_id,omitempty"`
+}
+
+type DocumentFigure struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Prompt string `json:"prompt,omitempty"`
+	Code   string `json:"code,omitempty"`
+	HTML   string `json:"html,omitempty"`
+	Alt    string `json:"alt,omitempty"`
+	Width  int    `json:"width,omitempty"`
+}
+
+type DocumentAdjustment struct {
+	Summary                string                           `json:"summary"`
+	Outline                []*outline.AdjustmentNode        `json:"outline"`
+	Sections               map[string]string                `json:"sections"`
+	BusinessValues         []DocumentBusinessValue          `json:"business_values,omitempty"`
+	Figures                []DocumentFigure                 `json:"figures,omitempty"`
+	BusinessParagraphEdits []businesstemplate.ParagraphEdit `json:"business_paragraph_edits,omitempty"`
+}
+
+func ReadDocumentAdjustment(root *os.Root) (DocumentAdjustment, error) {
+	file, err := root.Open(DocumentAdjustmentFile)
+	if err != nil {
+		return DocumentAdjustment{}, errors.New("AI 未写入投标文件调整结果")
+	}
+	defer file.Close()
+
+	const maxBytes = 4 << 20
+	raw, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil || len(raw) > maxBytes {
+		return DocumentAdjustment{}, errors.New("读取投标文件调整结果失败或结果超过大小限制")
+	}
+	var result DocumentAdjustment
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return DocumentAdjustment{}, fmt.Errorf("投标文件调整清单无效：%w", err)
+	}
+	result.Summary = strings.TrimSpace(result.Summary)
+	if result.Summary == "" {
+		result.Summary = "投标文件已按要求调整"
+	} else if summary := []rune(result.Summary); len(summary) > 300 {
+		result.Summary = string(summary[:300])
+	}
+	return result, nil
+}

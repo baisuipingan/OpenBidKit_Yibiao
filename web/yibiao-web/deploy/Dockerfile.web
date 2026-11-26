@@ -1,0 +1,93 @@
+# syntax=docker/dockerfile:1
+ARG NODE_IMAGE=node:22.22.2-bookworm-slim
+ARG GO_IMAGE=golang:1.27.1-bookworm
+ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0-noble
+ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/runtime:10.0-noble
+ARG APP_VERSION=0.1.0-web
+
+FROM ${NODE_IMAGE} AS frontend-build
+ARG APP_VERSION
+WORKDIR /src/client
+COPY client/package.json client/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY client/patches ./patches
+RUN ./node_modules/.bin/patch-package --error-on-fail --error-on-warn
+COPY client/index.html client/tsconfig.json client/vite.web.config.ts ./
+COPY client/src ./src
+COPY client/assets ./assets
+COPY client/electron/shared ./electron/shared
+COPY client/electron/utils/wordCount.cjs ./electron/utils/wordCount.cjs
+COPY client/scripts/build-web-layout.mjs ./scripts/build-web-layout.mjs
+RUN node scripts/build-web-layout.mjs /tmp/yibiao-word-layout.js
+COPY client/electron/resources/content-generation/正文模板.html ./electron/resources/content-generation/正文模板.html
+RUN APP_VERSION="$APP_VERSION" ./node_modules/.bin/vite build --config vite.web.config.ts
+
+FROM nginx:1.28-alpine AS web
+COPY yibiao-web/deploy/nginx.web.conf /etc/nginx/conf.d/default.conf
+COPY --from=frontend-build /src/client/dist/ /usr/share/nginx/html/
+
+FROM ${GO_IMAGE} AS api-build
+ARG APP_VERSION
+WORKDIR /src
+COPY yibiao-web/go.mod yibiao-web/go.sum ./
+RUN go mod download
+COPY yibiao-web/cmd ./cmd
+COPY yibiao-web/internal ./internal
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$APP_VERSION" -o /out/ ./cmd/server ./cmd/cli
+
+FROM ${DOTNET_SDK_IMAGE} AS helper-build
+WORKDIR /src
+COPY openxmlhelper/global.json ./
+COPY openxmlhelper/src/OpenXmlHelper/OpenXmlHelper.csproj ./OpenXmlHelper/
+RUN dotnet restore OpenXmlHelper/OpenXmlHelper.csproj
+COPY openxmlhelper/src/OpenXmlHelper ./OpenXmlHelper
+RUN dotnet publish OpenXmlHelper/OpenXmlHelper.csproj -c Release --no-restore -o /out
+
+FROM ${DOTNET_RUNTIME_IMAGE} AS api
+ENV HOME=/var/lib/yibiao
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl fonts-noto-cjk libreoffice-writer libreoffice-calc ocrmypdf poppler-utils python3 tesseract-ocr-chi-sim tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o 1000 -g 1000 /var/lib/yibiao /var/lib/yibiao/agent /var/lib/yibiao/storage
+COPY --from=api-build /out/server /usr/local/bin/yibiao-api
+COPY --from=api-build /out/cli /usr/local/bin/yibiao-cli
+COPY --from=helper-build /out/ /opt/openxml/
+COPY yibiao-web/deploy/make-blank-template.py /opt/yibiao/make-blank-template.py
+COPY client/assets/content-template-preview/ /opt/yibiao/sample-assets/
+COPY --chmod=755 yibiao-web/deploy/entrypoint.web.sh /usr/local/bin/yibiao-entrypoint
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/yibiao-entrypoint", "api"]
+CMD ["yibiao-api"]
+
+FROM ${NODE_IMAGE} AS agent
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates fd-find jq ripgrep \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+    && install -d -o 1000 -g 1000 /var/lib/yibiao/agent
+WORKDIR /opt/yibiao/agent
+COPY yibiao-web/sidecars/agent/package.json yibiao-web/sidecars/agent/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY yibiao-web/sidecars/agent/src ./src
+COPY client/electron/services/blindCheckPresetExtraction.cjs client/electron/services/blindCheckPresets.cjs ./desktop/
+COPY client/electron/services/blindCheckReview.cjs client/electron/services/blindCheckReviewWorkflow.cjs ./desktop/
+COPY --chmod=755 yibiao-web/deploy/entrypoint.web.sh /usr/local/bin/yibiao-entrypoint
+USER node
+ENTRYPOINT ["/usr/local/bin/yibiao-entrypoint", "sidecar"]
+CMD ["node", "src/index.mjs"]
+
+FROM ${NODE_IMAGE} AS render
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright MERMAID_SCRIPT=/opt/yibiao/mermaid.min.js
+WORKDIR /opt/yibiao/render
+COPY yibiao-web/sidecars/render/package.json yibiao-web/sidecars/render/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund \
+    && ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
+    && apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=frontend-build /src/client/node_modules/mermaid/dist/mermaid.min.js /opt/yibiao/mermaid.min.js
+COPY yibiao-web/sidecars/render/src ./src
+COPY --from=frontend-build /tmp/yibiao-word-layout.js ./src/word-layout.js
+COPY --chmod=755 yibiao-web/deploy/entrypoint.web.sh /usr/local/bin/yibiao-entrypoint
+USER node
+ENTRYPOINT ["/usr/local/bin/yibiao-entrypoint", "sidecar"]
+CMD ["node", "src/index.mjs"]

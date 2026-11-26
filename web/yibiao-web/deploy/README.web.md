@@ -1,0 +1,68 @@
+# 单人 Web 工作台部署
+
+这套 Compose 从迁移目录构建 React 静态页面、Go API、C# OpenXmlHelper 和两个 Node 进程。Go 在同一容器中通过标准输入输出调用 C# 助手。PostgreSQL 17 保存项目和账户数据，LocalFS 保存上传与导出文件。Go 和 Agent 共用任务目录，Chromium 渲染进程使用独立容器。
+
+## 初次启动
+
+在包含 `client/`、`openxmlhelper/` 和 `yibiao-web/` 的迁移目录运行以下命令。外部入口使用 HTTPS。示例的回环端口为 `18452`，已有服务占用时可设置 `YIBIAO_WEB_PORT`。
+
+```sh
+export YIBIAO_PUBLIC_URL=https://bid.example.com
+export YIBIAO_WEB_PORT=18452
+export YIBIAO_SECRET_DIR="$HOME/.config/openbidkit-web/private"
+
+install -d -m 700 "$YIBIAO_SECRET_DIR"
+(
+  set -C
+  umask 077
+  for name in postgres_password jwt_secret secrets_key bootstrap_admin_password agent_internal_token; do
+    openssl rand -hex 32 > "$YIBIAO_SECRET_DIR/$name" || exit 1
+  done
+)
+chmod 0444 "$YIBIAO_SECRET_DIR"/{postgres_password,jwt_secret,secrets_key,bootstrap_admin_password,agent_internal_token}
+
+docker compose -f yibiao-web/deploy/compose.web.yml config --quiet
+docker compose -f yibiao-web/deploy/compose.web.yml up -d --build --wait
+curl -fsS "http://127.0.0.1:$YIBIAO_WEB_PORT/health/ready"
+docker compose -f yibiao-web/deploy/compose.web.yml exec -T api curl -fsS http://agent:7070/health
+docker compose -f yibiao-web/deploy/compose.web.yml exec -T api curl -fsS http://render:7071/health
+docker compose -f yibiao-web/deploy/compose.web.yml exec -T agent test -w /var/lib/yibiao/agent
+```
+
+Compose 从宿主机私有目录挂载运行时密钥。目录权限 `0700` 限制宿主访问，文件对容器进程可读。已有安装直接复用原密钥。首次登录使用 `admin@local` 和 `bootstrap_admin_password` 文件中的密码。在工作台设置页填写支持流式工具调用的文本模型地址、模型名和 API Key。
+
+### 暗标图片复核
+
+需要检查投标 Word 文档的图片画面时，在设置的文本模型配置中开启「支持多模态」。文本模型的 OpenAI 兼容接口需要支持图片输入和流式工具调用。暗标 AI 复核会按需读取 Word 内嵌的 PNG 或 JPEG，并通过同一文本模型接口识别画面中的文字和投标人信息。其他图片格式由人工核对。应用继续使用现有的 Web 端口和 Agent 内部回调。
+
+## HTTPS 入口
+
+将现有 HTTPS 入口转发至 `http://127.0.0.1:18452`，保留请求路径。代理应转发 `Authorization`，关闭响应缓冲并允许至少 600 秒的长请求。上传大小至少为 200 MB。当前浏览器的事件和下载请求使用查询参数传递访问令牌，外层代理的访问日志应省略查询参数。单人部署可将 HTTPS 入口限制在私有网络。
+
+OpenResty/Nginx 的位置配置可采用以下形式，TLS 与域名配置由站点负责。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:18452;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 600s;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    client_max_body_size 200m;
+    access_log off;
+}
+```
+
+## 更新和备份
+
+- 日常更新使用同一 Compose 项目和密钥目录重建镜像。Go 启动时应用数据库迁移，跨版本更新前先备份。
+- 构建发布包时用 `YIBIAO_WEB_VERSION` 设置浏览器和 Go API 的版本标识。切换前检查 API 到 Agent 与渲染进程的连通性，以及两个进程使用的 Agent 工作区路径。
+- 发布构建应准备同版本的源码归档，包含源码、许可、依赖锁文件和构建脚本。排除密钥、运行数据、备份及浏览器测试缓存。将归档只读挂载到 API 容器，设置 `YIBIAO_SOURCE_ARCHIVE_PATH` 为容器内的文件路径。「设置 → 关于」会提供已部署版本的下载入口。
+- 备份 PostgreSQL、`app_storage` 和 `agent_workspace`。恢复后用原 `secrets_key` 解密已保存的模型密钥。
+- `docker compose -f yibiao-web/deploy/compose.web.yml logs api agent render` 可查看模型、OpenXmlHelper 和 Chromium 的启动状态。
+- Compose 对各服务的 Docker 日志启用大小轮转，单个文件上限为 20 MB，最多保留 4 个文件。
+- 验收时登录并导入一份脱敏 DOCX，确认能读取 Markdown，再保存一章合成正文并下载 Word。

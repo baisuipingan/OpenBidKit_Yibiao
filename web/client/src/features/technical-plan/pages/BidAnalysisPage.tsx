@@ -1,0 +1,803 @@
+import * as Dialog from '@radix-ui/react-dialog';
+import { useEffect, useMemo, useState } from 'react';
+import { trackConfigUsage } from '../../../shared/analytics/analytics';
+import { bidAnalysisTasks, getRequiredBidAnalysisTasks, isMissingBidAnalysisResult } from '../services/bidAnalysisWorkflow';
+import { MarkdownFullscreenViewer, MarkdownRenderer, ProgressBar, useToast } from '../../../shared/ui';
+import BidSectionSelectorDialog from '../components/BidSectionSelectorDialog';
+import type { BackgroundTaskState, BidAnalysisMode, BidAnalysisTasks, BidAnalysisTaskState, BidSectionChoice, BidSectionExtractionStatus, BidSectionMode, DetectedBidSection, TechnicalPlanState } from '../types';
+import type { OutlineMode } from '../../../shared/types';
+
+interface BidAnalysisPageProps {
+  stepNumber: string;
+  hasTenderFile: boolean;
+  mode: BidAnalysisMode;
+  /** 生成类型决定技术评分要求、商务评分要求是否必选。 */
+  outlineMode: OutlineMode;
+  selectedTaskIds: string[];
+  bidSectionMode: BidSectionMode;
+  bidSectionAutoEnabled: boolean;
+  bidSectionAutoMode: BidSectionMode | null;
+  bidSections: DetectedBidSection[];
+  bidSectionExtractionTask?: BackgroundTaskState;
+  bidSectionExtractionStatus: BidSectionExtractionStatus;
+  bidSectionExtractionError?: string;
+  selectedSectionTitle?: string;
+  tasks: BidAnalysisTasks;
+  task?: BackgroundTaskState;
+  progress: number;
+  focusTaskRequest?: { taskId: string } | null;
+  onProgressChange: (progress: number) => void;
+  onConfigSaved: (state: TechnicalPlanState) => void;
+}
+
+const modeOptions: Array<{ id: 'key' | 'full'; title: string; badge: string }> = [
+  {
+    id: 'key',
+    title: '只解析关键项',
+    badge: '默认',
+  },
+  {
+    id: 'full',
+    title: '完整解析',
+    badge: '更多 Token',
+  },
+];
+
+const allBidAnalysisTaskIds = bidAnalysisTasks.map((task) => task.id);
+
+// 必选项随生成类型变化，由组件按 outlineMode 计算后传入。
+function normalizeSelectedTaskIds(taskIds: string[], requiredTaskIds: string[]) {
+  const requestedIds = new Set([...requiredTaskIds, ...taskIds]);
+  return allBidAnalysisTaskIds.filter((taskId) => requestedIds.has(taskId));
+}
+
+function getSelectedTaskIdsForMode(mode: BidAnalysisMode, taskIds: string[], requiredTaskIds: string[]) {
+  if (mode === 'full') {
+    return allBidAnalysisTaskIds;
+  }
+  if (mode === 'custom') {
+    return normalizeSelectedTaskIds(taskIds, requiredTaskIds);
+  }
+  return requiredTaskIds;
+}
+
+function getModeForSelection(taskIds: string[], requiredTaskIds: string[]): BidAnalysisMode {
+  const selectedIds = normalizeSelectedTaskIds(taskIds, requiredTaskIds);
+  if (selectedIds.length === allBidAnalysisTaskIds.length) {
+    return 'full';
+  }
+  if (selectedIds.some((taskId) => !requiredTaskIds.includes(taskId))) {
+    return 'custom';
+  }
+  return 'key';
+}
+
+function getModeLabel(mode: BidAnalysisMode) {
+  if (mode === 'full') return '完整解析';
+  if (mode === 'custom') return '自定义解析';
+  return '只解析关键项';
+}
+
+const scoringTaskIds = ['techRequirements', 'businessScoring'];
+
+// 评分要求在当前生成类型下必选时归入关键项，否则归入评审要求。
+function buildTaskGroups(requiredTaskIds: string[]) {
+  const keyScoringIds = scoringTaskIds.filter((taskId) => requiredTaskIds.includes(taskId));
+  const otherScoringIds = scoringTaskIds.filter((taskId) => !requiredTaskIds.includes(taskId));
+  return [
+    { title: '关键项', ids: ['projectOverview', ...keyScoringIds, 'projectInfo', 'partAInfo', 'deliveryAndServiceRequirements', 'responseFileRequirements'] },
+    { title: '采购项', ids: ['procurementList'] },
+    { title: '投标流程', ids: ['keyInfo', 'marginInfo', 'openBid'] },
+    { title: '评审要求', ids: ['qualificationReview', 'complianceCheck', 'evaluationBid', ...otherScoringIds] },
+    { title: '主体与合同', ids: ['agentInfo', 'discardedBids', 'signingProcess', 'terminationCondition'] },
+  ];
+}
+
+const statusLabel: Record<BidAnalysisTaskState['status'], string> = {
+  idle: '待解析',
+  running: '解析中',
+  success: '已完成',
+  error: '失败',
+};
+
+const jsonFieldLabels: Record<string, string> = {
+  project_name: '项目名称',
+  project_number: '项目编号',
+  project_type: '项目类型',
+  project_budget: '项目预算',
+  project_address: '项目地址',
+  company_name: '公司名称',
+  address: '地址',
+  contact_person: '联系人',
+  contact_phone: '联系电话',
+  email: '联系邮箱',
+  bank_account_name: '银行账户名称',
+  bank_account_number: '银行账户账号',
+  bank_account_address: '银行账户开户行',
+  bank_account_address_detail: '银行账户开户行地址',
+  bid_announcement_time: '招标公告发布日期',
+  bid_file_get_way: '招标文件获取方式',
+  bid_file_price: '招标文件售价',
+  get_bid_file_time: '获取招标文件时间',
+  bid_document_submission_location: '投标文件提交地点',
+  bid_submission_deadline: '投标截止时间',
+  bid_opening_time: '开标时间',
+  bid_opening_address: '开标地点',
+  other_notes: '其他注意事项',
+  bidding_deposit: '投标保证金',
+  payment_method: '缴纳方式',
+  due_date: '截止日期',
+  refund_conditions: '退还条件',
+  non_refundable_conditions: '不予退还的情形',
+  time_place: '时间地点',
+  part_req: '参与要求',
+  invalid_bid: '无效标认定',
+  objection: '异议处理',
+  bid_process: '开标流程',
+  committee: '评标委员会组成',
+  duties: '评标委员会职责',
+  scoring: '评分构成',
+  method: '评标方法类型',
+  principles: '评标原则和方法细节',
+  others: '其他信息',
+  bid_notice: '中标公示',
+  contract_sign: '合同签订',
+  performance_bond: '履约保证金',
+  contract_text: '合同文本',
+  breach_termination: '违约解除',
+  force_majeure: '不可抗力',
+  contract_termination: '合同终止',
+  dispute_resolution: '争议解决',
+  implementation_period: '实施周期/工期/交付期限',
+  delivery_scope: '交付范围',
+  delivery_location: '交付/实施地点',
+  acceptance_requirements: '验收要求',
+  warranty_period: '质保期',
+  after_sales_service: '售后服务要求',
+  response_time: '响应时限',
+  training_requirements: '培训要求',
+  documentation_requirements: '资料/文档交付要求',
+};
+
+function tryParseJsonObject(content: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(content);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatJsonValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return '没有提及';
+  }
+
+  if (typeof value === 'object') {
+    return JSON.stringify(value, null, 2);
+  }
+
+  return String(value);
+}
+
+function JsonResultTable({ content }: { content: string }) {
+  const data = tryParseJsonObject(content);
+
+  if (!data) {
+    return (
+      <MarkdownFullscreenViewer className="markdown-viewer bid-analysis-output" title="JSON 内容全屏预览">
+        <MarkdownRenderer>
+          {`\`\`\`json\n${content}\n\`\`\``}
+        </MarkdownRenderer>
+      </MarkdownFullscreenViewer>
+    );
+  }
+
+  return (
+    <div className="bid-analysis-json-table-wrap">
+      <table className="bid-analysis-json-table">
+        <tbody>
+          {Object.entries(data).map(([key, value]) => (
+            <tr key={key}>
+              <th>{jsonFieldLabels[key] || key}</th>
+              <td>{formatJsonValue(value)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function BidAnalysisPage({
+  stepNumber,
+  hasTenderFile,
+  mode,
+  outlineMode,
+  selectedTaskIds,
+  bidSectionMode,
+  bidSectionAutoEnabled,
+  bidSectionAutoMode,
+  bidSections,
+  bidSectionExtractionTask,
+  bidSectionExtractionStatus,
+  bidSectionExtractionError,
+  selectedSectionTitle,
+  tasks,
+  task,
+  progress,
+  focusTaskRequest,
+  onProgressChange,
+  onConfigSaved,
+}: BidAnalysisPageProps) {
+  const requiredTasks = useMemo(() => getRequiredBidAnalysisTasks(outlineMode), [outlineMode]);
+  const requiredTaskIds = useMemo(() => requiredTasks.map((item) => item.id), [requiredTasks]);
+  const taskGroups = useMemo(() => buildTaskGroups(requiredTaskIds), [requiredTaskIds]);
+  const [running, setRunning] = useState(false);
+  const [fullRerunTaskId, setFullRerunTaskId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState('projectOverview');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [draftSelectedTaskIds, setDraftSelectedTaskIds] = useState<string[]>(() => getSelectedTaskIdsForMode(mode, selectedTaskIds, requiredTaskIds));
+  const savedBidSectionChoice = bidSectionAutoEnabled ? 'auto' : bidSectionMode;
+  const [draftBidSectionMode, setDraftBidSectionMode] = useState<BidSectionChoice>(savedBidSectionChoice);
+  const [sectionSelectorOpen, setSectionSelectorOpen] = useState(false);
+  const [selectingSection, setSelectingSection] = useState(false);
+  const [progressCollapsed, setProgressCollapsed] = useState(false);
+  const { showToast } = useToast();
+  const effectiveSelectedTaskIds = useMemo(() => getSelectedTaskIdsForMode(mode, selectedTaskIds, requiredTaskIds), [mode, selectedTaskIds, requiredTaskIds]);
+  const selectedTasks = useMemo(() => {
+    const selectedIdSet = new Set(effectiveSelectedTaskIds);
+    return bidAnalysisTasks.filter((task) => selectedIdSet.has(task.id));
+  }, [effectiveSelectedTaskIds]);
+  const visibleSelectedTaskId = selectedTasks.some((task) => task.id === selectedTaskId)
+    ? selectedTaskId
+    : selectedTasks[0]?.id || 'projectOverview';
+  const activeTask = selectedTasks.find((task) => task.id === visibleSelectedTaskId) || selectedTasks[0];
+  const activeTaskState = activeTask ? tasks[activeTask.id] : undefined;
+  const activeTaskStatus = activeTaskState?.status || 'idle';
+  const activeTaskContent = activeTaskState?.content || '';
+  const activeTaskMissingResult = isMissingBidAnalysisResult(activeTask, activeTaskContent);
+  const firstMissingSelectedTask = selectedTasks.find((selectedTask) => (
+    isMissingBidAnalysisResult(selectedTask, tasks[selectedTask.id]?.content)
+  ));
+  const failedTaskCount = selectedTasks.filter((task) => tasks[task.id]?.status === 'error').length;
+  const doneCount = selectedTasks.filter((task) => {
+    const status = tasks[task.id]?.status;
+    return status === 'success' || status === 'error';
+  }).length;
+  const sectionTaskRunning = bidSectionExtractionTask?.status === 'running' || bidSectionExtractionTask?.status === 'pausing';
+  const fullRerunLocked = fullRerunTaskId !== null && fullRerunTaskId !== task?.task_id;
+  const taskRunning = running || fullRerunLocked || sectionTaskRunning || task?.status === 'running';
+  const autoSectionReady = !bidSectionAutoEnabled || bidSectionAutoMode === bidSectionMode;
+  // 自动判定尚未进入清单提取时，失败原因保存在识别任务里。
+  const sectionError = !autoSectionReady && bidSectionExtractionTask?.status === 'error'
+    ? bidSectionExtractionTask.error
+    : autoSectionReady && bidSectionMode === 'multiple' && bidSectionExtractionStatus === 'error' && !sectionTaskRunning
+      ? bidSectionExtractionError
+      : undefined;
+  const requiredDone = requiredTasks.every((task) => tasks[task.id]?.status === 'success' && String(tasks[task.id]?.content || '').trim());
+  const isPromptCacheOptimizing = taskRunning
+    && selectedTasks.length > 1
+    && selectedTasks.some((task) => task.id === 'projectOverview')
+    && tasks.projectOverview?.status === 'running'
+    && doneCount === 0;
+  const progressMessage = isPromptCacheOptimizing
+    ? '正在优化提示词缓存'
+    : requiredDone && taskRunning
+      ? '关键项已解析完成，等待当前解析任务结束后进入下一步。'
+      : firstMissingSelectedTask
+        ? `${firstMissingSelectedTask.label}未提取到有效内容，请重新解析该项。`
+      : requiredDone ? '招标文件解析任务已结束，可以进入下一步。' : '等待关键解析项完成';
+  const bidSectionConfigLabel = bidSectionMode === 'multiple'
+    ? selectedSectionTitle ? `多标段 · ${selectedSectionTitle}` : '多标段 · 待选择'
+    : '单标段';
+  const scopeLabel = bidSectionAutoEnabled
+    ? autoSectionReady ? `自动识别 · ${bidSectionConfigLabel}` : '自动识别标段'
+    : bidSectionConfigLabel;
+  const configLabel = `${scopeLabel} · ${getModeLabel(mode)}`;
+
+  const syncProgressForSelection = (nextTaskIds: string[]) => {
+    const selectedIdSet = new Set(normalizeSelectedTaskIds(nextTaskIds, requiredTaskIds));
+    const nextTasks = bidAnalysisTasks.filter((task) => selectedIdSet.has(task.id));
+    const nextDoneCount = nextTasks.filter((task) => {
+      const status = tasks[task.id]?.status;
+      return status === 'success' || status === 'error';
+    }).length;
+    onProgressChange(Math.round((nextDoneCount / nextTasks.length) * 100));
+  };
+
+  useEffect(() => {
+    if (focusTaskRequest && selectedTasks.some((selectedTask) => selectedTask.id === focusTaskRequest.taskId)) {
+      setSelectedTaskId(focusTaskRequest.taskId);
+    }
+  }, [focusTaskRequest, selectedTasks]);
+
+  useEffect(() => {
+    if (fullRerunTaskId === task?.task_id) setFullRerunTaskId(null);
+  }, [fullRerunTaskId, task?.task_id]);
+
+  useEffect(() => {
+    setDraftBidSectionMode(savedBidSectionChoice);
+  }, [savedBidSectionChoice]);
+
+  useEffect(() => {
+    if (autoSectionReady && bidSectionMode === 'multiple' && bidSectionExtractionStatus === 'success' && bidSections.length >= 2 && !selectedSectionTitle && !sectionTaskRunning) {
+      setSectionSelectorOpen(true);
+    }
+  }, [autoSectionReady, bidSectionMode, bidSectionExtractionStatus, bidSections.length, selectedSectionTitle, sectionTaskRunning]);
+
+  useEffect(() => {
+    if (!settingsOpen) {
+      return;
+    }
+
+    setDraftSelectedTaskIds(effectiveSelectedTaskIds);
+    setDraftBidSectionMode(savedBidSectionChoice);
+  }, [savedBidSectionChoice, effectiveSelectedTaskIds, settingsOpen]);
+
+  const openSettingsDialog = () => {
+    if (taskRunning) {
+      showToast('招标文件解析任务正在运行，请等待任务结束后再调整配置', 'info');
+      return;
+    }
+    setDraftSelectedTaskIds(effectiveSelectedTaskIds);
+    setDraftBidSectionMode(savedBidSectionChoice);
+    setSettingsOpen(true);
+  };
+
+  // 保存解析项和范围偏好；自动模式不替换已经生效的范围。
+  const saveConfig = async (nextTaskIds = draftSelectedTaskIds, closeDialog = true, sectionChoice = draftBidSectionMode) => {
+    const normalizedTaskIds = normalizeSelectedTaskIds(nextTaskIds, requiredTaskIds);
+    const nextMode = getModeForSelection(normalizedTaskIds, requiredTaskIds);
+    await window.yibiao?.technicalPlan.saveBidAnalysisConfig({
+      mode: nextMode,
+      selectedTaskIds: normalizedTaskIds,
+      bidSectionAutoEnabled: sectionChoice === 'auto',
+      ...(sectionChoice === 'auto' ? {} : { bidSectionMode: sectionChoice }),
+    });
+    const saved = await window.yibiao?.technicalPlan.loadState();
+    if (saved) onConfigSaved(saved);
+    syncProgressForSelection(normalizedTaskIds);
+    if (closeDialog) {
+      setSettingsOpen(false);
+      showToast('招标文件解析配置已保存', 'success');
+    }
+    return { mode: nextMode, selectedTaskIds: normalizedTaskIds };
+  };
+
+  // 只提交一次解析请求，是否等待选段及何时续接由 Main 决定。
+  const startAnalysis = async (taskIds?: string[], nextTaskIds = draftSelectedTaskIds, sectionChoice = draftBidSectionMode) => {
+    if (!hasTenderFile) {
+      showToast('请先上传招标文件', 'info');
+      return;
+    }
+    try {
+      setRunning(true);
+      const configState = await saveConfig(nextTaskIds, false, sectionChoice);
+      const config = await window.yibiao?.config.load();
+      const forceRerun = !taskIds?.length && configState.selectedTaskIds.every((id) => tasks[id]?.status === 'success');
+      const result = await window.yibiao?.tasks.startBidAnalysis({
+        mode: configState.mode,
+        selected_task_ids: configState.selectedTaskIds,
+        task_ids: taskIds,
+        force_rerun: forceRerun,
+      });
+      if (!result) throw new Error('解析接口未就绪');
+      setSettingsOpen(false);
+      if (result.phase === 'waiting-selection') {
+        setSectionSelectorOpen(true);
+      } else if (result.phase === 'preparing') {
+        showToast('标段识别任务已在后台启动', 'success');
+      } else {
+        if (forceRerun) setFullRerunTaskId(result.taskId);
+        const retryTask = taskIds?.length === 1 ? bidAnalysisTasks.find((item) => item.id === taskIds[0]) : undefined;
+        showToast(retryTask ? `${retryTask.label}重新解析任务已在后台启动` : '招标文件解析任务已在后台启动', 'success');
+      }
+      trackConfigUsage({ bid_analysis_mode: configState.mode }, config);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '启动解析任务失败', 'error');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const retryActiveTask = () => {
+    if (!activeTask || (activeTaskStatus !== 'error' && !activeTaskMissingResult)) {
+      showToast('当前解析项没有失败，无需单独重试', 'info');
+      return;
+    }
+
+    void startAnalysis([activeTask.id], effectiveSelectedTaskIds, savedBidSectionChoice);
+  };
+
+  // 单独识别清单，不续接招标解析。
+  const startSectionExtractionOnly = async () => {
+    if (!hasTenderFile) {
+      showToast('请先上传招标文件', 'info');
+      return;
+    }
+    try {
+      await saveConfig(draftSelectedTaskIds, false);
+      setSettingsOpen(false);
+      await window.yibiao?.tasks.startBidSectionExtraction({});
+      showToast('多标段识别任务已在后台启动', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '启动多标段识别失败', 'error');
+    }
+  };
+
+  const handleSectionSelect = async (sectionId: string) => {
+    const selectedSection = bidSections.find((section) => section.id === sectionId);
+    if (!selectedSection) {
+      showToast('未找到选择的投标范围', 'error');
+      return;
+    }
+    try {
+      setSelectingSection(true);
+      const result = await window.yibiao?.technicalPlan.selectBidSection(selectedSection);
+      if (!result?.success) {
+        showToast(result?.message || '投标范围选择失败', 'error');
+        return;
+      }
+      onConfigSaved(await window.yibiao.technicalPlan.loadState());
+      setSectionSelectorOpen(false);
+      showToast(result.message || '已选择投标范围', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '投标范围选择失败', 'error');
+    } finally {
+      setSelectingSection(false);
+    }
+  };
+
+  // 显式取消才丢弃后台待续接请求；切换步骤不会调用此处。
+  const handleSectionCancel = async () => {
+    try {
+      await window.yibiao?.tasks.cancelPendingBidAnalysis();
+      setSectionSelectorOpen(false);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '取消待解析请求失败', 'error');
+    }
+  };
+
+  const toggleDraftTask = (taskId: string) => {
+    if (requiredTaskIds.includes(taskId) || taskRunning) {
+      return;
+    }
+
+    setDraftSelectedTaskIds((prev) => {
+      const selectedSet = new Set(normalizeSelectedTaskIds(prev, requiredTaskIds));
+      if (selectedSet.has(taskId)) {
+        selectedSet.delete(taskId);
+      } else {
+        selectedSet.add(taskId);
+      }
+      return allBidAnalysisTaskIds.filter((id) => selectedSet.has(id));
+    });
+  };
+
+  const selectPreset = (preset: 'key' | 'full') => {
+    setDraftSelectedTaskIds(preset === 'full' ? allBidAnalysisTaskIds : requiredTaskIds);
+  };
+
+  const openSectionSelectorFromConfig = async () => {
+    try {
+      await saveConfig(draftSelectedTaskIds, false);
+      setSettingsOpen(false);
+      setSectionSelectorOpen(true);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '打开标段选择失败', 'error');
+    }
+  };
+
+  const copyActiveResult = async () => {
+    if (!activeTaskContent) {
+      showToast('当前没有可复制的解析结果', 'info');
+      return;
+    }
+
+    await navigator.clipboard.writeText(activeTaskContent);
+    showToast('解析结果已复制', 'success');
+  };
+
+  const renderConfigTask = (definition: typeof bidAnalysisTasks[number]) => {
+    const selected = normalizeSelectedTaskIds(draftSelectedTaskIds, requiredTaskIds).includes(definition.id);
+    const required = requiredTaskIds.includes(definition.id);
+
+    return (
+      <label className={`bid-analysis-config-item${selected ? ' is-selected' : ''}${required ? ' is-required' : ''}`} key={definition.id}>
+        <input
+          type="checkbox"
+          checked={selected}
+          disabled={required || taskRunning}
+          onChange={() => toggleDraftTask(definition.id)}
+        />
+        <span>
+          <strong>{definition.label}</strong>
+        </span>
+        {required && <em>必选</em>}
+      </label>
+    );
+  };
+
+  const draftMode = getModeForSelection(draftSelectedTaskIds, requiredTaskIds);
+  const draftSelectedCount = normalizeSelectedTaskIds(draftSelectedTaskIds, requiredTaskIds).length;
+  const hasExtractedBidSections = bidSectionExtractionStatus === 'success' && bidSections.length >= 2;
+  const bidSectionActionLabel = sectionTaskRunning
+    ? '识别中...'
+    : hasExtractedBidSections
+      ? selectedSectionTitle ? '更换' : '选择标段'
+      : bidSectionExtractionStatus === 'error' ? '重新识别标段' : '识别标段';
+
+  return (
+    <div className="plan-step-body bid-analysis-page">
+      <section className="bid-analysis-command-bar">
+        <div>
+          <span className="section-kicker">STEP {stepNumber}</span>
+          <strong>招标文件解析</strong>
+          <p>并发解析招标文件，全部选中解析项结束后进入目录生成。</p>
+        </div>
+        <div className="bid-analysis-config-chip" title="当前解析配置">
+          <span>{configLabel}</span>
+          <small>{selectedTasks.length} 项</small>
+        </div>
+        <div className="bid-analysis-command-actions">
+          <button
+            type="button"
+            className="outline-config-action"
+            onClick={openSettingsDialog}
+            disabled={taskRunning}
+            aria-label="打开招标文件解析配置"
+            title="招标文件解析配置"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5Z" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.05.05a2 2 0 0 1-2.83 2.83l-.05-.05a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.04 1.56V21a2 2 0 0 1-4 0v-.08a1.7 1.7 0 0 0-1.04-1.56 1.7 1.7 0 0 0-1.87.34l-.05.05a2 2 0 0 1-2.83-2.83l.05-.05A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.04H3a2 2 0 0 1 0-4h.08A1.7 1.7 0 0 0 4.6 8.93a1.7 1.7 0 0 0-.34-1.87l-.05-.05a2 2 0 0 1 2.83-2.83l.05.05a1.7 1.7 0 0 0 1.87.34A1.7 1.7 0 0 0 10 3.01V3a2 2 0 0 1 4 0v.08a1.7 1.7 0 0 0 1.04 1.56 1.7 1.7 0 0 0 1.87-.34l.05-.05a2 2 0 0 1 2.83 2.83l-.05.05a1.7 1.7 0 0 0-.34 1.87 1.7 1.7 0 0 0 1.56 1.04H21a2 2 0 0 1 0 4h-.08A1.7 1.7 0 0 0 19.4 15Z" />
+            </svg>
+          </button>
+          <button type="button" className="primary-action" onClick={openSettingsDialog} disabled={taskRunning}>
+            {sectionTaskRunning ? '识别中...' : taskRunning ? '解析中...' : failedTaskCount > 0 ? `重试失败项(${failedTaskCount})` : progress > 0 ? '重新解析' : '开始解析'}
+          </button>
+        </div>
+      </section>
+
+      <section className="bid-analysis-workspace">
+        <aside className="bid-analysis-task-pane" aria-label="解析任务列表">
+          <div className="analysis-result-head bid-analysis-task-head">
+            <strong>核心信息</strong>
+            <span>{doneCount}/{selectedTasks.length} 项</span>
+          </div>
+          <div className={`content-outline-stats bid-analysis-progress-summary${progressCollapsed ? ' is-collapsed' : ''}`}>
+            <button type="button" onClick={() => setProgressCollapsed((prev) => !prev)} aria-expanded={!progressCollapsed}>
+              <span>解析进度</span>
+              <strong>{doneCount}/{selectedTasks.length}</strong>
+              <em>{progressCollapsed ? '展开' : '折叠'}</em>
+            </button>
+            {(!progressCollapsed || sectionError) && (
+              <div className="content-outline-stats-body">
+                {!progressCollapsed && <ProgressBar value={progress} label={`解析进度 ${progress}%`} />}
+                {sectionError ? <small role="alert">标段识别失败：{sectionError}</small> : <p>{progressMessage}</p>}
+              </div>
+            )}
+          </div>
+          <div className="bid-analysis-task-list">
+            {taskGroups.map((group) => {
+              const groupTasks = selectedTasks.filter((task) => group.ids.includes(task.id));
+              if (!groupTasks.length) {
+                return null;
+              }
+
+              return (
+                <div className="bid-analysis-task-group" key={group.title}>
+                  <span>{group.title}</span>
+                  {groupTasks.map((task) => {
+                    const status = tasks[task.id]?.status || 'idle';
+                    const content = tasks[task.id]?.content || '';
+                    const missingResult = isMissingBidAnalysisResult(task, content);
+
+                    return (
+                      <button
+                        type="button"
+                        className={`bid-analysis-task-item is-${missingResult ? 'error' : status}${visibleSelectedTaskId === task.id ? ' is-active' : ''}`}
+                        key={task.id}
+                        onClick={() => setSelectedTaskId(task.id)}
+                      >
+                        <strong>{task.label}</strong>
+                        <small>{content ? `${content.length} 字` : task.description}</small>
+                        <em>{missingResult ? '未提取到' : statusLabel[status]}</em>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </aside>
+
+        <article className="bid-analysis-reader">
+          <div className="bid-analysis-reader-head">
+            <div>
+              <span className="section-kicker">解析结果</span>
+              <strong>{activeTask?.label || '解析结果'}</strong>
+              <p>{activeTask?.description || '选择左侧任务查看解析结果。'}</p>
+            </div>
+            <div className="bid-analysis-reader-actions">
+              <span className={`bid-analysis-status is-${activeTaskMissingResult ? 'error' : activeTaskStatus}`}>{activeTaskMissingResult ? '未提取到' : statusLabel[activeTaskStatus]}</span>
+              {(activeTaskStatus === 'error' || activeTaskMissingResult) && (
+                <button type="button" className="secondary-action" onClick={retryActiveTask} disabled={taskRunning || !hasTenderFile}>重新解析此项</button>
+              )}
+              <button type="button" className="secondary-action" onClick={copyActiveResult} disabled={!activeTaskContent}>复制</button>
+            </div>
+          </div>
+
+          {activeTaskContent ? (
+            activeTask?.output === 'json' ? (
+              <JsonResultTable content={activeTaskContent} />
+            ) : (
+              <MarkdownFullscreenViewer className="markdown-viewer bid-analysis-output" title={`${activeTask?.label || '解析结果'}全屏预览`}>
+                <MarkdownRenderer>
+                  {activeTaskContent}
+                </MarkdownRenderer>
+              </MarkdownFullscreenViewer>
+            )
+          ) : (
+            <div className="markdown-empty-state bid-analysis-empty">
+              <strong>{activeTaskStatus === 'error' ? activeTaskState?.error || '解析失败' : '等待解析结果'}</strong>
+              <p>{activeTaskStatus === 'idle' ? '点击开始解析后，左侧任务会并发运行；选择任一任务查看实时输出。' : '正在等待模型返回内容。'}</p>
+            </div>
+          )}
+        </article>
+      </section>
+
+      <Dialog.Root open={settingsOpen} onOpenChange={setSettingsOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="content-regenerate-modal" />
+          <Dialog.Content className="bid-analysis-config-card">
+            <Dialog.Title className="sr-only">招标文件解析配置</Dialog.Title>
+            <Dialog.Description className="sr-only">选择本次招标文件需要解析的项目。</Dialog.Description>
+
+            <header className="bid-analysis-config-head">
+              <div>
+                <span className="section-kicker">解析配置</span>
+                <strong>招标文件解析配置</strong>
+              </div>
+            </header>
+
+            <div className="bid-analysis-config-body">
+              <section className="bid-analysis-config-section is-compact">
+                <div className="bid-analysis-config-section-head">
+                  <strong>投标范围</strong>
+                  <span>{draftBidSectionMode === 'auto' ? '自动识别标段' : draftBidSectionMode === 'multiple' ? '多标段' : '默认单标段'}</span>
+                </div>
+                <div className="bid-analysis-config-presets" role="group" aria-label="投标范围模式">
+                  <button
+                    type="button"
+                    className={`bid-analysis-config-preset${draftBidSectionMode === 'single' ? ' is-active' : ''}`}
+                    onClick={() => setDraftBidSectionMode('single')}
+                    disabled={taskRunning}
+                  >
+                    <span>单标段</span>
+                    <small>默认</small>
+                  </button>
+                  <button
+                    type="button"
+                    className={`bid-analysis-config-preset${draftBidSectionMode === 'multiple' ? ' is-active' : ''}`}
+                    onClick={() => setDraftBidSectionMode('multiple')}
+                    disabled={taskRunning}
+                  >
+                    <span>多标段</span>
+                    <small>AI 识别</small>
+                  </button>
+                  <button
+                    type="button"
+                    className={`bid-analysis-config-preset${draftBidSectionMode === 'auto' ? ' is-active' : ''}`}
+                    onClick={() => setDraftBidSectionMode('auto')}
+                    disabled={taskRunning}
+                  >
+                    <span>自动识别标段</span>
+                  </button>
+                </div>
+                {(draftBidSectionMode === 'multiple' || (draftBidSectionMode === 'auto' && bidSectionAutoMode === 'multiple' && bidSectionMode === 'multiple')) && (
+                  <div className="bid-analysis-section-action">
+                    {selectedSectionTitle && (
+                      <>
+                        <span className="bid-analysis-section-label">当前选择的标段</span>
+                        <span className="bid-analysis-section-chip">{selectedSectionTitle}</span>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="secondary-action bid-analysis-section-change"
+                      onClick={() => {
+                        if (hasExtractedBidSections) {
+                          void openSectionSelectorFromConfig();
+                          return;
+                        }
+                        void startSectionExtractionOnly();
+                      }}
+                      disabled={!hasTenderFile || taskRunning}
+                    >
+                      {bidSectionActionLabel}
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              <section className="bid-analysis-config-section is-compact">
+                <div className="bid-analysis-config-section-head">
+                  <strong>解析范围</strong>
+                  <span>{getModeLabel(draftMode)}</span>
+                </div>
+                <div className="bid-analysis-config-presets" role="group" aria-label="快速选择解析项">
+                  {modeOptions.map((option) => (
+                    <button
+                      type="button"
+                      className={`bid-analysis-config-preset${draftMode === option.id ? ' is-active' : ''}`}
+                      key={option.id}
+                      onClick={() => selectPreset(option.id)}
+                      disabled={taskRunning}
+                    >
+                      <span>{option.title}</span>
+                      <small>{option.badge}</small>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="bid-analysis-config-section">
+                <div className="bid-analysis-config-section-head">
+                  <strong>关键项</strong>
+                  <span>{requiredTaskIds.length} 项必选</span>
+                </div>
+                <div className="bid-analysis-config-grid">
+                  {bidAnalysisTasks.filter((definition) => requiredTaskIds.includes(definition.id)).map(renderConfigTask)}
+                </div>
+              </section>
+
+              <section className="bid-analysis-config-section">
+                <div className="bid-analysis-config-section-head">
+                  <strong>其他项</strong>
+                  <span>当前共选择 {draftSelectedCount} 项</span>
+                </div>
+                <div className="bid-analysis-config-grid">
+                  {bidAnalysisTasks.filter((definition) => !requiredTaskIds.includes(definition.id)).map(renderConfigTask)}
+                </div>
+              </section>
+            </div>
+
+            <div className="content-regenerate-actions bid-analysis-config-actions">
+              <Dialog.Close className="secondary-action" type="button">取消</Dialog.Close>
+              <button
+                type="button"
+                className="secondary-action"
+                onClick={() => {
+                  void saveConfig().catch((error) => showToast(error instanceof Error ? error.message : '保存解析配置失败', 'error'));
+                }}
+                disabled={taskRunning}
+              >
+                保存配置
+              </button>
+              <button
+                type="button"
+                className="primary-action"
+                onClick={() => { void startAnalysis(undefined, draftSelectedTaskIds); }}
+                disabled={taskRunning || !hasTenderFile}
+              >
+                开始解析
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      <BidSectionSelectorDialog
+        open={sectionSelectorOpen}
+        sections={bidSections}
+        onSelect={handleSectionSelect}
+        onCancel={handleSectionCancel}
+        busy={selectingSection}
+      />
+    </div>
+  );
+}
+
+export default BidAnalysisPage;

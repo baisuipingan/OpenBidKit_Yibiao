@@ -1,0 +1,162 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/patrick/yibiao-web/internal/service/workspace"
+)
+
+func TestMonitorStreamsExecutionMetadataWithoutRawContents(t *testing.T) {
+	events := []string{
+		`{"type":"stage_start","stageId":"draft","prompt":"fixture-private"}`,
+		`{"type":"turn_start"}`,
+		`{"type":"assistant_delta","delta":"fixture-private"}`,
+		`{"type":"tool_start","toolName":"write","args":{"path":"/fixture-private"},"toolCallId":"fixture-private"}`,
+		`{"type":"tool_end","toolName":"write","result":{"text":"fixture-private"},"isError":true}`,
+		`{"type":"execution_retry","stageId":"fixture-private","attempt":2,"error":"fixture-private"}`,
+		`{"type":"tool_end","toolName":"fixture-private","result":"fixture-private"}`,
+		`{"type":"task_end","status":"success","error":"fixture-private"}`,
+	}
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if strings.HasSuffix(request.URL.Path, "/events") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, event := range events {
+				fmt.Fprintf(w, "data: %s\n\n", event)
+			}
+			w.(http.Flusher).Flush()
+			<-request.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"ok":true,"data":{"sessionId":"fixture"}}`)
+	}))
+	defer sidecar.Close()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	work, err := workspace.NewManager(t.TempDir(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(NewClient(sidecar.URL, ""), work, log)
+	publisher := new(timelineFixturePublisher)
+	service.SetEventPublisher(publisher)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	handle, err := service.StartTask(ctx, TaskSpec{
+		TenantID: "tenant", OwnerID: "owner", ProjectID: "project",
+		Type: "fixture", Provider: Provider{BaseURL: sidecar.URL, APIKey: "fixture-private"},
+		ActiveTools: []string{"write"},
+		Stages:      []Stage{{ID: "draft"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case <-handle.Done:
+	}
+
+	want := []string{"stage_start", "turn_start", "tool_start", "tool_end", "execution_retry", "tool_end", "task_end"}
+	var received []string
+	var liveEvents []MonitorTimelineEvent
+	for _, item := range publisher.items {
+		if item.scope != (EventScope{"tenant", "owner", "project"}) || item.topic != MonitorTopic {
+			t.Fatalf("unscoped event %+v", item)
+		}
+		if strings.Contains(string(item.payload), "fixture-private") {
+			t.Fatalf("raw execution content escaped projection: %s", item.payload)
+		}
+		var event MonitorTimelineEvent
+		if err := json.Unmarshal(item.payload, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "" {
+			continue // task-list refresh
+		}
+		received = append(received, event.Type)
+		liveEvents = append(liveEvents, event)
+		if event.ID == "" || event.TaskID != handle.TaskID || event.StageID != "draft" || event.At.IsZero() {
+			t.Fatalf("bad timeline metadata %+v", event)
+		}
+		if event.Type == "execution_retry" && event.Attempt != 2 {
+			t.Fatalf("retry did not retain its attempt number: %+v", event)
+		}
+		if event.Type == "tool_end" && event.Tool == "write" && event.Status != "error" {
+			t.Fatalf("tool error was not retained: %+v", event)
+		}
+	}
+	if !reflect.DeepEqual(received, want) {
+		t.Fatalf("got %v, want %v", received, want)
+	}
+	slices.Reverse(liveEvents)
+	replay := service.MonitorTimeline(EventScope{"tenant", "owner", "project"})
+	if !slices.Equal(replay, liveEvents) {
+		t.Fatalf("replay differed from live events: got %+v, want %+v", replay, liveEvents)
+	}
+}
+
+func TestMonitorTimelineBoundsReplayByTenantUserAndProject(t *testing.T) {
+	service := new(Service)
+	scope := EventScope{"tenant", "owner", "project"}
+	otherScopes := []EventScope{
+		{"other-tenant", scope.UserID, scope.ProjectID},
+		{scope.TenantID, "other-owner", scope.ProjectID},
+		{scope.TenantID, scope.UserID, "other-project"},
+	}
+	var expected []MonitorTimelineEvent
+	for index := range monitorHistoryCapacity + 5 {
+		event, err := service.monitorHistory.record(scope, MonitorTimelineEvent{TaskID: fmt.Sprint(index)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected = append(expected, event)
+	}
+	for index, other := range otherScopes {
+		if _, err := service.monitorHistory.record(other, MonitorTimelineEvent{TaskID: fmt.Sprintf("other-%d", index)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(service.monitorHistory.items) != monitorHistoryCapacity {
+		t.Fatalf("history exceeded its bound: %d", len(service.monitorHistory.items))
+	}
+	expected = expected[len(expected)-monitorTimelineLimit:]
+	slices.Reverse(expected)
+	if got := service.MonitorTimeline(scope); !slices.Equal(got, expected) {
+		t.Fatalf("expected %d recent scoped events in newest-first order, got %d", len(expected), len(got))
+	}
+	for index, other := range otherScopes {
+		if got := service.MonitorTimeline(other); len(got) != 1 || got[0].TaskID != fmt.Sprintf("other-%d", index) {
+			t.Fatalf("unexpected replay for scope %+v: %+v", other, got)
+		}
+	}
+}
+
+type timelineFixtureEvent struct {
+	topic   string
+	scope   EventScope
+	payload []byte
+}
+
+type timelineFixturePublisher struct {
+	mu    sync.Mutex
+	items []timelineFixtureEvent
+}
+
+func (p *timelineFixturePublisher) Publish(topic string, scope EventScope, payload any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	data, _ := json.Marshal(payload)
+	p.items = append(p.items, timelineFixtureEvent{topic, scope, data})
+}

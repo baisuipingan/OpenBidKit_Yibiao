@@ -1,0 +1,273 @@
+package handler
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v4"
+
+	"github.com/patrick/yibiao-web/internal/config"
+	"github.com/patrick/yibiao-web/internal/db"
+	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
+	"github.com/patrick/yibiao-web/internal/service"
+	"github.com/patrick/yibiao-web/internal/service/artifact"
+	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
+	"github.com/patrick/yibiao-web/internal/service/export"
+	"github.com/patrick/yibiao-web/internal/service/openxml"
+	"github.com/patrick/yibiao-web/internal/service/storage"
+	"github.com/patrick/yibiao-web/internal/store"
+)
+
+func TestWholeTechnicalSectionsTracksTOCAndUnfilledLeaves(t *testing.T) {
+	flat := []flatEntry{
+		{NodeID: "front", Number: "1", Level: 1},
+		{NodeID: "front-leaf", Number: "1.1", Level: 2, Leaf: true, Mode: "template-fill"},
+		{NodeID: "toc", Title: "目录", Number: "2", Level: 1, Leaf: true, Mode: "directory-generate"},
+		{NodeID: "technical", Number: "3", Level: 1},
+		{NodeID: "empty", Number: "3.1", Level: 2, Leaf: true, Mode: "ai-generate"},
+		{NodeID: "manual", Number: "3.2", Level: 2, Leaf: true, Mode: "manual-fill"},
+		{NodeID: "rule", Number: "3.3", Level: 2, Leaf: true, Mode: "rule-page", Content: "已有规则表"},
+		{NodeID: "unknown", Number: "3.4", Level: 2, Leaf: true, Mode: "other", Note: "另附纸质文件"},
+		{NodeID: "legacy-toc", Number: "4", Level: 1, Leaf: true, Mode: "directory-generate"},
+	}
+	sections, warnings := wholeTechnicalSections(flat, map[string]bool{"front-leaf": true})
+	var numbers []string
+	for _, section := range sections {
+		numbers = append(numbers, section.Number)
+	}
+	if !reflect.DeepEqual(numbers, []string{"", "", "", "1", "1.1", "1.2", "1.3", "1.4", "2"}) {
+		t.Fatalf("wrong whole-document heading numbers %v", numbers)
+	}
+	if !sections[1].Business || !sections[1].Front || sections[1].Pending != "" || !sections[2].TOC || sections[3].Pending != "" ||
+		sections[4].Pending == "" || sections[5].Pending == "" || sections[6].Pending != "" || sections[6].Content != "已有规则表" ||
+		sections[7].Pending != "另附纸质文件" || sections[8].TOC || len(warnings) != 2 {
+		t.Fatalf("unexpected sections or warnings: %+v / %v", sections, warnings)
+	}
+	subtreeTOC := []flatEntry{
+		{NodeID: "outer", Number: "1", Level: 1},
+		{NodeID: "inner", Number: "1.1", Level: 2, Leaf: true, Mode: "directory-generate"},
+		{NodeID: "end", Number: "2", Level: 1, Leaf: true},
+	}
+	sections, _ = wholeTechnicalSections(subtreeTOC, nil)
+	if !sections[0].Front || sections[0].Number != "" || sections[1].Number != "" || sections[2].Number != "1" {
+		t.Fatalf("nested TOC should renumber sections after its root: %+v", sections)
+	}
+}
+
+func TestTechnicalWordUsesOutlinePlaceholdersAndSelectedPreviewTemplate(t *testing.T) {
+	ctx := t.Context()
+	dsn, binary := os.Getenv("YIBIAO_CONTENT_TEST_DATABASE_URL"), os.Getenv("OPENXML_BINARY")
+	if dsn == "" || binary == "" {
+		t.Skip("requires disposable PostgreSQL and C# OpenXmlHelper")
+	}
+	if err := db.Migrate(ctx, config.DBConfig{URL: dsn}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var tenant, project string
+	if err := pool.QueryRow(ctx, "INSERT INTO tenants (slug,name) VALUES ($1,'Word export fixture') RETURNING id", uuid.NewString()).Scan(&tenant); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(context.Background(), "DELETE FROM tenants WHERE id=$1", tenant)
+	if err := pool.QueryRow(ctx, "INSERT INTO projects (tenant_id,name) VALUES ($1,'Word export fixture') RETURNING id", tenant).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.Default()
+	local, err := storage.NewLocalFS(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := artifact.NewService(pool, local, log)
+	plan := service.NewTechnicalPlanService(pool, assets, log)
+	queries := store.New(pool)
+	word, err := openxml.NewClient(ctx, openxml.Config{Binary: binary, PoolSize: 1}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer word.Close()
+	exports := export.NewService(word, assets, t.TempDir(), log)
+	handler := NewExport(exports, plan, queries)
+	sampleID := uuid.NewString()
+	tocID := uuid.NewString()
+	template := json.RawMessage(`{"page":{"paper_size":"A4","orientation":"landscape"},
+"headings":[{"level":1,"numbering_format":"outline-decimal","font":"Courier New","text_color":"#CB1622"}],
+"body_text":{"font":"Courier New","size":"三号"}}`)
+	row, err := queries.CreateExportTemplate(ctx, store.CreateExportTemplateParams{
+		TenantID: uuid.MustParse(tenant), Name: "排版验收样张", Config: template,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.SaveGenerationConfigPatch(ctx, tenant, project, map[string]any{"exportTemplateId": row.ID.String()}); err != nil {
+		t.Fatal(err)
+	}
+	for index, row := range [][4]string{
+		{uuid.NewString(), "封面待完善", "manual-fill", ""},
+		{tocID, "目录", "directory-generate", ""},
+		{sampleID, "已完成技术章", "ai-generate", openxml.RestrictedBodyPrefix + "<p>验收正文，应使用选定模板。</p>"},
+		{uuid.NewString(), "未生成技术章", "ai-generate", ""},
+		{uuid.NewString(), "人工签章章节", "manual-fill", ""},
+		{uuid.NewString(), "尚待编制的规则", "rule-page", ""},
+		{uuid.NewString(), "已有规则内容", "rule-page", openxml.RestrictedBodyPrefix + "<table><tr><td>人工填写条款</td><td>已响应</td></tr></table>"},
+		{uuid.NewString(), "第二处旧目录", "directory-generate", ""},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO technical_plan_outline_nodes
+(node_id,project_id,tenant_id,level,sort_order,title,content_mode,content) VALUES($1,$2,$3,1,$4,$5,$6,$7)`,
+			row[0], project, tenant, index, row[1], row[2], row[3]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	e := echo.New()
+	e.HTTPErrorHandler = httpx.ErrorHandler
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			c.Set(middleware.CtxTenantID, tenant)
+			c.Set(middleware.CtxProject, project)
+			return next(c)
+		}
+	})
+	handler.Register(e.Group("/api"))
+	call := func(path, input string, result any) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/api"+path, strings.NewReader(input))
+		request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		response := httptest.NewRecorder()
+		e.ServeHTTP(response, request)
+		var reply struct {
+			OK   bool
+			Data json.RawMessage
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil || !reply.OK {
+			t.Fatalf("%s: %s", path, response.Body)
+		}
+		if err := json.Unmarshal(reply.Data, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var preview []byte
+	call("/technical-plan/preview-content-word", `{"sectionId":"`+sampleID+`"}`, &preview)
+	document := technicalExportBodyXML(t, preview)
+	for _, expected := range []string{"Courier New", "landscape", "验收正文，应使用选定模板。"} {
+		if !strings.Contains(document, expected) {
+			t.Fatalf("preview missing %q in %s", expected, document)
+		}
+	}
+
+	var output wordExportResponse
+	call("/export/word", "{}", &output)
+	reader, _, err := assets.GetByID(ctx, tenant, output.AssetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	document = technicalExportBodyXML(t, content)
+	for _, expected := range []string{
+		"封面待完善", "1 已完成技术章", "2 未生成技术章", "【待填写：本节正文（未生成完成）】",
+		"3 人工签章章节", "【待填写：补充本节内容】", "4 尚待编制的规则",
+		"【待填写：按招标文件要求逐项编制本节并填写页码】", "人工填写条款", "已响应",
+		"6 第二处旧目录", "【待填写：生成或更新目录】", "yibiao:toc",
+	} {
+		if !strings.Contains(document, expected) {
+			t.Fatalf("Word missing %q in %s", expected, document)
+		}
+	}
+	if !output.Success || strings.Contains(document, "1 封面待完善") ||
+		strings.Count(document, "yibiao:toc") != 1 ||
+		!strings.Contains(strings.Join(output.Warnings, "\n"), "共 5 处“待填写”") {
+		t.Fatalf("unexpected Word export metadata: %+v", output)
+	}
+
+	// Use the same C# fixture rendering for an imported business cover and an
+	// existing filled rule chapter. The final range applies heading formatting
+	// to the rule title even under the AI-only style scope.
+	cover, err := exports.PreviewTemplate(ctx, "<h1>商务封面</h1><p>封面内容</p><h1>商务规则表</h1><table><tr><td>人工填写的原表</td></tr></table>", json.RawMessage(`{"headings":[{"level":1,"numbering_format":"none","text_color":"#315F8D"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "tender.docx")
+	if err := os.WriteFile(path, cover.Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chapterIDs := [2]string{uuid.NewString(), uuid.NewString()}
+	templateWord, chapters, err := businesstemplate.Extract(ctx, word, path, []businesstemplate.Chapter{
+		{ID: chapterIDs[0], Title: "商务封面"},
+		{ID: chapterIDs[1], Title: "商务规则表", RulePage: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := storage.Scope{TenantID: tenant, ProjectID: project}
+	asset, err := assets.Put(ctx, artifact.PutRequest{Scope: scope, Name: "business-template/fixture.docx",
+		Kind: artifact.KindTemplate, Content: bytes.NewReader(templateWord), Size: int64(len(templateWord))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sections, _ := wholeTechnicalSections([]flatEntry{
+		{NodeID: chapterIDs[0], Title: "商务封面", Number: "1", Level: 1, Leaf: true, Mode: "template-fill"},
+		{NodeID: tocID, Title: "目录", Number: "2", Level: 1, Leaf: true, Mode: "directory-generate"},
+		{NodeID: chapterIDs[1], Title: "商务规则表", Number: "3", Level: 1, Leaf: true, Mode: "rule-page"},
+	}, map[string]bool{chapterIDs[0]: true, chapterIDs[1]: true})
+	sections[0].BaseStyle, sections[1].BaseStyle, sections[2].BaseStyle = true, true, true
+	rendered, err := exports.ExportWord(ctx, export.Request{TenantID: tenant, ProjectID: project, AIOnlyFormat: true,
+		Sections: sections, Format: template, BusinessTemplate: &export.BusinessTemplate{AssetID: asset.ID, Chapters: chapters}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, _, err := assets.GetByID(ctx, tenant, rendered.AssetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err = io.ReadAll(handle)
+	_ = handle.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	document = technicalExportBodyXML(t, content)
+	if !strings.Contains(document, "315F8D") || !strings.Contains(document, "CB1622") ||
+		!strings.Contains(document, "人工填写的原表") || strings.Contains(document, "1 商务封面") ||
+		!strings.Contains(document, "1 商务规则表") || strings.Contains(document, "【待填写") {
+		t.Fatalf("business front-page style or rule body changed unexpectedly: %s", document)
+	}
+}
+
+func technicalExportBodyXML(t *testing.T, bytesValue []byte) string {
+	t.Helper()
+	parts, err := zip.NewReader(bytes.NewReader(bytesValue), int64(len(bytesValue)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := parts.Open("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer part.Close()
+	data, err := io.ReadAll(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}

@@ -1,0 +1,149 @@
+name: openbidkit-web
+
+x-build: &build
+  context: ../..
+  dockerfile: yibiao-web/deploy/Dockerfile.web
+  args:
+    APP_VERSION: "${YIBIAO_WEB_VERSION:-0.1.0-web}"
+
+x-service: &service
+  restart: unless-stopped
+  init: true
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "4"
+
+services:
+  web:
+    <<: *service
+    build:
+      <<: *build
+      target: web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${YIBIAO_WEB_PORT:-18452}:80"
+    networks:
+      - backend
+
+  api:
+    <<: *service
+    build:
+      <<: *build
+      target: api
+    depends_on:
+      db:
+        condition: service_healthy
+      agent:
+        condition: service_healthy
+      render:
+        condition: service_healthy
+    environment:
+      APP_ENV: prod
+      HTTP_ADDR: ":8080"
+      PUBLIC_BASE_URL: "${YIBIAO_PUBLIC_URL:?Set YIBIAO_PUBLIC_URL}"
+      ALLOWED_ORIGINS: "${YIBIAO_PUBLIC_URL:?Set YIBIAO_PUBLIC_URL}"
+      CORRESPONDING_SOURCE_FILE: "${YIBIAO_SOURCE_ARCHIVE_PATH:-}"
+      STORAGE_BACKEND: local
+      STORAGE_ROOT: /var/lib/yibiao/storage
+      AGENT_WORKSPACE_ROOT: /var/lib/yibiao/agent
+      AGENT_SIDECAR_URL: http://agent:7070
+      AGENT_CALLBACK_BASE_URL: http://api:8080
+      RENDER_SIDECAR_URL: http://render:7071
+      OPENXML_BINARY: /opt/openxml/openxmlhelper
+      OPENXML_POOL_SIZE: "2"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    secrets:
+      - postgres_password
+      - jwt_secret
+      - secrets_key
+      - bootstrap_admin_password
+      - agent_internal_token
+    volumes:
+      - app_storage:/var/lib/yibiao/storage
+      - agent_workspace:/var/lib/yibiao/agent
+    networks:
+      - backend
+
+  agent:
+    <<: *service
+    build:
+      <<: *build
+      target: agent
+    environment:
+      AGENT_HOST: 0.0.0.0
+      AGENT_WORKSPACE_ROOT: /var/lib/yibiao/agent
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7070/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    secrets:
+      - agent_internal_token
+    volumes:
+      - agent_workspace:/var/lib/yibiao/agent
+    networks:
+      - backend
+
+  render:
+    <<: *service
+    build:
+      <<: *build
+      target: render
+    environment:
+      RENDER_HOST: 0.0.0.0
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7071/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    secrets:
+      - agent_internal_token
+    networks:
+      - backend
+
+  db:
+    <<: *service
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: yibiao
+      POSTGRES_DB: yibiao
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "yibiao", "-d", "yibiao"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend
+
+networks:
+  backend:
+
+volumes:
+  app_storage:
+  agent_workspace:
+  postgres_data:
+
+secrets:
+  postgres_password:
+    file: "${YIBIAO_SECRET_DIR:?Set YIBIAO_SECRET_DIR}/postgres_password"
+  jwt_secret:
+    file: "${YIBIAO_SECRET_DIR:?Set YIBIAO_SECRET_DIR}/jwt_secret"
+  secrets_key:
+    file: "${YIBIAO_SECRET_DIR:?Set YIBIAO_SECRET_DIR}/secrets_key"
+  bootstrap_admin_password:
+    file: "${YIBIAO_SECRET_DIR:?Set YIBIAO_SECRET_DIR}/bootstrap_admin_password"
+  agent_internal_token:
+    file: "${YIBIAO_SECRET_DIR:?Set YIBIAO_SECRET_DIR}/agent_internal_token"
