@@ -44,6 +44,7 @@ type businessTemplateSnapshot struct {
 	Suggestions        map[string]string                     `json:"attachmentSuggestions,omitempty"`
 	Selections         map[string][]string                   `json:"selections,omitempty"`
 	Links              map[string]businesstemplate.FieldLink `json:"links,omitempty"`
+	Unresolved         map[string]string                     `json:"unresolved,omitempty"`
 	Confirmed          bool                                  `json:"confirmed,omitempty"`
 	Values             map[string]string                     `json:"values"`
 	Layout             json.RawMessage                       `json:"layout,omitempty"`
@@ -174,22 +175,21 @@ func applyBusinessTemplateState(state *PlanState, extra []byte) {
 			"row_count": rows, "updated_at": saved.UpdatedAt, "unresolved": rulePageUnresolved(saved.RuleTables),
 		}
 	}
-	manualCount := 0
-	for _, field := range saved.Fields.Fields {
-		if field.FillBy != "rule" {
-			manualCount++
-		}
-	}
-	filledCount := len(saved.Values) + len(saved.Selections) + len(saved.Attachments)
-	confirmed := saved.Confirmed || filledCount > 0 || (saved.CurrentID != saved.BaseID && len(saved.RuleTables) == 0)
+	units := businessFillUnits(saved)
+	counts := businessFillCounts(saved, nil, units)
+	confirmed := saved.Confirmed || counts.filled > 0 || (saved.CurrentID != saved.BaseID && len(saved.RuleTables) == 0)
 	if confirmed {
-		state.ContentGenerationRuntime["business_fill"] = map[string]any{
-			"phase": "completed", "status": "success", "field_count": manualCount,
-			"filled_count": filledCount, "manual_count": manualCount,
-			"unresolved": []any{}, "updated_at": saved.UpdatedAt,
-		}
+		runtime := map[string]any{"phase": "completed", "status": "success", "updated_at": saved.UpdatedAt}
+		counts.apply(runtime)
+		state.ContentGenerationRuntime["business_fill"] = runtime
 	}
-	applyBusinessContentReview(state, extra, manualCount, filledCount)
+	applyBusinessContentReview(state, extra, counts.manual, counts.filled)
+	if runtime, ok := state.ContentGenerationRuntime["business_fill"].(map[string]any); ok {
+		if draft := decodeBusinessAutoFillDraft(extra, state); draft != nil {
+			counts = businessFillCounts(saved, draft, units)
+		}
+		counts.apply(runtime)
+	}
 }
 
 // ExtractBusinessTemplate builds the editable Word base and initial current copy.
@@ -307,13 +307,13 @@ func (s *TechnicalPlanService) materializeBusinessSources(ctx context.Context, s
 			if err != nil {
 				return nil, err
 			}
-			if strings.TrimSpace(result.Markdown) != parts[index] || len(result.WordBlockLines) == 0 {
+			if strings.TrimSpace(result.Markdown) != parts[index] || len(result.WordBlocks) == 0 {
 				if strings.HasPrefix(file.ParserLabel, "MinerU") {
 					return nil, fmt.Errorf("MinerU 解析正文无法对齐 Word 原件 %s 的标段，请改用本地解析重新导入该文件并识别标段", file.FileName)
 				}
 				return nil, fmt.Errorf("无法将标段范围对齐到 Word 原件 %s", file.FileName)
 			}
-			word.ExcludedBlocks = excludedWordBlocks(result.WordBlockLines, masks[index])
+			word.ExcludedBlocks, word.ExcludedTableRows = excludedWordContent(result.WordBlocks, masks[index])
 		}
 		sources = append(sources, word)
 	}
@@ -338,18 +338,39 @@ func (s *TechnicalPlanService) ListTenderWordBlocks(ctx context.Context, client 
 	return businesstemplate.ListWordBlocks(ctx, client, sources)
 }
 
-// Exclude a Word block when any of its lines belong exclusively to another lot.
-func excludedWordBlocks(blocks [][]int, keep []bool) []int {
-	var excluded []int
-	for block, lines := range blocks {
+// Preserve original block coordinates when a lot owns only part of a table.
+func excludedWordContent(blocks []docparse.WordBlockLines, keep []bool) ([]int, map[int][]int) {
+	outside := func(lines []int) bool {
 		for _, line := range lines {
 			if line >= len(keep) || !keep[line] {
-				excluded = append(excluded, block)
-				break
+				return true
 			}
 		}
+		return false
 	}
-	return excluded
+	var excluded []int
+	excludedRows := make(map[int][]int)
+	for index, block := range blocks {
+		if !outside(block.Lines) {
+			continue
+		}
+		if len(block.TableRows) > 0 {
+			var rows []int
+			for row, lines := range block.TableRows {
+				if outside(lines) {
+					rows = append(rows, row)
+				}
+			}
+			if len(rows) < len(block.TableRows) {
+				if len(rows) > 0 {
+					excludedRows[index] = rows
+				}
+				continue
+			}
+		}
+		excluded = append(excluded, index)
+	}
+	return excluded, excludedRows
 }
 
 func (s *TechnicalPlanService) copyBusinessSource(ctx context.Context, scope storage.Scope, name, local string) (string, error) {
@@ -396,14 +417,27 @@ func (s *TechnicalPlanService) fillBusinessTemplate(ctx context.Context, client 
 	if review != nil && snapshot.BaseID != review.BaseID {
 		return ErrBusinessReviewChanged
 	}
+	state, err := s.LoadState(ctx, tenantID, projectID)
+	if err != nil {
+		return err
+	}
+	if state.OutlineData == nil || state.BusinessTemplateBaseID != snapshot.BaseID {
+		return ErrBusinessTemplateChanged
+	}
+	draft, err := s.businessReviewDraft(ctx, scope, state)
+	if err != nil {
+		return err
+	}
+	units := businessFillUnits(snapshot)
 	automatic := review != nil && values == nil
 	delay := ""
+	outline := businessOutlineNodes(state.OutlineData.Outline)
 	if automatic {
 		if review.AutoAnswerAt == nil || review.OwnerID != ownerID {
 			return ErrBusinessReviewChanged
 		}
 		delay = review.AutoAnswerAt.UTC().Format(time.RFC3339Nano)
-		values, err = s.defaultReviewValues(ctx, tenantID, snapshot)
+		values, err = s.defaultReviewValues(ctx, tenantID, snapshot, draft, units, outline)
 		if err != nil {
 			return err
 		}
@@ -411,8 +445,15 @@ func (s *TechnicalPlanService) fillBusinessTemplate(ctx context.Context, client 
 	snapshot.Values = make(map[string]string, len(values))
 	snapshot.Selections = make(map[string][]string)
 	snapshot.Attachments = make(map[string]string)
+	values, err = expandBusinessReviewValues(values, units, outline)
+	if err != nil {
+		return err
+	}
 	if err := applyBusinessReviewValues(snapshot, values); err != nil {
 		return err
+	}
+	if draft != nil {
+		snapshot.Unresolved = draft.Unresolved
 	}
 	previousRevision := snapshot.Revision
 	snapshot.Revision = uuid.NewString()
@@ -513,44 +554,22 @@ func (s *TechnicalPlanService) lockBusinessRender(ctx context.Context, scope sto
 	return nil, ctx.Err()
 }
 
-func (s *TechnicalPlanService) defaultReviewValues(ctx context.Context, tenantID string, snapshot *businessTemplateSnapshot) ([]BusinessReviewValue, error) {
+func (s *TechnicalPlanService) defaultReviewValues(ctx context.Context, tenantID string, snapshot *businessTemplateSnapshot, draft *businessAutoFillDraft, units []businessFillUnit, outline []businesstemplate.RuleOutlineNode) ([]BusinessReviewValue, error) {
 	_, available, err := s.reviewAttachments(ctx, tenantID, snapshot)
 	if err != nil {
 		return nil, err
 	}
-	values := make([]BusinessReviewValue, 0, len(snapshot.Fields.Fields))
-	for _, field := range snapshot.Fields.Fields {
-		if field.Signature || field.FillBy == "rule" {
+	numbers := businessReviewNumbers(outline)
+	values := make([]BusinessReviewValue, 0, len(units))
+	for _, unit := range units {
+		if unit.Field.Signature {
 			continue
 		}
-		input := BusinessReviewValue{Key: field.ID}
-		switch field.Kind {
-		case "text":
-			input.Value = snapshot.Values[field.ID]
-		case "choice", "select":
-			input.Selected = snapshot.Selections[field.ID]
-		case "attachment":
-			if snapshot.Links[field.ID].Kind == "attachment" {
-				continue
-			}
-			input.ImageID = snapshot.reviewAttachmentID(field.ID, available)
-		default:
-			continue
-		}
-		values = append(values, input)
+		value := businessReviewUnitValue(snapshot, draft, unit, available)
+		value.Value = businesstemplate.DisplayBusinessValuePageReferences(value.Value, numbers)
+		values = append(values, value)
 	}
 	return values, nil
-}
-
-func (snapshot *businessTemplateSnapshot) reviewAttachmentID(fieldID string, available map[string]bool) string {
-	imageID := snapshot.Attachments[fieldID]
-	if imageID == "" {
-		imageID = snapshot.Suggestions[fieldID]
-	}
-	if !available[imageID] {
-		return ""
-	}
-	return imageID
 }
 
 func (s *TechnicalPlanService) reviewAttachments(ctx context.Context, tenantID string, snapshot *businessTemplateSnapshot) ([]businessCredentialImage, map[string]bool, error) {
@@ -643,10 +662,11 @@ FOR UPDATE`, tid, pid, review.taskID, previous).Scan(&pending)
 		tag, err := tx.Exec(ctx, `
 UPDATE technical_plan_meta
 SET extra = jsonb_set(
-        CASE WHEN $5 = '' THEN extra
+        (CASE WHEN $5 = '' THEN extra
              ELSE jsonb_set(extra, '{rulePageCompileTask}', $6::jsonb, true) END
         || CASE WHEN $7 = '' THEN '{}'::jsonb ELSE jsonb_build_object('businessContentReview',
-             ((extra->'businessContentReview') - 'auto_answer_at'::text) || '{"status":"completed"}'::jsonb) END,
+             ((extra->'businessContentReview') - 'auto_answer_at'::text) || '{"status":"completed"}'::jsonb) END)
+        - CASE WHEN $7 = '' THEN '{}'::text[] ELSE ARRAY['businessAutoFill'] END,
         '{businessTemplate}', $3::jsonb, true),
     updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2
@@ -750,12 +770,18 @@ func (s *TechnicalPlanService) PreviewBusinessChapter(ctx context.Context, clien
 				}
 			}
 			var labels map[string]string
-			if len(snapshot.AppendixReferences) != 0 && (chapter.Generated != nil || len(supplementary) != 0) {
+			references := businesstemplate.ReferencedBusinessValueNodes(snapshot.Values)
+			if chapter.Generated != nil || len(supplementary) != 0 {
+				for id := range snapshot.AppendixReferences {
+					references[id] = true
+				}
+			}
+			if len(references) != 0 {
 				state, err := s.LoadState(ctx, tenantID, projectID)
 				if err != nil {
 					return nil, err
 				}
-				labels = businesstemplate.AppendixReferenceLabels(snapshot.AppendixReferences, ruleReferenceTitles(state))
+				labels = businesstemplate.AppendixReferenceLabels(references, ruleReferenceTitles(state))
 			}
 			return businesstemplate.PreviewWithAppendices(ctx, client, document, chapter, labels, supplementary...)
 		}
@@ -772,7 +798,19 @@ func (s *TechnicalPlanService) BusinessTemplateAssetID(ctx context.Context, tena
 }
 
 func (s *TechnicalPlanService) BusinessFillReview(ctx context.Context, tenantID, projectID string) (map[string]any, error) {
-	snapshot, err := s.readBusinessTemplate(ctx, storage.Scope{TenantID: tenantID, ProjectID: projectID})
+	scope := storage.Scope{TenantID: tenantID, ProjectID: projectID}
+	snapshot, err := s.readBusinessTemplate(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	state, err := s.LoadState(ctx, tenantID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if state.OutlineData == nil || state.BusinessTemplateBaseID != snapshot.BaseID {
+		return nil, ErrBusinessTemplateChanged
+	}
+	draft, err := s.businessReviewDraft(ctx, scope, state)
 	if err != nil {
 		return nil, err
 	}
@@ -780,37 +818,47 @@ func (s *TechnicalPlanService) BusinessFillReview(ctx context.Context, tenantID,
 	if err != nil {
 		return nil, err
 	}
-	fieldNames := make(map[string]string, len(snapshot.Fields.Fields))
-	imageFollowers := make(map[string][]string)
-	for _, field := range snapshot.Fields.Fields {
-		fieldNames[field.ID] = field.Name
-	}
-	for _, field := range snapshot.Fields.Fields {
-		if link, exists := snapshot.Links[field.ID]; exists && link.Kind == "attachment" {
-			imageFollowers[link.Source] = append(imageFollowers[link.Source], field.ID)
+	outline := businessOutlineNodes(state.OutlineData.Outline)
+	numbers := businessReviewNumbers(outline)
+	groups := businessFillUnits(snapshot)
+	byField := make(map[string]businesstemplate.Field, len(snapshot.Fields.Fields))
+	for _, unit := range groups {
+		for _, id := range unit.IDs {
+			byField[id] = unit.Field
 		}
 	}
-	listRows := businesstemplate.ListRows(snapshot.Fields.Fields)
-	units := make([]map[string]any, 0, len(snapshot.Fields.Fields))
+	ruleFields := []string{}
 	for _, field := range snapshot.Fields.Fields {
-		if (field.Kind != "text" && field.Kind != "choice" && field.Kind != "select" && field.Kind != "attachment") || field.FillBy == "rule" {
-			continue
+		if field.FillBy == "rule" {
+			ruleFields = append(ruleFields, field.ID)
 		}
-		if link, exists := snapshot.Links[field.ID]; exists && link.Kind == "attachment" {
-			continue
-		}
-		imageID := snapshot.reviewAttachmentID(field.ID, available)
+	}
+	units := make([]map[string]any, 0, len(groups))
+	for _, group := range groups {
+		field := group.Field
+		value := businessReviewUnitValue(snapshot, draft, group, available)
 		unit := map[string]any{
 			"key": field.ID, "name": field.Name, "subject": field.Subject, "instruction": field.Instruction,
-			"kind": field.Kind, "fill_by": "manual", "field_ids": append([]string{field.ID}, imageFollowers[field.ID]...),
-			"signature": field.Signature, "value": snapshot.Values[field.ID],
-			"options": field.Options, "selected": snapshot.Selections[field.ID], "image_id": imageID,
+			"kind": field.Kind, "fill_by": field.FillBy, "field_ids": group.IDs, "section": field.Section,
+			"signature": field.Signature, "value": businesstemplate.DisplayBusinessValuePageReferences(value.Value, numbers),
+			"options": field.Options, "selected": value.Selected, "image_id": value.ImageID,
 		}
-		if listRows[field.ID] {
+		if field.TableID != "" {
 			unit["table_id"], unit["row"], unit["entry"] = field.TableID, field.Row, field.Entry
 		}
-		if link, exists := snapshot.Links[field.ID]; exists {
-			unit["link"] = map[string]string{"key": link.Source, "form": link.Form, "source_name": fieldNames[link.Source]}
+		if link := snapshot.Links[field.ID]; link.Source != "" {
+			if source, ok := byField[link.Source]; ok {
+				unit["link"] = map[string]string{"key": source.ID, "form": link.Form, "source_name": source.Name}
+			}
+		}
+		if !businessReviewValueFilled(value) {
+			reason := snapshot.Unresolved[field.ID]
+			if draft != nil && draft.Unresolved[field.ID] != "" {
+				reason = draft.Unresolved[field.ID]
+			}
+			if reason != "" {
+				unit["unresolved_reason"] = reason
+			}
 		}
 		units = append(units, unit)
 	}
@@ -821,13 +869,6 @@ func (s *TechnicalPlanService) BusinessFillReview(ctx context.Context, tenantID,
 	if err := json.Unmarshal(snapshot.Layout, &layout); err != nil {
 		return nil, err
 	}
-	state, err := s.LoadState(ctx, tenantID, projectID)
-	if err != nil {
-		return nil, err
-	}
-	if state.OutlineData == nil {
-		return nil, ErrBusinessTemplateChanged
-	}
-	chapters := businessReviewChapters(snapshot.Fields.Chapters, businessOutlineNodes(state.OutlineData.Outline), layout.Blocks)
-	return map[string]any{"units": units, "images": images, "base_size": layout.BaseSize, "chapters": chapters}, nil
+	chapters := businessReviewChapters(snapshot.Fields.Chapters, outline, layout.Blocks)
+	return map[string]any{"units": units, "images": images, "base_size": layout.BaseSize, "chapters": chapters, "rule_field_ids": ruleFields}, nil
 }

@@ -1694,6 +1694,11 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           }}
           onContentGenerationOptionsChange={saveContentGenerationOptions}
           onContentGenerationReset={resetContentGeneration}
+          onBusinessFillReviewConfirmed={isWebRuntime ? () => {
+            void window.yibiao.technicalPlan.loadState()
+              .then(latest => setState(latest))
+              .catch(() => {});
+          } : undefined}
           onBusinessFillReviewSave={saveBusinessFillReview}
         />
       )}

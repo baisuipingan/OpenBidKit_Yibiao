@@ -37,6 +37,9 @@ func (s *TechnicalPlanService) BusinessTemplateForExport(ctx context.Context, te
 
 func businessTemplateForDocument(snapshot *businessTemplateSnapshot, data []byte) *BusinessTemplateExport {
 	references := businesstemplate.ReferencedRuleNodes(snapshot.RuleTables)
+	for id := range businesstemplate.ReferencedBusinessValueNodes(snapshot.Values) {
+		references[id] = true
+	}
 	for id := range snapshot.AppendixReferences {
 		references[id] = true
 	}

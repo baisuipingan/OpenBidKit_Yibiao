@@ -69,6 +69,9 @@ func (h *Content) publishRulePageParentState(scope bidScopeKey, owner string, st
 
 // StopContentRule interrupts the subordinate task after a technical failure.
 func (h *Content) StopContentRule(ctx context.Context, tenant, project, contentID string) {
+	if err := h.pauseBusinessAutoFill(ctx, tenant, project, contentID); err != nil {
+		h.logger.Warn("停止商务模版填写失败", "task_id", contentID, "error", err)
+	}
 	state, err := h.planSvc.LoadState(ctx, tenant, project)
 	if err != nil || h.rulePages == nil {
 		return

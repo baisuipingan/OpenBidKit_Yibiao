@@ -1040,11 +1040,11 @@ WHERE tenant_id=$1 AND project_id=$2 AND (content_mode IS NULL OR content_mode I
 UPDATE technical_plan_meta SET content_generation_runtime=NULL,
     extra=extra - ARRAY['documentAdjustmentEnabled','bidDocumentAdjustmentTask','documentAdjustmentHistory','documentExportFailure',
     'documentAdjustmentSession','sectionAdjustmentTask','contentGenerationTask','contentGenerationSections',
-    'contentGenerationPlans','contentGenerationRuntime','businessContentReview','businessFillReview',
+    'contentGenerationPlans','contentGenerationRuntime','businessContentReview','businessFillReview','businessAutoFill',
     'rulePageCompileTask','businessTemplate'] ||
     CASE WHEN coalesce(extra #>> '{businessTemplate,baseId}', '') = '' THEN '{}'::jsonb
       ELSE jsonb_build_object('businessTemplate', (extra->'businessTemplate') -
-        ARRAY['ruleTables','confirmed','selections','attachments'] || jsonb_build_object(
+        ARRAY['ruleTables','confirmed','selections','attachments','unresolved'] || jsonb_build_object(
         'currentId', extra #>> '{businessTemplate,baseId}', 'values', '{}'::jsonb,
         'revision', $3::text, 'updatedAt', now())) END, updated_at=now()
 WHERE tenant_id=$1 AND project_id=$2`, tid, pid, uuid.NewString())

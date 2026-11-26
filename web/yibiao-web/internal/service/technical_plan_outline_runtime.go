@@ -253,7 +253,11 @@ func (s *TechnicalPlanService) PersistContentGenerationStartWithLayout(
 		return err
 	}
 	_, err = s.pool.Exec(ctx, `
-UPDATE technical_plan_meta SET extra = extra || $3::jsonb, updated_at = now()
+UPDATE technical_plan_meta SET extra = (
+  CASE WHEN extra #>> '{contentGenerationTask,task_id}' IS DISTINCT FROM $3::jsonb #>> '{contentGenerationTask,task_id}'
+            OR $3::jsonb ? 'businessContentReview'
+    THEN extra - 'businessAutoFill'
+    ELSE extra END) || $3::jsonb, updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2`, tid, pid, raw)
 	return err
 }

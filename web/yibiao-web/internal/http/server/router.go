@@ -585,6 +585,9 @@ func New(d Deps) *echo.Echo {
 	handler.RegisterWordConversion(api, wordconvert.NewService(uploadSvc, artifactSvc, d.Bus))
 
 	// 启动时调和僵尸正文任务：meta 仍 running 但内存/sidecar 已无。
+	if err := tpSvc.RecoverBusinessAutoFill(context.Background()); err != nil {
+		d.Logger.Warn("恢复商务模版填写状态失败", "error", err)
+	}
 	if err := tpSvc.RecoverRulePageRuns(context.Background()); err != nil {
 		d.Logger.Warn("读取规则和页码编制恢复状态失败", "error", err)
 	}

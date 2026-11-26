@@ -254,7 +254,7 @@ SET step = $3, outline_word_control_snapshot = NULL, outline_project_name = '',
         'projectOverview', 'techRequirements', 'projectInfo',
         'outlineGenerationTask', 'outlineSelection', 'outlineRecovery', 'outlineProjectName', 'outlineProjectOverview', 'appliedOutline',
         'globalFacts', 'globalFactsTask', 'contentGenerationTask', 'contentGenerationSections',
-        'contentGenerationPlans', 'businessFillReview', 'documentAdjustmentEnabled',
+        'contentGenerationPlans', 'businessFillReview', 'businessAutoFill', 'documentAdjustmentEnabled',
         'bidDocumentAdjustmentTask', 'documentAdjustmentHistory', 'documentExportFailure', 'documentAdjustmentSession'
     ]
 WHERE project_id = $1 AND tenant_id = $2

@@ -68,11 +68,12 @@ func Extract(ctx context.Context, client *openxml.Client, sourcePath string, cha
 }
 
 type WordSource struct {
-	SourceID       string
-	FileName       string
-	ContentHash    string
-	Path           string
-	ExcludedBlocks []int
+	SourceID          string
+	FileName          string
+	ContentHash       string
+	Path              string
+	ExcludedBlocks    []int
+	ExcludedTableRows map[int][]int
 }
 
 // ExtractSources finds each chapter in any eligible original Word document.
@@ -89,6 +90,7 @@ func ExtractSources(ctx context.Context, client *openxml.Client, sourcePaths []W
 	sources := make([]string, 0, len(sourcePaths))
 	files := make(map[string]string, len(sourcePaths))
 	excluded := make(map[string][]int)
+	excludedRows := make(map[string]map[int][]int)
 	sourceIndices := make(map[string]int, len(sourcePaths))
 	for i, source := range sourcePaths {
 		if source.Path == "" {
@@ -105,6 +107,9 @@ func ExtractSources(ctx context.Context, client *openxml.Client, sourcePaths []W
 		files[name] = source.Path
 		if len(source.ExcludedBlocks) > 0 {
 			excluded[name] = source.ExcludedBlocks
+		}
+		if len(source.ExcludedTableRows) > 0 {
+			excludedRows[name] = source.ExcludedTableRows
 		}
 	}
 	specs := make([]map[string]any, 0, len(chapters))
@@ -158,7 +163,8 @@ func ExtractSources(ctx context.Context, client *openxml.Client, sourcePaths []W
 	rangesPath := workspace.local("template.chapters.json")
 	docxPath := workspace.local("template.docx")
 	err = workspace.execute(ctx, client, map[string]any{
-		"action": "extract-chapters", "sources": sources, "chapters": specs, "output": output, "excludedBlocks": excluded,
+		"action": "extract-chapters", "sources": sources, "chapters": specs, "output": output,
+		"excludedBlocks": excluded, "excludedTableRows": excludedRows,
 	}, openxml.ExecuteOptions{
 		Files: files,
 		CollectBack: map[string]string{

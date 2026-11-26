@@ -53,6 +53,7 @@ func ListWordBlocks(ctx context.Context, client *openxml.Client, sources []WordS
 	paths := make([]string, 0, len(sources))
 	files := make(map[string]string, len(sources))
 	sourceIndices := make(map[string]int, len(sources))
+	excludedRows := make(map[string]map[int][]int)
 	results := make([]WordSourceBlocks, len(sources))
 	seenIDs := make(map[string]bool, len(sources))
 	for index, source := range sources {
@@ -64,13 +65,18 @@ func ListWordBlocks(ctx context.Context, client *openxml.Client, sources []WordS
 		remote := work.remote(name)
 		paths = append(paths, remote)
 		files[remote] = source.Path
+		if len(source.ExcludedTableRows) > 0 {
+			excludedRows[remote] = source.ExcludedTableRows
+		}
 		sourceIndices[name] = index
 		results[index] = WordSourceBlocks{SourceID: source.SourceID, FileName: source.FileName, ContentHash: source.ContentHash}
 	}
 
 	const filename = "blocks.json"
 	output := work.local(filename)
-	if err := work.execute(ctx, client, map[string]any{"action": "list-blocks", "sources": paths}, openxml.ExecuteOptions{
+	if err := work.execute(ctx, client, map[string]any{
+		"action": "list-blocks", "sources": paths, "excludedTableRows": excludedRows,
+	}, openxml.ExecuteOptions{
 		Files: files, CollectJobFiles: map[string]string{filename: output},
 	}); err != nil {
 		return nil, fmt.Errorf("读取招标 Word 原文块失败: %w", err)

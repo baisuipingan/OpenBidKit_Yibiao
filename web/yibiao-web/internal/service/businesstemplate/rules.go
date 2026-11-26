@@ -518,6 +518,56 @@ func convertRuleReferences(value string, nodes map[string]RuleOutlineNode) (stri
 	return value, conversionError
 }
 
+// BusinessValuePageReferences converts review text to stable Word tokens.
+func BusinessValuePageReferences(value string, outline []RuleOutlineNode) (string, map[string]bool, error) {
+	if !strings.Contains(value, "{{页码") && !strings.Contains(value, "{{ 页码") &&
+		!strings.Contains(value, "{{YBPAGE") && !ruleNumberReference.MatchString(value) {
+		return value, nil, nil
+	}
+	nodes := make(map[string]RuleOutlineNode, len(outline))
+	for _, node := range outline {
+		nodes[node.Number] = node
+	}
+	converted, err := convertRuleReferences(value, nodes)
+	if err != nil {
+		return "", nil, err
+	}
+	return converted, businessPageReferenceIDs(converted), nil
+}
+
+func businessPageReferenceIDs(value string) map[string]bool {
+	ids := make(map[string]bool)
+	for _, match := range storedRuleReference.FindAllStringSubmatch(value, -1) {
+		ids[match[1]] = true
+	}
+	return ids
+}
+
+func ReferencedBusinessValueNodes(values map[string]string) map[string]bool {
+	ids := make(map[string]bool)
+	for _, value := range values {
+		for id := range businessPageReferenceIDs(value) {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+func DisplayBusinessValuePageReferences(value string, numbers map[string]string) string {
+	return storedRuleReference.ReplaceAllStringFunc(value, func(token string) string {
+		match := storedRuleReference.FindStringSubmatch(token)
+		number := numbers[match[1]]
+		if number == "" {
+			return "【待填写：引用章节已移除】"
+		}
+		form := "页码"
+		if strings.HasSuffix(token, "|text}}") {
+			form = "页码文字"
+		}
+		return "{{" + form + ":" + number + "}}"
+	})
+}
+
 func ReferencedRuleNodes(tables []RuleTableFill) map[string]bool {
 	ids := make(map[string]bool)
 	collect := func(value string) {

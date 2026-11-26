@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.38-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.39-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -76,6 +76,8 @@ flowchart LR
 - `0.1.37-web` 的技术标、商务标和整本投标三种演示均通过公网 Chrome 单章预览、DOCX 下载和整本 PDF 预览。隔离 Chrome 可研样本启用封面、编制说明和附表时预览四页，关闭时只显示一页正文。两组均从真实导出完成窗口打开分页预览。[三类投标](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.37公网/三类演示) · [可研验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/可研排版验收)
 - `0.1.37-web` 隔离 Linux 验证两份文件名和原章节标题均相同的 Word 能按各自来源定位、回填并合并。整本保留两种嵌套锁定控件，拒绝越界编辑。生成的 PDF 为四页，页脚从第 7 到第 10 页，三条目录链接与显示页码一致。该样本的内容和编辑操作为合成数据。[复杂商务底稿验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/复杂商务底稿/验收说明.md)
 - `0.1.38-web` 在正文状态和整本 AI 调整记录中增加修复后排版预览。隔离 Chrome 使用真实 Pi、OpenXmlHelper、PostgreSQL 和模拟模型，验证连续两次转换失败后生成修复稿、两个入口与刷新后预览均读取同一 Word 资产、预览内下载成功。公网通过登录、章节预览、整本 PDF、源码校验和退出。原服务端口仍在监听。[修复产物验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/修复产物排版) · [公网验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.38公网)
+- `0.1.39-web` 商务模版按当前标段、招标材料和资信库预填字段，复核后回填 Word。纯商务标通过同一任务暂停、续跑、模型失败重试和人工复核。混合标经登录后的 Chrome 完成预填、改值和导出。真实 OpenXmlHelper 与 PostgreSQL 验证两处同名自动字段共用同一取值、人工同名项保留、两行人员分别填写及资信附件原字节保留。模型为本地模拟服务，混合标技术正文为预置内容。[商务预填验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/商务模版AI预填)
+- `0.1.39-web` 修复共用 Word 表格的多标段底稿提取。隔离 Linux 通过两份同名原件甲 → 乙 → 甲切换再提取，保留当前标段行、公共表头及单行内容控件，排除另一标段的数据，复核了纵向合并。既有底稿重新提取后应用新行为，嵌套表格和一个控件包裹多行仍按整块筛选。公网 Chrome 通过登录、章节预览、整本 PDF、源码校验和退出，原有服务端口仍监听。[跨标段验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/复杂商务底稿/跨标段/复现说明.md) · [公网验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.39公网)
 
 ### 试用步骤
 
@@ -102,7 +104,7 @@ Go 路径使用同源 `/api` 前缀。下表的「公网」指浏览器在独立
 | 招标解析、切换标段 | 招标文件解析，`/tasks/start-bid-analysis`、`/tasks/start-bid-section-extraction`、`/technical-plan/select-bid-section` | 隔离验证 AI 分支、待答问题恢复和标段切换。真实模型确认目标标段及必选项。 |
 | 一级目录、六级树和全局事实 | 目录与全局事实，`/tasks/start-outline-generation`、`/tasks/confirm-outline-selection`、`/tasks/start-global-facts-generation` | 隔离验证目录确认、层级、稳定节点 ID、重启接续及目录和事实调整。真实模型核对评分项覆盖。 |
 | 技术正文、进度、暂停续写 | 正文，`/content/generate`、`/tasks/pause-content-generation`、`/content/resume` | 隔离验证原任务续接、断网重连、原图、受限 HTML 与格式自检。技术标和整本投标均完成真实模型正文及浏览器下载。 |
-| 商务模板、字段确认、规则表 | 正文商务复核，`/technical-plan/get-business-fill-review`、`/tasks/confirm-business-fill-review`、`/tasks/start-rule-page-compile` | 纯商务和混合标通过真实模型字段复核及规则表编制。独立样本验证资信附件、规则表增行、报价留给投标人、暂停续跑和失败单独重试。 |
+| 商务模板、字段确认、规则表 | 正文商务复核，`/technical-plan/get-business-fill-review`、`/tasks/confirm-business-fill-review`、`/tasks/start-rule-page-compile` | 纯商务和混合标通过真实模型驱动的提取、字段复核和规则表编制。`0.1.39-web` 新增字段取值预填，隔离模拟模型通过暂停、续跑、失败重试、手工改值和附件回填，真实模型预填待验。独立样本验证规则表增行、报价留给投标人。 |
 | 整本、单节 AI 调整及导出修复 | 正文「整本 AI 调整」，`/technical-plan/enable-document-adjustment`、`/tasks/start-bid-document-adjustment` | 隔离浏览器验证多章改动和保留未选章节，以及持续对话、刷新恢复和项目隔离。隔离 API 验证同配置重试、商务字段和目录改动后重编规则。`0.1.27-web` 增加普通商务段落和三种配图。 |
 | 单节 Word 预览与整本导出 | 正文「查看 Word」「导出 Word」和导出完成后的「预览整本排版」，`/technical-plan/preview-content-word`、`/export/word`、`/export/preview-word-pdf` | 公网三类演示的章节预览和浏览器下载均通过，整本样本的服务端分页、中文正文与目录跳转已在浏览器通过。隔离 DOCX 样本核对插图、附表、目录域及指定页码。继续核验复杂底稿组合。 |
 | 可研报告 | 内容生成 → 可行性研究报告，`/feasibility-report/load-state`、`/tasks/start-feasibility-content` | 隔离浏览器覆盖导入、目录、参数、审校、续写、编辑、Word 下载和整本分页预览。继续用真实模型完成可研样本。 |

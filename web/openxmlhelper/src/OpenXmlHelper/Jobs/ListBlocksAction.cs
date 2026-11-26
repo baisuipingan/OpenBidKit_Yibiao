@@ -7,6 +7,7 @@ sealed class ListBlocksRequest
 {
     public string Action { get; set; } = "";
     public List<string> Sources { get; set; } = [];
+    public Dictionary<string, Dictionary<int, List<int>>>? ExcludedTableRows { get; set; }
 }
 
 /// <summary>列出招标 Word 的段落和表格块，供 Agent 对齐一级目录。</summary>
@@ -33,6 +34,7 @@ static class ListBlocksAction
             var session = WordWorkspace.OpenSources(workspace, sourcePaths);
             try
             {
+                var excludedRows = TenderTableRows.Resolve(session, request.ExcludedTableRows);
                 var payload = new
                 {
                     sources = session.Values.Select(source => new
@@ -47,7 +49,7 @@ static class ListBlocksAction
                             empty = block.Text.Length == 0,
                             page_break = block.HasPageBreak,
                             section_break = block.HasSectionBreak,
-                            text = WordWorkspace.PreviewText(block.Text),
+                            text = WordWorkspace.PreviewText(TenderTableRows.PreviewText(block, excludedRows)),
                         }),
                     }),
                 };

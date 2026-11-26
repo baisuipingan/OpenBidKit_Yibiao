@@ -43,6 +43,7 @@ interface ContentEditPageProps {
   onOpenGenerationSettingsAppearance: () => void;
   onContentGenerationOptionsChange: (options: ContentGenerationOptions) => Promise<void>;
   onContentGenerationReset: () => Promise<void>;
+  onBusinessFillReviewConfirmed?: () => void;
   onBusinessFillReviewSave: (submission: BusinessFillReviewSubmission) => Promise<void>;
 }
 
@@ -245,6 +246,7 @@ function ContentEditPage({
   onOpenGenerationSettingsAppearance,
   onContentGenerationOptionsChange,
   onContentGenerationReset,
+  onBusinessFillReviewConfirmed,
   onBusinessFillReviewSave,
 }: ContentEditPageProps) {
   const { showToast } = useToast();
@@ -623,9 +625,11 @@ function ContentEditPage({
     if (!task?.task_id) return;
     try {
       setBusinessReviewSaving(true);
-      await window.yibiao.tasks.confirmBusinessFillReview({ taskId: task.task_id, ...submission });
+      const result = await window.yibiao.tasks.confirmBusinessFillReview({ taskId: task.task_id, ...submission });
+      if (!result.success) throw new Error('确认商务模版字段值失败');
       setBusinessReviewMode(null);
-      showToast('已确认商务模版字段值，正在回填 Word', 'success');
+      onBusinessFillReviewConfirmed?.();
+      showToast(isWebRuntime ? '已确认商务模版字段值，并回填 Word' : '已确认商务模版字段值，正在回填 Word', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '确认商务模版字段值失败', 'error');
     } finally {
@@ -804,7 +808,7 @@ function ContentEditPage({
   const retryFailedSections = async () => {
     if (taskBlocksGeneration || (!retryingWordConversion && !retryingConsistency && !retryingSectionModification && !retryingBodyGeneration && !retryingTableCleanup && !retryingLayoutCheck && !retryingBusinessFill && !retryingExportRepair)) return;
     try {
-      if (isWebRuntime && (retryingGeneration || retryingLayoutCheck)) {
+      if (isWebRuntime && (retryingGeneration || retryingLayoutCheck || retryingBusinessFill)) {
         if (!task?.task_id) throw new Error('找不到需要重试的正文任务');
         const result = await window.yibiao.tasks.resumeContentGeneration({ taskId: task.task_id });
         if (result.resumed === false) {

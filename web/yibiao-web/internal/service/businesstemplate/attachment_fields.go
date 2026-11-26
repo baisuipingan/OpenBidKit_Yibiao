@@ -4,6 +4,21 @@ import "encoding/json"
 
 // AttachmentFields finds eligible fields at the review layout's stored positions.
 func AttachmentFields(fields FieldSet, layout json.RawMessage, chapterIDs map[string]bool) ([]Field, error) {
+	found, err := ChapterFieldIDs(fields.Chapters, layout, chapterIDs)
+	if err != nil {
+		return nil, err
+	}
+	var images []Field
+	for _, field := range fields.Fields {
+		if found[field.ID] && field.Kind == "attachment" && !field.Signature {
+			images = append(images, field)
+		}
+	}
+	return images, nil
+}
+
+// ChapterFieldIDs reads Word field positions belonging to the selected chapters.
+func ChapterFieldIDs(chapters []Chapter, layout json.RawMessage, chapterIDs map[string]bool) (map[string]bool, error) {
 	var view struct {
 		Blocks []ruleLayoutBlock `json:"blocks"`
 	}
@@ -11,7 +26,7 @@ func AttachmentFields(fields FieldSet, layout json.RawMessage, chapterIDs map[st
 		return nil, err
 	}
 	found := make(map[string]bool)
-	for _, chapter := range fields.Chapters {
+	for _, chapter := range chapters {
 		if !chapterIDs[chapter.ID] {
 			continue
 		}
@@ -21,13 +36,7 @@ func AttachmentFields(fields FieldSet, layout json.RawMessage, chapterIDs map[st
 			}
 		}
 	}
-	var images []Field
-	for _, field := range fields.Fields {
-		if found[field.ID] && field.Kind == "attachment" && !field.Signature {
-			images = append(images, field)
-		}
-	}
-	return images, nil
+	return found, nil
 }
 
 func findLayoutFields(block ruleLayoutBlock, result map[string]bool) {

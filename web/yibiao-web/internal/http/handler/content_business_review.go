@@ -33,7 +33,7 @@ func (h *Content) startBusinessOnly(c echo.Context, tenantID, projectID, userID,
 	id := uuid.NewString()
 	status := "completed"
 	if wantReview {
-		status = "reviewing"
+		status = "filling"
 	}
 	review := service.BusinessContentReview{TaskID: id, BaseID: baseID, Only: true, Status: status, OwnerID: userID}
 	if err := h.planSvc.PersistContentGenerationStart(ctx, tenantID, projectID, id, nil, review); err != nil {
@@ -44,6 +44,9 @@ func (h *Content) startBusinessOnly(c echo.Context, tenantID, projectID, userID,
 	}
 	h.trackBusinessContent(tenantID, projectID, id)
 	h.startContentRule(ctx, tenantID, projectID, userID, id, ruleInput, ruleErr, provider, model)
+	if wantReview {
+		h.startBusinessAutoFill(tenantID, projectID, userID, id, provider, model)
+	}
 	if state, err := h.planSvc.LoadState(ctx, tenantID, projectID); err == nil {
 		h.publishRulePageParentState(bidScopeKey{tenantID, projectID}, userID, state)
 	}

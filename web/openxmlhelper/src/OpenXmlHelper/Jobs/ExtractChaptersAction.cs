@@ -31,6 +31,7 @@ sealed class ExtractChaptersRequest
     public List<string> Sources { get; set; } = [];
     public List<ExtractChapterSpec> Chapters { get; set; } = [];
     public Dictionary<string, List<int>>? ExcludedBlocks { get; set; }
+    public Dictionary<string, Dictionary<int, List<int>>>? ExcludedTableRows { get; set; }
     public string Output { get; set; } = "";
 }
 
@@ -95,7 +96,8 @@ static class ExtractChaptersAction
                     }
                     excluded[source.Path] = item.Value.ToHashSet();
                 }
-                var matches = ResolveChapters(workspace, session, chapters, excluded);
+                var excludedRows = TenderTableRows.Resolve(session, request.ExcludedTableRows);
+                var matches = ResolveChapters(workspace, session, chapters, excluded, excludedRows.Count > 0);
                 var missing = matches.Where(item => item.Error is not null).Select(item => item.Error!).ToList();
                 if (missing.Count > 0)
                 {
@@ -133,7 +135,7 @@ static class ExtractChaptersAction
                     if (excluded.TryGetValue(hit.SourcePath, out var skipped)) range.RemoveAll(block => skipped.Contains(block.BlockIndex));
                     return (Match: match, Range: range);
                 }).ToList();
-                var kept = KeepSelectedBlocks(session, ranges);
+                var kept = KeepSelectedBlocks(session, ranges, excludedRows);
 
                 foreach (var (match, range) in ranges)
                 {
@@ -202,7 +204,7 @@ static class ExtractChaptersAction
         }
     }
 
-    static List<ChapterMatch> ResolveChapters(string workspace, Dictionary<string, SourceDocument> session, List<ExtractChapterSpec> chapters, Dictionary<string, HashSet<int>> excluded)
+    static List<ChapterMatch> ResolveChapters(string workspace, Dictionary<string, SourceDocument> session, List<ExtractChapterSpec> chapters, Dictionary<string, HashSet<int>> excluded, bool hasExcludedRows)
     {
         var result = new List<ChapterMatch>();
         foreach (var chapter in chapters)
@@ -245,7 +247,7 @@ static class ExtractChaptersAction
                 continue;
             }
 
-            var hit = FindByTitle(session, lookupTitle, chapter.Source, workspace, excluded);
+            var hit = FindByTitle(session, lookupTitle, chapter.Source, workspace, excluded, hasExcludedRows);
             if (hit is null)
             {
                 result.Add(new ChapterMatch(chapter, null, null, $"招标原文中找不到：{lookupTitle}"));
@@ -279,7 +281,7 @@ static class ExtractChaptersAction
             string.Equals(Path.GetFileName(item.Path), Path.GetFileName(source), StringComparison.OrdinalIgnoreCase));
     }
 
-    static BlockInfo? FindByTitle(Dictionary<string, SourceDocument> session, string title, string sourceHint, string workspace, Dictionary<string, HashSet<int>> excluded)
+    static BlockInfo? FindByTitle(Dictionary<string, SourceDocument> session, string title, string sourceHint, string workspace, Dictionary<string, HashSet<int>> excluded, bool hasExcludedRows)
     {
         IEnumerable<SourceDocument> sources = session.Values;
         var hinted = ResolveSource(workspace, session, sourceHint);
@@ -306,7 +308,7 @@ static class ExtractChaptersAction
                     bestScore = score;
                     best = block;
                 }
-                else if (score == bestScore && score > 0 && excluded.Count != 0)
+                else if (score == bestScore && score > 0 && (excluded.Count != 0 || hasExcludedRows))
                 {
                     // A scoped extraction must be unambiguous among retained headings.
                     best = null;
@@ -379,7 +381,8 @@ static class ExtractChaptersAction
     /// </summary>
     static Dictionary<string, KeptBlocks> KeepSelectedBlocks(
         Dictionary<string, SourceDocument> session,
-        IEnumerable<(ChapterMatch Match, List<BlockInfo> Range)> ranges)
+        IEnumerable<(ChapterMatch Match, List<BlockInfo> Range)> ranges,
+        Dictionary<(string Path, int Block), HashSet<int>> excludedRows)
     {
         var result = new Dictionary<string, KeptBlocks>(StringComparer.OrdinalIgnoreCase);
         foreach (var group in ranges.GroupBy(item => item.Match.Hit!.SourcePath, StringComparer.OrdinalIgnoreCase))
@@ -387,7 +390,15 @@ static class ExtractChaptersAction
             var selected = group.SelectMany(item => item.Range).Select(block => block.BlockIndex).ToHashSet();
             var clones = session[group.Key].Blocks.Select(block => block.Element.CloneNode(true)).ToList();
             var container = new Wp.Body(clones);
-            WordStructure.RemoveRange(clones.Where((_, index) => !selected.Contains(index)).ToList(), keepEnclosedBookmarks: false);
+            var removed = clones.Where((_, index) => !selected.Contains(index)).ToList();
+            foreach (var index in selected)
+            {
+                if (excludedRows.TryGetValue((group.Key, index), out var rows) && clones[index] is Wp.Table table)
+                {
+                    removed.AddRange(TenderTableRows.PrepareRemoval(table, rows));
+                }
+            }
+            WordStructure.RemoveRange(removed, keepEnclosedBookmarks: false);
             result[group.Key] = new KeptBlocks(container, selected.ToDictionary(index => index, index => clones[index]));
         }
         return result;

@@ -38,9 +38,10 @@ type Content struct {
 	layout       contentLayoutServices
 	rulePages    *Task
 
-	mu       sync.RWMutex
-	tasks    map[string]*contentTaskState
-	starting map[[2]string]bool
+	mu            sync.RWMutex
+	tasks         map[string]*contentTaskState
+	starting      map[[2]string]bool
+	businessFills map[string]*businessFillWorker
 
 	// taskRunLister 查任务记录（恢复时要拿旧工作区路径）
 	taskRunLister TaskRunLister
@@ -92,14 +93,15 @@ func NewContent(
 	bus *events.Bus,
 ) *Content {
 	return &Content{
-		runner:    runner,
-		planSvc:   planSvc,
-		settings:  settingsSvc,
-		artifacts: artifactSvc,
-		bus:       bus,
-		logger:    slog.Default(),
-		tasks:     make(map[string]*contentTaskState),
-		starting:  make(map[[2]string]bool),
+		runner:        runner,
+		planSvc:       planSvc,
+		settings:      settingsSvc,
+		artifacts:     artifactSvc,
+		bus:           bus,
+		logger:        slog.Default(),
+		tasks:         make(map[string]*contentTaskState),
+		starting:      make(map[[2]string]bool),
+		businessFills: make(map[string]*businessFillWorker),
 	}
 }
 
@@ -270,13 +272,15 @@ func (h *Content) Generate(c echo.Context) error {
 			Model:   req.Provider.Model,
 		}
 		modelCfg = agent.ModelConfig{ContextLengthLimit: 128000}
-	} else if len(sections) > 0 || (ruleInput != nil && ruleErr == nil) {
+	} else if len(sections) > 0 || wantBusiness || (ruleInput != nil && ruleErr == nil) {
 		p, mc, err := h.settings.Provider(c.Request().Context(), tenantID)
 		if err != nil {
 			if len(sections) > 0 {
 				return httpx.Fail(c, "MISSING_PROVIDER", err.Error())
 			}
-			ruleErr = err
+			if ruleInput != nil {
+				ruleErr = err
+			}
 		}
 		provider, modelCfg = p, mc
 	}
@@ -454,7 +458,7 @@ func (h *Content) Generate(c echo.Context) error {
 	}
 	var businessReview []service.BusinessContentReview
 	if wantBusiness {
-		businessReview = []service.BusinessContentReview{{TaskID: result.TaskID, BaseID: planState.BusinessTemplateBaseID, Status: "reviewing", OwnerID: userID}}
+		businessReview = []service.BusinessContentReview{{TaskID: result.TaskID, BaseID: planState.BusinessTemplateBaseID, Status: "filling", OwnerID: userID}}
 	}
 	if persistErr := h.planSvc.PersistContentGenerationStartWithLayout(
 		c.Request().Context(), tenantID, projectID, result.TaskID, pendingSections, layoutEnabled, businessReview...,
@@ -462,6 +466,9 @@ func (h *Content) Generate(c echo.Context) error {
 		h.logger.Warn("写入正文启动状态失败: " + persistErr.Error())
 	} else {
 		h.startContentRule(c.Request().Context(), tenantID, projectID, userID, result.TaskID, ruleInput, ruleErr, provider, modelCfg)
+		if wantBusiness {
+			h.startBusinessAutoFill(tenantID, projectID, userID, result.TaskID, provider, modelCfg)
+		}
 	}
 
 	// 更新步骤
@@ -594,6 +601,9 @@ func (h *Content) endContentStart(tenantID, projectID string) {
 
 func (h *Content) checkpointContentPause(tenantID, projectID, userID string) func(context.Context, content.ProgressSnapshot) error {
 	return func(ctx context.Context, snapshot content.ProgressSnapshot) error {
+		if fillErr := h.pauseBusinessAutoFill(ctx, tenantID, projectID, snapshot.TaskID); fillErr != nil {
+			return fillErr
+		}
 		task, err := h.planSvc.PersistContentGenerationCheckpoint(
 			ctx, tenantID, projectID, snapshot.TaskID, "paused", snapshot.Progress, snapshot.Sections, snapshot.Completed, snapshot.Restoration,
 		)
@@ -640,6 +650,24 @@ func (h *Content) Pause(c echo.Context) error {
 	}
 	taskID, _ := task["task_id"].(string)
 	rule := contentRuleRun(state, taskID)
+	if review := state.BusinessContentReview; review != nil && review.Status == "filling" && review.TechnicalStatus == "success" {
+		if err := h.pauseBusinessAutoFill(ctx, tenantID, projectID, taskID); err != nil {
+			return httpx.Fail(c, "PAUSE_FAILED", err.Error())
+		}
+		if err := h.pauseContentRule(ctx, tenantID, projectID, taskID); err != nil {
+			return httpx.Fail(c, "PAUSE_FAILED", err.Error())
+		}
+		state, err = h.planSvc.LoadState(ctx, tenantID, projectID)
+		if err != nil {
+			return httpx.Internal(err)
+		}
+		// The worker may have completed while the pause request was in transit.
+		if review := state.BusinessContentReview; review != nil && review.Status == "reviewing" {
+			return h.pauseBusinessReview(c, tenantID, projectID, userID, taskID)
+		}
+		h.publishRulePageParentState(bidScopeKey{tenantID, projectID}, userID, state)
+		return httpx.OK(c, state.ContentGenerationTask)
+	}
 	if review := state.BusinessContentReview; review != nil && review.Status == "reviewing" && review.TechnicalStatus == "success" {
 		return h.pauseBusinessReview(c, tenantID, projectID, userID, taskID)
 	}
@@ -1073,6 +1101,14 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	if review := planState.BusinessContentReview; review != nil && review.TaskID == req.TaskID && review.Status == "paused" && review.TechnicalStatus == "success" {
 		return h.resumeBusinessReview(c, tenantID, projectID, userID, req.TaskID, resumption)
 	}
+	review := planState.BusinessContentReview
+	resumeBusinessFill := review != nil && review.TaskID == req.TaskID && (review.Status == "fill-paused" || review.Status == "fill-error")
+	if resumeBusinessFill && planState.ContentTechnicalStatus == "success" {
+		if err := h.resumeRemainingBusinessAutoFill(c.Request().Context(), tenantID, projectID, userID, *review, resumption); err != nil {
+			return httpx.Fail(c, "RESUME_FAILED", err.Error())
+		}
+		return httpx.OK(c, map[string]any{"taskId": req.TaskID, "status": "running", "resumed": true})
+	}
 	if resumption != nil && planState.ContentTechnicalStatus == "success" {
 		h.trackBusinessContent(tenantID, projectID, req.TaskID)
 		if err := h.resumeRule(c.Request().Context(), tenantID, projectID, userID, resumption); err != nil {
@@ -1183,6 +1219,12 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 			"success", 100, progressSections, completed, scan.Restoration)
 		if err != nil {
 			return httpx.Fail(c, "RESUME_FAILED", err.Error())
+		}
+		if resumeBusinessFill {
+			if err := h.resumeRemainingBusinessAutoFill(c.Request().Context(), tenantID, projectID, userID, *review, resumption); err != nil {
+				return httpx.Fail(c, "RESUME_FAILED", err.Error())
+			}
+			return httpx.OK(c, map[string]any{"taskId": req.TaskID, "status": "running", "resumed": true})
 		}
 		if resumption != nil {
 			h.trackBusinessContent(tenantID, projectID, req.TaskID)
@@ -1324,6 +1366,11 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	}
 	if err := h.resumeRule(c.Request().Context(), tenantID, projectID, userID, resumption); err != nil {
 		h.logger.Warn("恢复规则和页码任务失败", "task_id", req.TaskID, "error", err)
+	}
+	if resumeBusinessFill {
+		if err := h.resumeBusinessAutoFill(c.Request().Context(), tenantID, projectID, userID, *review); err != nil {
+			h.logger.Warn("恢复商务模版填写失败", "task_id", req.TaskID, "error", err)
+		}
 	}
 	h.contentProgressObserver(tenantID, projectID, userID)(content.ProgressSnapshot{
 		TaskID: result.TaskID, DoneCount: len(scan.Completed), TotalCount: len(sections),

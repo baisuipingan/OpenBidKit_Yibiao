@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.39-web',
+    changes: [
+      '商务模版根据当前标段、招标资料和资信库预填字段，确认后回填 Word。',
+      '多个标段共用 Word 表格时，商务底稿保留当前标段的行和公共表头。',
+    ],
+  },
+  {
     version: '0.1.38-web',
     changes: [
       'AI 修复整本 Word 后，可从正文状态或调整记录直接预览修复后的排版。',

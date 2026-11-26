@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=/opt/openbidkit-web-migration
-release="$root/releases/0.1.38-web"
+release="$root/releases/0.1.39-web"
 source="$release/source"
-previous="$root/releases/0.1.37-web"
-version=0.1.38-web
+previous="$root/releases/0.1.38-web"
+version=0.1.39-web
 test -s "$release/source.tar.gz"
 test -s "$release/web-dist.tar.gz"
 install -d -m 755 "$source" "$release/openxml" "$release/agent/desktop"

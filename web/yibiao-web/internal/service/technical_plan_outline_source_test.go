@@ -171,12 +171,17 @@ func TestConfirmedWordSourceSurvivesOutlineEditAndResync(t *testing.T) {
 
 func wordOutlineSourceFixture(t *testing.T, marker string) []byte {
 	t.Helper()
+	return wordOutlineFixtureDocument(t, fmt.Sprintf(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>资格审查表</w:t></w:r></w:p><w:p><w:r><w:t>%s</w:t></w:r></w:p>
+<w:p><w:r><w:t>相邻未确认格式页</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`, marker))
+}
+
+func wordOutlineFixtureDocument(t *testing.T, document string) []byte {
+	t.Helper()
 	parts := map[string]string{
 		"[Content_Types].xml": `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
 		"_rels/.rels":         `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
-		"word/document.xml": fmt.Sprintf(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
-<w:p><w:r><w:t>资格审查表</w:t></w:r></w:p><w:p><w:r><w:t>%s</w:t></w:r></w:p>
-<w:p><w:r><w:t>相邻未确认格式页</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`, marker),
+		"word/document.xml":   document,
 	}
 	var buffer bytes.Buffer
 	doc := zip.NewWriter(&buffer)

@@ -23,7 +23,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"io"
 	"net/url"
 	"os"
@@ -31,6 +30,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/patrick/yibiao-web/internal/service/textutil"
 )
 
 // Result 是解析结果。
@@ -38,8 +39,16 @@ type Result struct {
 	Markdown    string `json:"markdown"`
 	ParserLabel string `json:"parserLabel"`
 	// Pages 页数（PDF）
-	Pages          int     `json:"pages,omitempty"`
-	WordBlockLines [][]int `json:"-"`
+	Pages      int              `json:"pages,omitempty"`
+	WordBlocks []WordBlockLines `json:"-"`
+}
+
+// WordBlockLines maps a top-level Word body block to zero-based Markdown lines.
+// TableRows maps physical rows of a top-level table, excluding generated
+// Markdown separators. Unsupported table structures have no row map.
+type WordBlockLines struct {
+	Lines     []int
+	TableRows [][]int
 }
 
 // ToMarkdown 把文档转成 Markdown。
@@ -132,18 +141,14 @@ func parseDocxDocument(ctx context.Context, path string, preserveImages bool) (*
 	}
 
 	return &Result{
-		Markdown:       md,
-		ParserLabel:    "local",
-		WordBlockLines: lines,
+		Markdown:    md,
+		ParserLabel: "local",
+		WordBlocks:  lines,
 	}, images, nil
 }
 
 // convertDocumentXML 把 WordprocessingML 转成 Markdown。
-func convertDocumentXML(r io.Reader) (string, [][]int, error) {
-	return convertDocumentXMLWithImages(context.Background(), r, nil)
-}
-
-func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxMedia) (string, [][]int, error) {
+func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxMedia) (string, []WordBlockLines, error) {
 	dec := xml.NewDecoder(r)
 	// 关闭严格模式：Word 生成的 XML 常有不规范之处
 	dec.Strict = false
@@ -195,8 +200,36 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 
 	// 当前处理的元素栈
 	var stack []string
-	type blockText struct{ start, end int }
+	type textSpan struct{ start, end int }
+	type blockText struct {
+		textSpan
+		table        bool
+		rowSpans     []textSpan
+		complexTable bool
+		wrapperStart int
+	}
 	var blocks []blockText
+	depthInBody := func() int {
+		for index := len(stack) - 1; index >= 0; index-- {
+			if stack[index] == "body" {
+				return len(stack) - index - 1
+			}
+		}
+		return -1
+	}
+	isTableRow := func() bool {
+		depth := depthInBody()
+		switch depth {
+		case 1:
+			return stack[len(stack)-1] == "tbl"
+		case 2:
+			return stack[len(stack)-2] == "tbl" && stack[len(stack)-1] == "customXml"
+		case 3:
+			return stack[len(stack)-3] == "tbl" && stack[len(stack)-2] == "sdt" && stack[len(stack)-1] == "sdtContent"
+		default:
+			return false
+		}
+	}
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -231,7 +264,15 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 				}
 			}
 			if len(stack) > 0 && stack[len(stack)-1] == "body" {
-				blocks = append(blocks, blockText{start: sb.Len()})
+				blocks = append(blocks, blockText{textSpan: textSpan{start: sb.Len()}, table: name == "tbl"})
+			} else if len(blocks) > 0 && blocks[len(blocks)-1].table {
+				block := &blocks[len(blocks)-1]
+				if name == "tbl" || (name == "tr" && !isTableRow()) {
+					block.complexTable = true
+				}
+				if (name == "sdt" || name == "customXml") && depthInBody() == 1 {
+					block.wrapperStart = len(block.rowSpans)
+				}
 			}
 			stack = append(stack, name)
 
@@ -316,10 +357,12 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 				}
 
 			case "tr":
+				row := textSpan{start: sb.Len(), end: sb.Len()}
 				if inTableRow && len(rowCells) > 0 {
 					sb.WriteString("| ")
 					sb.WriteString(strings.Join(rowCells, " | "))
 					sb.WriteString(" |\n")
+					row.end = sb.Len()
 					// 第一行后加分隔行
 					if len(rowCells) > 0 {
 						sb.WriteString("|")
@@ -329,11 +372,21 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 						sb.WriteString("\n")
 					}
 				}
+				if isTableRow() {
+					block := &blocks[len(blocks)-1]
+					block.rowSpans = append(block.rowSpans, row)
+				}
 				inTableRow = false
 				rowCells = nil
 
 			case "tbl":
 				sb.WriteString("\n")
+			}
+			if (name == "sdt" || name == "customXml") && depthInBody() == 1 && stack[len(stack)-1] == "tbl" {
+				block := &blocks[len(blocks)-1]
+				if len(block.rowSpans) != block.wrapperStart+1 {
+					block.complexTable = true
+				}
 			}
 			if len(stack) > 0 && stack[len(stack)-1] == "body" && len(blocks) > 0 {
 				blocks[len(blocks)-1].end = sb.Len()
@@ -361,20 +414,35 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 			numbered = append(numbered, index)
 		}
 	}
-	var sourceLines [][]int
+	var sourceLines []WordBlockLines
 	for _, block := range blocks {
 		if block.end < block.start {
 			return md + "\n", nil, nil
 		}
-		var owned []int
+		owned := WordBlockLines{}
+		if !block.complexTable && len(block.rowSpans) > 0 {
+			owned.TableRows = make([][]int, len(block.rowSpans))
+		}
+		position, row := block.start, 0
 		for _, line := range strings.Split(sb.String()[block.start:block.end], "\n") {
+			lineStart := position
+			position += len(line) + 1
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
 			if len(numbered) == 0 {
 				return md + "\n", nil, nil
 			}
-			owned, numbered = append(owned, numbered[0]), numbered[1:]
+			lineIndex := numbered[0]
+			owned.Lines, numbered = append(owned.Lines, lineIndex), numbered[1:]
+			if owned.TableRows != nil {
+				for row < len(block.rowSpans) && lineStart >= block.rowSpans[row].end {
+					row++
+				}
+				if row < len(block.rowSpans) && lineStart >= block.rowSpans[row].start {
+					owned.TableRows[row] = append(owned.TableRows[row], lineIndex)
+				}
+			}
 		}
 		sourceLines = append(sourceLines, owned)
 	}

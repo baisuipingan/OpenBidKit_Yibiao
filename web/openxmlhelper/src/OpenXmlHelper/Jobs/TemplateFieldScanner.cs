@@ -469,13 +469,13 @@ static class TemplateFieldScanner
     }
 
     /// <summary>把物理单元格映射到 Word 表格逻辑网格，跨列单元格占用连续逻辑列。</summary>
-    internal static List<TableRowInfo> BuildTableRows(Wp.Table table)
+    internal static List<TableRowInfo> BuildTableRows(Wp.Table table) => BuildTableRows(table.Elements<Wp.TableRow>());
+
+    internal static List<TableRowInfo> BuildTableRows(IEnumerable<Wp.TableRow> rows)
     {
         var result = new List<TableRowInfo>();
-        var rows = table.Elements<Wp.TableRow>().ToList();
-        for (var rowIndex = 0; rowIndex < rows.Count; rowIndex += 1)
+        foreach (var row in rows)
         {
-            var row = rows[rowIndex];
             var column = row.TableRowProperties?.GetFirstChild<Wp.GridBefore>()?.Val?.Value ?? 0;
             var cells = new List<TableCellInfo>();
             var physicalCells = row.Elements<Wp.TableCell>().ToList();
@@ -491,7 +491,7 @@ static class TemplateFieldScanner
                     WordWorkspace.Normalize(cell.InnerText ?? "")));
                 column += span;
             }
-            result.Add(new TableRowInfo(row, rowIndex, cells));
+            result.Add(new TableRowInfo(row, result.Count, cells));
         }
         return result;
     }

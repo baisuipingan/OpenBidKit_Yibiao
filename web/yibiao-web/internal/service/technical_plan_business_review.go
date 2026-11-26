@@ -47,11 +47,11 @@ func businessReviewChapters(chapters []businesstemplate.Chapter, outline []busin
 			for _, body := range bodies[chapter.ID] {
 				content = append(content, preview(body.ID)...)
 			}
-			result = append(result, map[string]any{"id": chapter.ID, "title": chapter.Title, "auto_fill": false, "blocks": content})
+			result = append(result, map[string]any{"id": chapter.ID, "title": chapter.Title, "auto_fill": chapter.AutoFill, "blocks": content})
 		}
 		for _, chapter := range attached[node.ID] {
 			result = append(result, map[string]any{
-				"id": chapter.ID, "title": chapter.Title, "auto_fill": false,
+				"id": chapter.ID, "title": chapter.Title, "auto_fill": chapter.AutoFill,
 				"blocks": preview(chapter.ID), "attached_to": node.Number + " " + node.Title,
 			})
 		}
