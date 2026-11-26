@@ -6,6 +6,12 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.38-web',
+    changes: [
+      'AI 修复整本 Word 后，可从正文状态或调整记录直接预览修复后的排版。',
+    ],
+  },
+  {
     version: '0.1.37-web',
     changes: [
       '投标文件和可研报告导出后，可在浏览器预览整本排版、翻页并点击目录跳转。',

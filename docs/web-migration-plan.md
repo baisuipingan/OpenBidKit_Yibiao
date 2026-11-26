@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.37-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.38-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -75,6 +75,7 @@ flowchart LR
 - `0.1.37-web` 发布投标和可研的整本排版预览。LibreOffice 读取本次导出的 DOCX 文件，浏览器直接查看 PDF。公网 Chrome 确认合成投标的三页预览、中文正文、表格和六个目录目标，实际点击「技术部分」跳到第 3 页。隔离测试验证另一项目无法请求该预览，且源 DOCX 字节一致。公网 Chrome 复测了源码与退出，源码 SHA-256 为 `3efd9314785bace259f8b9beb551abcc8d2ee3fd2f6f4bedcbc0c2c09b130367`。[公网预览及样本](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.37公网)
 - `0.1.37-web` 的技术标、商务标和整本投标三种演示均通过公网 Chrome 单章预览、DOCX 下载和整本 PDF 预览。隔离 Chrome 可研样本启用封面、编制说明和附表时预览四页，关闭时只显示一页正文。两组均从真实导出完成窗口打开分页预览。[三类投标](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.37公网/三类演示) · [可研验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/可研排版验收)
 - `0.1.37-web` 隔离 Linux 验证两份文件名和原章节标题均相同的 Word 能按各自来源定位、回填并合并。整本保留两种嵌套锁定控件，拒绝越界编辑。生成的 PDF 为四页，页脚从第 7 到第 10 页，三条目录链接与显示页码一致。该样本的内容和编辑操作为合成数据。[复杂商务底稿验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/复杂商务底稿/验收说明.md)
+- `0.1.38-web` 在正文状态和整本 AI 调整记录中增加修复后排版预览。隔离 Chrome 使用真实 Pi、OpenXmlHelper、PostgreSQL 和模拟模型，验证连续两次转换失败后生成修复稿、两个入口与刷新后预览均读取同一 Word 资产、预览内下载成功。公网通过登录、章节预览、整本 PDF、源码校验和退出。原服务端口仍在监听。[修复产物验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/修复产物排版) · [公网验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.38公网)
 
 ### 试用步骤
 

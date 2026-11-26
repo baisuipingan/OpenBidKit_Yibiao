@@ -27,6 +27,7 @@ interface ContentEditPageProps {
   documentAdjustmentEnabled: boolean;
   onResumeDocumentAdjustment: () => void;
   onDownloadAdjustedWord: () => void;
+  onPreviewAdjustedWord?: () => void;
   onDocumentAdjustmentStarted: (task: DocumentAdjustmentTask, history: DocumentAdjustmentRecord[], conversation: DocumentAdjustmentTurn[]) => void;
   sectionAdjustmentBlocked: boolean;
   onSectionAdjustmentStarted: (task: SectionAdjustmentTask) => void;
@@ -228,6 +229,7 @@ function ContentEditPage({
   documentAdjustmentEnabled,
   onResumeDocumentAdjustment,
   onDownloadAdjustedWord,
+  onPreviewAdjustedWord,
   onDocumentAdjustmentStarted,
   sectionAdjustmentBlocked,
   onSectionAdjustmentStarted,
@@ -1255,6 +1257,9 @@ function ContentEditPage({
                 )}
                 {documentAdjustmentTask?.stats?.adjustment?.asset_id && (
                   <button type="button" className="secondary-action" onClick={onDownloadAdjustedWord}>下载修复后的 Word</button>
+                )}
+                {onPreviewAdjustedWord && (
+                  <button type="button" className="secondary-action" onClick={onPreviewAdjustedWord}>预览修复后的排版</button>
                 )}
                 {businessPanel?.rulePage && <p>{businessPanel.rulePage}</p>}
                 {contentStats?.layout_summary && !layoutChecking && <p>{contentStats.layout_summary}</p>}

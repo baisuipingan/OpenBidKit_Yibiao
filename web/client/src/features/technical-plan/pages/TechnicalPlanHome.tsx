@@ -110,6 +110,7 @@ interface ExportProgressState {
   warnings: string[];
   filePath?: string;
   assetId?: string;
+  fileName?: string;
   showPreview?: boolean;
   error?: string;
   invalidSectionId?: string;
@@ -399,6 +400,8 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   const documentTask = state.bidDocumentAdjustmentTask;
   const documentTaskRunning = documentTask?.status === 'running';
   const documentTaskDetails = documentTask?.stats?.adjustment;
+  const repairedWordAssetId = documentTask?.status === 'success' && documentTaskDetails?.export_verified
+    ? documentTaskDetails.asset_id : undefined;
   const documentAdjustmentConversation = state.documentAdjustmentConversation || [];
   const canAdjustDocument = Boolean(state.documentAdjustmentEnabled || (contentTaskStatus === 'success'
     && collectLeafItems(state.outlineData?.outline || []).every(item => item.content_mode !== 'ai-generate'
@@ -467,12 +470,32 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
     }
   };
 
-  const downloadAdjustedWord = async () => {
-    if (documentTaskDetails?.asset_id) {
+  const downloadWordAsset = async (assetId: string, fileName?: string) => {
+    try {
       const link = document.createElement('a');
-      link.href = await window.yibiao.assets.download(documentTaskDetails.asset_id);
-      link.download = documentTaskDetails.file_name || '投标文件.docx';
+      link.href = await window.yibiao.assets.download(assetId);
+      link.download = fileName || '投标文件.docx';
       link.click();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '下载 Word 失败', 'error');
+    }
+  };
+
+  const previewAdjustedWord = isWebRuntime && repairedWordAssetId ? () => {
+    setDocumentAdjustmentDialog(null);
+    setExportProgress({
+      ...initialExportProgress,
+      open: true,
+      progress: 100,
+      showPreview: true,
+      assetId: repairedWordAssetId,
+      fileName: documentTaskDetails?.file_name,
+    });
+  } : undefined;
+
+  const downloadAdjustedWord = () => {
+    if (documentTaskDetails?.asset_id) {
+      void downloadWordAsset(documentTaskDetails.asset_id, documentTaskDetails.file_name);
     }
   };
 
@@ -1090,8 +1113,11 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   };
 
   const handleOpenExportedFile = async () => {
+    if (exportProgress.assetId && !exportProgress.filePath) {
+      await downloadWordAsset(exportProgress.assetId, exportProgress.fileName);
+      return;
+    }
     if (!exportProgress.filePath) return;
-
     try {
       await window.yibiao?.export.openFile(exportProgress.filePath);
     } catch (error) {
@@ -1644,7 +1670,8 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           documentAdjustmentEnabled={Boolean(state.documentAdjustmentEnabled)}
           documentAdjustmentTask={documentTask}
           onResumeDocumentAdjustment={() => void submitDocumentAdjustment(true)}
-          onDownloadAdjustedWord={() => void downloadAdjustedWord()}
+          onDownloadAdjustedWord={downloadAdjustedWord}
+          onPreviewAdjustedWord={previewAdjustedWord}
           onDocumentAdjustmentStarted={(task, history, conversation) => applyDocumentAdjustment({
             bidDocumentAdjustmentTask: task,
             documentAdjustmentEnabled: true,
@@ -1755,7 +1782,8 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
             activeTaskId={documentTask?.task_id}
             retryDisabled={submittingDocumentAdjustment || Boolean(exportBlockingTask)}
             onRetry={() => void submitDocumentAdjustment(true)}
-            onDownload={documentTaskDetails?.asset_id ? () => void downloadAdjustedWord() : undefined}
+            onDownload={documentTaskDetails?.asset_id ? downloadAdjustedWord : undefined}
+            onPreview={previewAdjustedWord}
           />
         )}
         {state.documentAdjustmentEnabled && !documentAdjustmentDialog?.failureId && (
@@ -1889,7 +1917,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
             </div>}
             {!exportProgress.running && (
               <div className="content-regenerate-actions">
-                {!exportProgress.error && exportProgress.filePath && <button className={isWebRuntime && exportProgress.assetId ? 'secondary-action' : 'primary-action'} type="button" onClick={() => { void handleOpenExportedFile(); }}>{isWebRuntime ? '下载 Word' : '打开文件'}</button>}
+                {!exportProgress.error && (exportProgress.filePath || exportProgress.assetId) && <button className={isWebRuntime && exportProgress.assetId ? 'secondary-action' : 'primary-action'} type="button" onClick={() => { void handleOpenExportedFile(); }}>{isWebRuntime ? '下载 Word' : '打开文件'}</button>}
                 {isWebRuntime && !exportProgress.error && exportProgress.assetId && !exportProgress.showPreview && (
                   <button className="primary-action" type="button" onClick={() => setExportProgress(prev => ({ ...prev, showPreview: true }))}>预览整本排版</button>
                 )}
@@ -1904,7 +1932,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
                     if (exportProgress.invalidSectionId) openInvalidSection(exportProgress.invalidSectionId);
                   }}>修正该小节</button>
                 )}
-                <Dialog.Close className={exportProgress.invalidSectionId || exportProgress.adjustmentFailureId || (exportProgress.filePath && !exportProgress.error) ? 'secondary-action' : 'primary-action'} type="button">知道了</Dialog.Close>
+                <Dialog.Close className={exportProgress.invalidSectionId || exportProgress.adjustmentFailureId || ((exportProgress.filePath || exportProgress.assetId) && !exportProgress.error) ? 'secondary-action' : 'primary-action'} type="button">知道了</Dialog.Close>
               </div>
             )}
           </Dialog.Content>

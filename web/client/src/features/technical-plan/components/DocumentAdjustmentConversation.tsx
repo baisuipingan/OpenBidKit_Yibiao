@@ -14,6 +14,7 @@ interface DocumentAdjustmentConversationProps {
   retryDisabled: boolean;
   onRetry: () => void;
   onDownload?: () => void;
+  onPreview?: () => void;
 }
 
 export default function DocumentAdjustmentConversation({
@@ -22,6 +23,7 @@ export default function DocumentAdjustmentConversation({
   retryDisabled,
   onRetry,
   onDownload,
+  onPreview,
 }: DocumentAdjustmentConversationProps) {
   const listRef = useRef<HTMLOListElement>(null);
   const followLatest = useRef(true);
@@ -70,6 +72,9 @@ export default function DocumentAdjustmentConversation({
               )}
               {current && turn.exportVerified && onDownload && (
                 <button type="button" className="secondary-action" onClick={onDownload}>下载修复后的 Word</button>
+              )}
+              {current && turn.exportVerified && onPreview && (
+                <button type="button" className="secondary-action" onClick={onPreview}>预览修复后的排版</button>
               )}
             </div>
           </li>
