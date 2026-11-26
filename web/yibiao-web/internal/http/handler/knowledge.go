@@ -143,6 +143,9 @@ func toDocView(d store.KnowledgeDocument) documentView {
 	if d.ParserLabel.Valid {
 		v.ParserLabel = d.ParserLabel.String
 	}
+	if v.Status == knowledge.StatusParsing {
+		v.Status = "converting"
+	}
 	return v
 }
 
@@ -184,15 +187,16 @@ func (h *Knowledge) list(c echo.Context, message string) error {
 	docViews := make([]documentView, 0, len(docs))
 	for _, d := range docs {
 		view := toDocView(d)
-		// A stale processing record remains retryable after an API restart.
-		if d.Status == knowledge.StatusAnalyzing || d.Status == knowledge.StatusParsing {
-			if _, active := h.active.Load(d.DocumentID); !active {
-				if d.MarkdownAssetID != nil {
-					view.Status = knowledge.StatusAwaitingExtraction
-				} else {
-					view.Status = knowledge.StatusError
-					view.Message = "文档解析已中断，请删除后重新上传"
-				}
+		_, active := h.active.Load(d.DocumentID)
+		if active && d.Status == knowledge.StatusAwaitingExtraction {
+			// Keep polling while preparation hands off to the extractor.
+			view.Status = knowledge.StatusAnalyzing
+		}
+		if !active && (d.Status == knowledge.StatusAnalyzing || d.Status == knowledge.StatusParsing || d.Status == knowledge.StatusPending) {
+			if d.MarkdownAssetID != nil {
+				view.Status, view.Message = knowledge.StatusAwaitingExtraction, "提炼已中断，可重新提炼"
+			} else {
+				view.Status, view.Message = knowledge.StatusError, "文档解析已中断，可重试"
 			}
 		}
 		docViews = append(docViews, view)
@@ -569,19 +573,18 @@ func (h *Knowledge) UploadDocuments(c echo.Context) error {
 		return httpx.Fail(c, "UPLOAD_FAILED", err.Error())
 	}
 
-	// 转成前端要的结构。
-	//
-	// **不查库**：Upload 返回的 DocumentView 已经是最新状态，
-	// 按 ID 再查一遍是纯冗余 —— 批量上传 20 个文件就是 20 次多余查询。
+	project, _ := projectID(c)
+	tenantID := uuid.MustParse(tenantStr)
 	docs := make([]documentView, 0, len(result.Documents))
 	for _, d := range result.Documents {
+		h.startKnowledgeDocument(tenantID, uuid.MustParse(d.DocumentID), userID, project)
 		docs = append(docs, documentView{
 			ID:                 d.DocumentID,
 			FolderID:           d.FolderID,
 			FileName:           d.FileName,
 			Status:             d.Status,
 			Progress:           d.Progress,
-			Message:            d.Message,
+			Message:            "等待处理",
 			ItemCount:          d.ItemCount,
 			BlockCount:         d.BlockCount,
 			FilteredBlockCount: d.FilteredBlockCount,
@@ -633,61 +636,29 @@ func (h *Knowledge) RetryDocument(c echo.Context) error {
 	if err != nil {
 		return httpx.NotFound("知识库文档不存在")
 	}
-	if doc.MarkdownAssetID == nil {
-		return httpx.Fail(c, "MISSING_SOURCE", "请重新上传需要解析的原文件")
+	if doc.MarkdownAssetID == nil && doc.SourceAssetID == nil {
+		return httpx.Fail(c, "MISSING_SOURCE", "原始文件不存在，请重新上传")
 	}
-	provider, modelCfg, err := h.settings.Provider(requestCtx, tenantStr)
-	if err != nil {
-		return httpx.Fail(c, "MISSING_PROVIDER", err.Error())
+	if doc.Status == knowledge.StatusReady {
+		return httpx.OK(c, map[string]any{"success": true, "message": "文档已提炼", "document": toDocView(doc)})
 	}
-	if _, alreadyActive := h.active.LoadOrStore(docID, struct{}{}); alreadyActive {
-		return httpx.Conflict("TASK_RUNNING", "该文档正在提炼")
+	if _, active := h.active.Load(docID); active {
+		return httpx.Conflict("TASK_RUNNING", "该文档正在处理中")
 	}
-
+	if doc.MarkdownAssetID != nil && h.settings != nil {
+		if _, _, err := h.settings.Provider(requestCtx, tenantStr); err != nil {
+			return httpx.Fail(c, "MISSING_PROVIDER", err.Error())
+		}
+	}
 	projID, _ := projectID(c)
-	if err := h.q.UpdateDocumentStatus(requestCtx, store.UpdateDocumentStatusParams{
-		DocumentID: docID, TenantID: tenantID, Status: knowledge.StatusAnalyzing,
-		Progress: 40, Message: "正在提炼知识",
-	}); err != nil {
-		h.active.Delete(docID)
-		return httpx.Internal(err)
+	if !h.startKnowledgeDocument(tenantID, docID, userID, projID) {
+		return httpx.Conflict("TASK_RUNNING", "该文档正在处理中")
 	}
 	view := toDocView(doc)
-	view.Status, view.Progress, view.Message, view.Error = knowledge.StatusAnalyzing, 40, "正在提炼知识", ""
-
-	// 异步执行，立即返回。
-	//
-	// **关键**：goroutine 内所有操作都用 context.Background()，
-	// 绝不引用 c.Request() —— 请求返回后 context 会被取消，
-	// 任务会在几秒内被强杀，用户看到的就是"突然变成 error"。
-	go func() {
-		defer h.active.Delete(docID)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-
-		result, err := h.extract.Analyze(ctx, knowledge.AnalyzeOptions{
-			TenantID:   tenantStr,
-			ProjectID:  projID,
-			OwnerID:    userID,
-			DocumentID: req.DocumentID,
-			Provider:   provider,
-			Model:      modelCfg,
-		})
-		if err != nil {
-			_ = h.q.UpdateDocumentStatus(ctx, store.UpdateDocumentStatusParams{
-				DocumentID: docID, TenantID: tenantID,
-				Status: knowledge.StatusError, Progress: 0,
-				Message: "提炼失败",
-				Error:   pgtype.Text{String: err.Error(), Valid: true},
-			})
-			return
-		}
-		_ = result
-	}()
-
+	view.Status, view.Progress, view.Message, view.Error = knowledge.StatusPending, 0, "等待处理", ""
 	return httpx.OK(c, map[string]any{
 		"success":  true,
-		"message":  "已开始提炼",
+		"message":  "已加入文档处理队列",
 		"document": view,
 	})
 }
@@ -1104,6 +1075,17 @@ func (h *Knowledge) AnalyzeSync(c echo.Context) error {
 	if err != nil {
 		return httpx.Fail(c, "MISSING_PROVIDER", err.Error())
 	}
+	doc, err := h.q.GetKnowledgeDocument(c.Request().Context(), store.GetKnowledgeDocumentParams{TenantID: tenantID, DocumentID: docID})
+	if err != nil {
+		return httpx.NotFound("知识库文档不存在")
+	}
+	if doc.MarkdownAssetID == nil {
+		return httpx.Fail(c, "MISSING_SOURCE", "请先完成文档解析")
+	}
+	if _, active := h.active.LoadOrStore(docID, struct{}{}); active {
+		return httpx.Conflict("TASK_RUNNING", "该文档正在处理中")
+	}
+	defer h.active.Delete(docID)
 
 	projectID, _ := projectID(c)
 
@@ -1111,6 +1093,12 @@ func (h *Knowledge) AnalyzeSync(c echo.Context) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
+	if err := h.q.UpdateDocumentStatus(ctx, store.UpdateDocumentStatusParams{
+		DocumentID: docID, TenantID: tenantID, Status: knowledge.StatusAnalyzing,
+		Progress: 40, Message: "正在提炼知识",
+	}); err != nil {
+		return httpx.Internal(err)
+	}
 	result, err := h.extract.Analyze(ctx, knowledge.AnalyzeOptions{
 		TenantID:   tenantStr,
 		ProjectID:  projectID,
@@ -1120,12 +1108,7 @@ func (h *Knowledge) AnalyzeSync(c echo.Context) error {
 		Model:      modelCfg,
 	})
 	if err != nil {
-		_ = h.q.UpdateDocumentStatus(ctx, store.UpdateDocumentStatusParams{
-			DocumentID: docID, TenantID: tenantID,
-			Status: knowledge.StatusError, Progress: 0,
-			Message: "提炼失败",
-			Error:   pgtype.Text{String: err.Error(), Valid: true},
-		})
+		h.failKnowledgeDocument(doc, "提炼失败，可重试", err)
 		return httpx.Fail(c, "ANALYZE_FAILED", err.Error())
 	}
 

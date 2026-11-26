@@ -143,6 +143,9 @@ func (x *Extractor) Analyze(ctx context.Context, opts AnalyzeOptions) (*AnalyzeR
 
 	itemSeq := 0
 	for i, batch := range batches {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		items, err := x.extractBatch(ctx, opts, batch)
 		if err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("第 %d 批: %v", i+1, err))
@@ -189,13 +192,13 @@ func (x *Extractor) Analyze(ctx context.Context, opts AnalyzeOptions) (*AnalyzeR
 
 	// 5. 收尾
 	finalStatus := StatusReady
-	if result.ItemCount == 0 && len(result.Errors) > 0 {
-		finalStatus = StatusError
-	}
-
 	errMsg := ""
 	if len(result.Errors) > 0 {
 		errMsg = strings.Join(result.Errors, "; ")
+	}
+	message := fmt.Sprintf("已提炼 %d 条知识", result.ItemCount)
+	if result.ItemCount == 0 {
+		finalStatus, message = StatusError, "未提炼出知识，可重试"
 	}
 
 	_ = x.q.UpdateDocumentStatus(ctx, store.UpdateDocumentStatusParams{
@@ -203,7 +206,7 @@ func (x *Extractor) Analyze(ctx context.Context, opts AnalyzeOptions) (*AnalyzeR
 		TenantID:   tenantID,
 		Status:     finalStatus,
 		Progress:   100,
-		Message:    fmt.Sprintf("已提炼 %d 条知识", result.ItemCount),
+		Message:    message,
 		Error:      pgtype.Text{String: errMsg, Valid: errMsg != ""},
 	})
 
@@ -249,7 +252,7 @@ func (x *Extractor) extractBatch(ctx context.Context, opts AnalyzeOptions, batch
 
 	// 用独立 context 启动任务：
 	// 提炼要几分钟，不能绑在 HTTP 请求的生命周期上
-	taskCtx, taskCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	taskCtx, taskCancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer taskCancel()
 
 	handle, err := x.agentSvc.StartTask(taskCtx, agent.TaskSpec{

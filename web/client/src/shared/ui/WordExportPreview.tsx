@@ -35,7 +35,10 @@ export default function WordExportPreview({ assetId }: { assetId: string }) {
   return (
     <div className="word-export-preview">
       <iframe src={preview.url} title="整本排版预览" />
-      <a className="secondary-action" href={preview.url} target="_blank" rel="noopener">在新标签页打开 PDF</a>
+      <div className="word-export-preview-actions">
+        <a className="secondary-action" href={preview.url} target="_blank" rel="noopener">在新标签页打开 PDF</a>
+        <a className="secondary-action" href={preview.url} download="整本排版.pdf">下载排版 PDF</a>
+      </div>
     </div>
   );
 }

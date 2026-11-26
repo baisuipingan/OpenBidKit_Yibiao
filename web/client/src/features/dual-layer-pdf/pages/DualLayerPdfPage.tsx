@@ -175,7 +175,7 @@ function DualLayerPdfPage() {
           kicker="其他功能"
           title={web ? 'Word 批量转换' : 'Word批量转换（双层PDF、图片）'}
           subtitle={web
-            ? '可下载带文字层的 PDF，或以 ZIP 下载逐页 JPG（150 dpi）。'
+            ? '双层 PDF 由逐页图像和可搜索文字组成。逐页 JPG 可单独打包下载（150 dpi）。'
             : '每页生成一张 150 dpi 的图片。双层PDF在图片下叠一层位置对齐的文字，可搜索、可复制，并按标题生成书签；图片按页另存为 JPG。'}
         >
           <UploadRow
@@ -209,7 +209,7 @@ function DualLayerPdfPage() {
                 return (
                   <label key={option.key} className={`dual-layer-pdf-output${checked ? ' is-selected' : ''}`}>
                     <input type="checkbox" checked={checked} disabled={state.running || isLast} onChange={() => toggleOutput(option.key)} />
-                    <strong>{web && option.key === 'pdf' ? '可搜索 PDF' : option.label}</strong>
+                    <strong>{option.label}</strong>
                     <span>{web
                       ? option.key === 'pdf' ? '正文可搜索、可复制' : '每页一张 JPG，打包成 ZIP'
                       : option.hint}</span>

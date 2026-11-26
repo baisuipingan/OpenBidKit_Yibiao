@@ -441,7 +441,7 @@ func New(d Deps) *echo.Echo {
 	assetH := handler.NewAsset(artifactSvc)
 
 	// 知识库
-	knowledgeSvc := knowledge.New(store.New(d.Pool), artifactSvc,
+	knowledgeSvc := knowledge.New(d.Pool, artifactSvc,
 		filepath.Join(d.Config.Store.Root, "_knowledge"), d.Logger)
 	knowledgeSvc.SetDocumentParser(settingsSvc.ParseDocument)
 	knowledgeExtract := knowledge.NewExtractor(store.New(d.Pool), agentSvc, d.Logger)

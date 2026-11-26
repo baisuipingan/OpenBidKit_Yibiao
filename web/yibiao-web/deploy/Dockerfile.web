@@ -46,7 +46,7 @@ RUN dotnet publish OpenXmlHelper/OpenXmlHelper.csproj -c Release --no-restore -o
 FROM ${DOTNET_RUNTIME_IMAGE} AS api
 ENV HOME=/var/lib/yibiao
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl fonts-noto-cjk libreoffice-writer libreoffice-calc ocrmypdf poppler-utils python3 tesseract-ocr-chi-sim tesseract-ocr-eng \
+    curl fonts-noto-cjk libreoffice-writer libreoffice-calc ocrmypdf poppler-utils python3 python3-pikepdf python3-pil tesseract-ocr-chi-sim tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /var/lib/yibiao /var/lib/yibiao/agent /var/lib/yibiao/storage
 COPY --from=api-build /out/server /usr/local/bin/yibiao-api

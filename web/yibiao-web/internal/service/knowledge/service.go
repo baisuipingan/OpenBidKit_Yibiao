@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/docparse"
@@ -44,7 +46,7 @@ const (
 //
 // 流程：
 //
-//	上传 → 存对象存储 → 解析 markdown → 存 markdown → 切块 → 存块
+//	上传 → 保存原件 → 解析 markdown → 存 markdown → 切块 → 存块
 //	     → （AI 提炼，异步）→ 存知识条目 → ready
 //
 // 为什么要分两段（解析 / 提炼）：
@@ -52,6 +54,7 @@ const (
 //	解析是纯本地计算，秒级；提炼要调模型，分钟级。
 //	分开后解析完就能看到块和过滤结果，用户不用干等。
 type Service struct {
+	pool          *pgxpool.Pool
 	q             *store.Queries
 	artifacts     *artifact.Service
 	log           *slog.Logger
@@ -62,12 +65,13 @@ type Service struct {
 }
 
 // New 创建服务。
-func New(q *store.Queries, artifacts *artifact.Service, workspaceDir string, log *slog.Logger) *Service {
+func New(pool *pgxpool.Pool, artifacts *artifact.Service, workspaceDir string, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &Service{
-		q:            q,
+		pool:         pool,
+		q:            store.New(pool),
 		artifacts:    artifacts,
 		workspaceDir: workspaceDir,
 		log:          log,
@@ -93,10 +97,7 @@ type UploadResult struct {
 	Errors    []string        `json:"errors,omitempty"`
 }
 
-// Upload 上传并解析文档。
-//
-// 每个文件独立处理：一个失败不影响其他。
-// 返回的文档处于 parsing 状态，前端订阅事件看进度。
+// Upload retains original files before their background preparation starts.
 func (s *Service) Upload(ctx context.Context, req UploadRequest) (*UploadResult, error) {
 	tenantID, err := uuid.Parse(req.TenantID)
 	if err != nil {
@@ -127,7 +128,7 @@ func (s *Service) Upload(ctx context.Context, req UploadRequest) (*UploadResult,
 	out := &UploadResult{Documents: make([]*DocumentView, 0, len(req.Files))}
 
 	for _, path := range req.Files {
-		doc, err := s.uploadOne(ctx, tenantID, projectID, folderID, req.OwnerID, path)
+		doc, err := s.registerOriginal(ctx, tenantID, projectID, folderID, req.OwnerID, path)
 		if err != nil {
 			out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", filepath.Base(path), err))
 			continue
@@ -138,8 +139,7 @@ func (s *Service) Upload(ctx context.Context, req UploadRequest) (*UploadResult,
 	return out, nil
 }
 
-// uploadOne 处理单个文件。
-func (s *Service) uploadOne(
+func (s *Service) registerOriginal(
 	ctx context.Context,
 	tenantID uuid.UUID,
 	projectID *uuid.UUID,
@@ -156,138 +156,132 @@ func (s *Service) uploadOne(
 		return nil, fmt.Errorf("保存原始文件失败: %w", err)
 	}
 
-	// 2. 建文档记录（parsing 状态）
-	sourceAssetUUID, uuidErr := uuid.Parse(sourceAsset.ID)
-	var sourceAssetPtr *uuid.UUID
-	if uuidErr == nil {
-		sourceAssetPtr = &sourceAssetUUID
-	}
-
+	sourceAssetUUID := uuid.MustParse(sourceAsset.ID)
 	doc, err := s.q.CreateKnowledgeDocument(ctx, store.CreateKnowledgeDocumentParams{
 		TenantID:        tenantID,
 		ProjectID:       projectID,
 		FolderID:        folderID,
 		FileName:        fileName,
-		SourceAssetID:   sourceAssetPtr,
+		SourceAssetID:   &sourceAssetUUID,
 		MarkdownAssetID: nil,
 		MarkdownChars:   0,
 		SourceExtension: pgtype.Text{String: ext, Valid: true},
-		Status:          StatusParsing,
+		Status:          StatusPending,
 		ParserLabel:     pgtype.Text{},
 		SortOrder:       0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("创建文档记录失败: %w", err)
 	}
-
-	// 3. 解析 markdown
-	result, parseErr := s.parseDocument(ctx, tenantID.String(), path)
-	if parseErr != nil {
-		errMsg := parseErr.Error()
-		_ = s.q.UpdateDocumentStatus(ctx, store.UpdateDocumentStatusParams{
-			DocumentID: doc.DocumentID, TenantID: tenantID,
-			Status: StatusError, Progress: 0, Message: "解析失败",
-			Error: pgtype.Text{String: errMsg, Valid: true},
-		})
-		return nil, fmt.Errorf("解析失败: %w", parseErr)
-	}
-
-	// 4. markdown 入库
-	mdPath := filepath.Join(s.workspaceDir, "kb-"+doc.DocumentID.String()+".md")
-	if err := os.MkdirAll(s.workspaceDir, 0o755); err == nil {
-		if writeErr := os.WriteFile(mdPath, []byte(result.Markdown), 0o644); writeErr == nil {
-			defer os.Remove(mdPath)
-
-			if mdAsset, putErr := s.putFile(ctx, tenantID, projectID, ownerID, mdPath, fileName+".md", "knowledge-markdown"); putErr == nil {
-				var mdAssetPtr *uuid.UUID
-				if id, err := uuid.Parse(mdAsset.ID); err == nil {
-					mdAssetPtr = &id
-				}
-				_ = s.q.UpdateDocumentMarkdown(ctx, store.UpdateDocumentMarkdownParams{
-					DocumentID:      doc.DocumentID,
-					TenantID:        tenantID,
-					MarkdownAssetID: mdAssetPtr,
-					MarkdownChars:   int32(len([]rune(result.Markdown))),
-					Status:          StatusAwaitingExtraction,
-					Progress:        30,
-					Message:         "已解析，等待提炼",
-					ParserLabel:     pgtype.Text{String: result.ParserLabel, Valid: result.ParserLabel != ""},
-				})
-			}
-		}
-	}
-
-	// 5. 切块 + 过滤 + 合并
-	raw := SplitBlocks(result.Markdown)
-	merged := MergeSemantic(raw)
-	blocks := Filter(merged)
-
-	// 6. 存块
-	_ = s.q.DeleteBlocksByDocument(ctx, doc.DocumentID)
-
-	filteredCount := 0
-	for i, b := range blocks {
-		reason := pgtype.Text{}
-		if b.Filtered {
-			filteredCount++
-			reason = pgtype.Text{String: b.FilterReason, Valid: true}
-		}
-
-		headingJSON, _ := jsonMarshal(b.HeadingPath)
-
-		_ = s.q.InsertKnowledgeBlock(ctx, store.InsertKnowledgeBlockParams{
-			TenantID:     tenantID,
-			DocumentID:   doc.DocumentID,
-			BlockID:      b.ID,
-			Type:         string(b.Type),
-			HeadingPath:  headingJSON,
-			Content:      b.Content,
-			ContentChars: int32(contentChars(b.Content)),
-			IsFiltered:   b.Filtered,
-			FilterReason: reason,
-			SortOrder:    int32(i),
-		})
-	}
-
-	total := int32(len(blocks))
-	_ = s.q.UpdateDocumentStats(ctx, store.UpdateDocumentStatsParams{
-		DocumentID:          doc.DocumentID,
-		TenantID:            tenantID,
-		BlockCount:          total,
-		FilteredBlockCount:  int32(filteredCount),
-		ItemCount:           0,
-		CandidateItemCount:  0,
-		DiscardedBlockCount: int32(filteredCount),
-	})
-
-	_ = s.q.UpdateDocumentStatus(ctx, store.UpdateDocumentStatusParams{
-		DocumentID: doc.DocumentID,
-		TenantID:   tenantID,
-		Status:     StatusAwaitingExtraction,
-		Progress:   40,
-		Message:    fmt.Sprintf("已切分 %d 块（过滤 %d 块），等待 AI 提炼", total, filteredCount),
-		Error:      pgtype.Text{},
-	})
-
-	s.log.Info("知识库文档解析完成",
-		slog.String("document_id", doc.DocumentID.String()),
-		slog.String("file", fileName),
-		slog.Int("blocks", len(blocks)),
-		slog.Int("filtered", filteredCount),
-	)
-
-	// 重新读取最新状态返回
-	latest, err := s.q.GetKnowledgeDocument(ctx, store.GetKnowledgeDocumentParams{
-		DocumentID: doc.DocumentID, TenantID: tenantID,
-	})
-	if err != nil {
-		latest = doc
-	}
-
-	return toDocumentView(latest), nil
+	return toDocumentView(doc), nil
 }
 
-// putFile 把本地文件存进对象存储。
+// ParseOriginal uses the retained source for both the first run and a retry.
+func (s *Service) ParseOriginal(ctx context.Context, doc store.KnowledgeDocument, ownerID string) error {
+	if doc.SourceAssetID == nil {
+		return fmt.Errorf("原始文件不存在，请重新上传")
+	}
+	tenantID := doc.TenantID
+	if err := s.q.UpdateDocumentStatus(ctx, store.UpdateDocumentStatusParams{
+		DocumentID: doc.DocumentID, TenantID: tenantID,
+		Status: StatusParsing, Progress: 15, Message: "正在解析文档",
+	}); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.workspaceDir, 0o700); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(s.workspaceDir, "source-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	source, _, err := s.artifacts.GetByID(ctx, tenantID.String(), doc.SourceAssetID.String())
+	if err != nil {
+		return fmt.Errorf("读取原始文件失败: %w", err)
+	}
+	defer source.Close()
+	path := filepath.Join(dir, "source"+filepath.Ext(doc.FileName))
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, source)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	result, err := s.parseDocument(ctx, tenantID.String(), path)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(result.Markdown) == "" {
+		return fmt.Errorf("文档未解析出有效内容")
+	}
+	blocks := Filter(MergeSemantic(SplitBlocks(result.Markdown)))
+	filtered := countKnowledgeFiltered(blocks)
+	if len(blocks) == filtered {
+		return fmt.Errorf("筛选后没有可提炼的内容")
+	}
+	return s.saveParsedDocument(ctx, doc, ownerID, result, blocks, filtered)
+}
+
+func countKnowledgeFiltered(blocks []Block) int {
+	count := 0
+	for _, block := range blocks {
+		if block.Filtered {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Service) saveParsedDocument(ctx context.Context, doc store.KnowledgeDocument, ownerID string, parsed *docparse.Result, blocks []Block, filtered int) error {
+	scope := storage.Scope{TenantID: doc.TenantID.String()}
+	if doc.ProjectID != nil {
+		scope.ProjectID = doc.ProjectID.String()
+	}
+	md, err := s.artifacts.Put(ctx, artifact.PutRequest{
+		Scope: scope, OwnerID: ownerID, Name: doc.FileName + ".md", Kind: "knowledge-markdown",
+		Content: strings.NewReader(parsed.Markdown), Size: int64(len(parsed.Markdown)), Source: "user",
+	})
+	if err != nil {
+		return err
+	}
+	mdID := uuid.MustParse(md.ID)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := q.DeleteBlocksByDocument(ctx, doc.DocumentID); err != nil {
+			return err
+		}
+		for i, block := range blocks {
+			if err := q.InsertKnowledgeBlock(ctx, store.InsertKnowledgeBlockParams{
+				TenantID: doc.TenantID, DocumentID: doc.DocumentID, BlockID: block.ID,
+				Type: string(block.Type), HeadingPath: marshalHeadingPath(block.HeadingPath), Content: block.Content,
+				ContentChars: int32(contentChars(block.Content)), IsFiltered: block.Filtered,
+				FilterReason: pgtype.Text{String: block.FilterReason, Valid: block.Filtered}, SortOrder: int32(i),
+			}); err != nil {
+				return err
+			}
+		}
+		if err := q.UpdateDocumentStats(ctx, store.UpdateDocumentStatsParams{
+			DocumentID: doc.DocumentID, TenantID: doc.TenantID, BlockCount: int32(len(blocks)),
+			FilteredBlockCount: int32(filtered), DiscardedBlockCount: int32(filtered),
+		}); err != nil {
+			return err
+		}
+		return q.UpdateDocumentMarkdown(ctx, store.UpdateDocumentMarkdownParams{
+			DocumentID: doc.DocumentID, TenantID: doc.TenantID, MarkdownAssetID: &mdID,
+			MarkdownChars: int32(len([]rune(parsed.Markdown))), Status: StatusAwaitingExtraction, Progress: 40,
+			Message: "已解析，等待提炼", ParserLabel: pgtype.Text{String: parsed.ParserLabel, Valid: parsed.ParserLabel != ""},
+		})
+	})
+}
+
+// putFile saves a local file with the configured artifact store.
 func (s *Service) putFile(
 	ctx context.Context,
 	tenantID uuid.UUID,
@@ -368,13 +362,9 @@ func toDocumentView(d store.KnowledgeDocument) *DocumentView {
 	return v
 }
 
-// jsonMarshal 序列化，失败时返回空数组（块没有标题路径是合法的）。
-func jsonMarshal(v any) ([]byte, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return []byte("[]"), err
-	}
-	return b, nil
+func marshalHeadingPath(path []string) []byte {
+	raw, _ := json.Marshal(path)
+	return raw
 }
 
 // GetAsset 读取资产内容（用于读 markdown）。

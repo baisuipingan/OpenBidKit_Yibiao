@@ -384,7 +384,7 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 			}
 			if (name == "sdt" || name == "customXml") && depthInBody() == 1 && stack[len(stack)-1] == "tbl" {
 				block := &blocks[len(blocks)-1]
-				if len(block.rowSpans) != block.wrapperStart+1 {
+				if len(block.rowSpans) == block.wrapperStart {
 					block.complexTable = true
 				}
 			}

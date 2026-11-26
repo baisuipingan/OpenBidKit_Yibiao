@@ -3,6 +3,7 @@ package wordconvert
 import (
 	"archive/zip"
 	"context"
+	_ "embed"
 	"fmt"
 	"io"
 	"net/url"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/patrick/yibiao-web/internal/service/docparse"
 )
+
+//go:embed dual_layer.py
+var dualLayerScript string
 
 type Outputs struct {
 	PDF   bool `json:"pdf"`
@@ -48,7 +52,7 @@ func Supports(name string) bool {
 	}
 }
 
-// Convert exports a searchable PDF and optionally packages rasterized pages.
+// Convert exports a dual-layer PDF and optionally packages its rasterized pages.
 func Convert(ctx context.Context, source, dir, base string, outputs Outputs, render func(int)) (*Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -78,24 +82,28 @@ func Convert(ctx context.Context, source, dir, base string, outputs Outputs, ren
 		return nil, fmt.Errorf("转换结果没有可用页面")
 	}
 	result := &Result{Pages: pages}
-	if outputs.Image || (outputs.PDF && OCRAvailable()) {
-		render(pages)
+	render(pages)
+	prefix := filepath.Join(dir, "page")
+	if _, err := run(ctx, "pdftoppm", "-r", "150", "-jpeg", "-jpegopt", "quality=85", pdfPath, prefix); err != nil {
+		return nil, fmt.Errorf("生成逐页图片失败: %w", err)
 	}
+	files, err := filepath.Glob(prefix + "-*.jpg")
+	if err != nil || len(files) != pages {
+		return nil, fmt.Errorf("逐页图片数量不完整")
+	}
+
 	if outputs.PDF {
 		result.PDF = pdfPath
 		if err := addImageText(ctx, result, dir); err != nil {
 			return nil, err
 		}
+		layered := filepath.Join(dir, "dual-layer.pdf")
+		if _, err := run(ctx, "python3", "-c", dualLayerScript, result.PDF, layered, prefix); err != nil {
+			return nil, fmt.Errorf("合成双层 PDF 失败: %w", err)
+		}
+		result.PDF = layered
 	}
 	if outputs.Image {
-		prefix := filepath.Join(dir, "page")
-		if _, err := run(ctx, "pdftoppm", "-r", "150", "-jpeg", pdfPath, prefix); err != nil {
-			return nil, fmt.Errorf("生成逐页图片失败: %w", err)
-		}
-		files, err := filepath.Glob(prefix + "-*.jpg")
-		if err != nil || len(files) != pages {
-			return nil, fmt.Errorf("逐页图片数量不完整")
-		}
 		result.Images = filepath.Join(dir, "images.zip")
 		if err := zipPages(result.Images, base, files); err != nil {
 			return nil, err
@@ -162,6 +170,11 @@ func zipPages(destination, base string, files []string) error {
 
 func run(ctx context.Context, program string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, program, args...)
+	cancelProcessTree(command)
 	command.Env = append(os.Environ(), "LC_ALL=C")
-	return command.Output()
+	output, err := command.Output()
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return output, err
 }

@@ -6,6 +6,15 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.40-web',
+    changes: [
+      '投标文件和可研报告的整本排版可直接下载 PDF，保留预览中的分页和目录跳转。',
+      '知识库上传后在后台解析和提炼，解析中断时可用原文件重试。',
+      '单个 Word 内容控件包裹多行时，商务模版提取保留当前标段的行和公共表头。',
+      'Word 批量转换生成图像与可搜索文字叠加的双层 PDF。',
+    ],
+  },
+  {
     version: '0.1.39-web',
     changes: [
       '商务模版根据当前标段、招标资料和资信库预填字段，确认后回填 Word。',

@@ -11,14 +11,14 @@ static class TenderTableRows
         var rows = new List<(OpenXmlElement, Wp.TableRow)>();
         foreach (var element in table.ChildElements)
         {
-            var row = element switch
+            IEnumerable<Wp.TableRow> contained = element switch
             {
-                Wp.TableRow direct => direct,
-                Wp.SdtRow control => control.SdtContentRow?.Elements<Wp.TableRow>().Single(),
-                Wp.CustomXmlRow custom => custom.Elements<Wp.TableRow>().Single(),
-                _ => null,
+                Wp.TableRow direct => [direct],
+                Wp.SdtRow control => control.SdtContentRow?.Elements<Wp.TableRow>() ?? [],
+                Wp.CustomXmlRow custom => custom.Elements<Wp.TableRow>(),
+                _ => [],
             };
-            if (row is not null) rows.Add((element, row));
+            rows.AddRange(contained.Select(row => (element, row)));
         }
         return rows;
     }
@@ -60,7 +60,6 @@ static class TenderTableRows
         // Keep surviving vertical merges aligned even if their original first row is removed.
         // Restart with the first surviving cell's own content and never copy the removed contents.
         var retainedStarts = new HashSet<(int Column, int Span)>();
-        var removedRows = new List<OpenXmlElement>();
         var original = ReadRows(table);
         foreach (var row in TemplateFieldScanner.BuildTableRows(original.Select(item => item.Row)))
         {
@@ -80,8 +79,13 @@ static class TenderTableRows
                 if (retained || retainedStarts.Contains(key)) nextStarts.Add(key);
             }
             retainedStarts = nextStarts;
-            if (!retained) removedRows.Add(original[row.RowIndex].Container);
         }
-        return removedRows;
+
+        // Keep the original wrapper and its properties when any of its rows survive.
+        return original.Select((item, index) => (item.Container, item.Row, Remove: removed.Contains(index)))
+            .GroupBy(item => item.Container)
+            .SelectMany(group => group.All(item => item.Remove)
+                ? [group.Key]
+                : group.Where(item => item.Remove).Select(item => (OpenXmlElement)item.Row));
     }
 }

@@ -365,9 +365,9 @@ function KnowledgeBasePage() {
   }, [index.documents]);
   const folderNameById = useMemo(() => new Map(index.folders.map((folder) => [folder.id, folder.name])), [index.folders]);
   const documents = isAllDocuments ? index.documents : activeFolder ? documentsByFolder.get(activeFolder.id) || emptyDocuments : emptyDocuments;
-  const extractingInBrowser = window.yibiao?.platform === 'web' && index.documents.some((document) => document.status === 'analyzing');
+  const processingInBrowser = window.yibiao?.platform === 'web' && index.documents.some((document) => isDocumentProcessing(document.status));
   useEffect(() => {
-    if (!extractingInBrowser) return;
+    if (!processingInBrowser) return;
     let active = true;
     let pending = false;
     const timer = window.setInterval(async () => {
@@ -392,7 +392,7 @@ function KnowledgeBasePage() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [extractingInBrowser]);
+  }, [processingInBrowser]);
 
   const canUploadToActiveFolder = Boolean(activeFolder) && !isAllDocuments;
   const visibleDocuments = documents.slice(0, Math.min(visibleDocumentCount, documents.length));

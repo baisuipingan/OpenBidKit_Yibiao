@@ -26,20 +26,31 @@ func TestWordScopeWrappedAndMergedTableRows(t *testing.T) {
 			rows + `</w:sdtContent></w:sdt>`
 	}
 	customWrap := func(rows string) string {
-		return `<w:customXml w:uri="urn:fixture" w:element="fixtureRow">` + rows + `</w:customXml>`
+		return `<w:customXml w:uri="urn:fixture" w:element="fixtureRow"><w:customXmlPr><w:attr w:name="source" w:val="metadata"/></w:customXmlPr>` +
+			rows + `</w:customXml>`
 	}
 	tests := []struct {
 		name, rows, wrapper string
 		projectable         bool
 		selectAlpha         bool
+		keepWrapper         bool
+		excludedRows        []int
+		survivingRows       int
 	}{
 		{name: "direct merged cells", rows: alpha + beta, projectable: true},
 		{name: "locked row control", rows: alpha + sdtWrap(beta), wrapper: "row-beta", projectable: true},
 		{name: "custom XML row", rows: alpha + customWrap(beta), wrapper: "fixtureRow", projectable: true},
 		{name: "remove locked row control", rows: alpha + sdtWrap(beta), wrapper: "row-beta", projectable: true, selectAlpha: true},
 		{name: "remove custom XML row", rows: alpha + customWrap(beta), wrapper: "fixtureRow", projectable: true, selectAlpha: true},
-		{name: "two rows in one wrapper", rows: sdtWrap(alpha + beta)},
+		{name: "retain beta in multi-row control", rows: sdtWrap(alpha + beta), wrapper: "row-beta", projectable: true, keepWrapper: true},
+		{name: "retain alpha in multi-row control", rows: sdtWrap(alpha + beta), wrapper: "row-beta", projectable: true, selectAlpha: true, keepWrapper: true},
+		{name: "retain beta in multi-row custom XML", rows: customWrap(alpha + beta), wrapper: "fixtureRow", projectable: true, keepWrapper: true},
+		{name: "retain alpha in multi-row custom XML", rows: customWrap(alpha + beta), wrapper: "fixtureRow", projectable: true, selectAlpha: true, keepWrapper: true},
+		{name: "retain two merged rows in control", rows: sdtWrap(alpha + beta + beta), wrapper: "row-beta", projectable: true, keepWrapper: true, survivingRows: 2},
+		{name: "drop empty multi-row control", rows: alpha + sdtWrap(beta+beta), wrapper: "row-beta", projectable: true, selectAlpha: true, excludedRows: []int{1, 2}},
+		{name: "drop empty multi-row custom XML", rows: alpha + customWrap(beta+beta), wrapper: "fixtureRow", projectable: true, selectAlpha: true, excludedRows: []int{1, 2}},
 		{name: "nested table", rows: alpha + nestedRow},
+		{name: "nested table in row control", rows: alpha + sdtWrap(nestedRow)},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -69,8 +80,12 @@ func TestWordScopeWrappedAndMergedTableRows(t *testing.T) {
 				}
 				return
 			}
-			if len(excluded) != 0 || !slices.Equal(rows[1], []int{excludedRow}) {
-				t.Fatalf("wanted physical row %d excluded: %v %v", excludedRow, excluded, rows)
+			wantRows := test.excludedRows
+			if wantRows == nil {
+				wantRows = []int{excludedRow}
+			}
+			if len(excluded) != 0 || !slices.Equal(rows[1], wantRows) {
+				t.Fatalf("wanted physical rows %v excluded: %v %v", wantRows, excluded, rows)
 			}
 			binary := os.Getenv("OPENXML_BINARY")
 			if binary == "" {
@@ -86,7 +101,9 @@ func TestWordScopeWrappedAndMergedTableRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := projection[0].Blocks[1].Text; got != selected {
+			survivors := max(1, test.survivingRows)
+			wantText := strings.TrimSpace(strings.Repeat(selected+" ", survivors))
+			if got := projection[0].Blocks[1].Text; got != wantText {
 				t.Fatalf("unexpected table projection %q", got)
 			}
 			data, _, err := businesstemplate.ExtractSources(t.Context(), word, source, []businesstemplate.Chapter{{
@@ -108,10 +125,11 @@ func TestWordScopeWrappedAndMergedTableRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wrapperRetained := test.wrapper != "" && !test.selectAlpha
-			if !bytes.Contains(extracted, []byte(selected)) || bytes.Contains(extracted, []byte(other)) ||
+			wrapperRetained := test.keepWrapper || (test.wrapper != "" && !test.selectAlpha)
+			if bytes.Count(extracted, []byte(selected)) != survivors || bytes.Contains(extracted, []byte(other)) ||
 				(test.wrapper != "" && bytes.Contains(extracted, []byte(test.wrapper)) != wrapperRetained) ||
-				(test.wrapper == "row-beta" && bytes.Contains(extracted, []byte("sdtLocked")) != wrapperRetained) {
+				(test.wrapper == "row-beta" && bytes.Contains(extracted, []byte("sdtLocked")) != wrapperRetained) ||
+				(test.wrapper == "fixtureRow" && bytes.Contains(extracted, []byte("metadata")) != wrapperRetained) {
 				t.Fatalf("row wrapper or lot content changed: %s", extracted)
 			}
 			decoder := xml.NewDecoder(bytes.NewReader(extracted))
@@ -126,13 +144,16 @@ func TestWordScopeWrappedAndMergedTableRows(t *testing.T) {
 				}
 				if start, ok := item.(xml.StartElement); ok && start.Name.Local == "vMerge" {
 					merged++
-					if len(start.Attr) != 1 || start.Attr[0].Name.Local != "val" || start.Attr[0].Value != "restart" {
+					if merged == 1 && (len(start.Attr) != 1 || start.Attr[0].Name.Local != "val" || start.Attr[0].Value != "restart") {
 						t.Fatalf("selected row did not restart its merge: %+v", start.Attr)
+					}
+					if merged > 1 && len(start.Attr) != 0 {
+						t.Fatalf("selected continuation row did not continue its merge: %+v", start.Attr)
 					}
 				}
 			}
-			if merged != 1 {
-				t.Fatalf("expected one remaining merged cell, saw %d", merged)
+			if merged != survivors {
+				t.Fatalf("wanted %d remaining merged cells, saw %d", survivors, merged)
 			}
 		})
 	}
