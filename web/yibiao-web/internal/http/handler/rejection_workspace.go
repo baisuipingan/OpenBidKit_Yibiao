@@ -22,9 +22,9 @@ type rejectionWorkspaceDetails struct {
 	TenderSource, ExtractionSource, ActiveDocumentTab, ActiveCheckResultTab string
 }
 
-func (h *Rejection) workspaceDetails(ctx context.Context, checkID uuid.UUID) (rejectionWorkspaceDetails, error) {
+func (h *Rejection) workspaceDetails(ctx context.Context, q store.DBTX, checkID uuid.UUID) (rejectionWorkspaceDetails, error) {
 	var extra rejectionWorkspaceDetails
-	err := h.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 SELECT tender_source, extraction_source, active_document_tab, active_check_result_tab
 FROM rejection_checks WHERE id = $1`, checkID).Scan(
 		&extra.TenderSource, &extra.ExtractionSource, &extra.ActiveDocumentTab, &extra.ActiveCheckResultTab)
@@ -108,7 +108,8 @@ func (h *Rejection) saveExtraction(ctx context.Context, checkID uuid.UUID, statu
 	_, err := h.pool.Exec(ctx, `
 UPDATE rejection_checks SET extraction_status=$2, extraction_source=$3, invalid_items=$4, extraction_signature=$5,
  extraction_message=$6, extraction_error=$7, extraction_progress=$8, updated_at=now()
-WHERE id=$1`, checkID, status, source, items, signature, message, failure, progress)
+WHERE id=$1 AND ($2='running' OR (extraction_status='running' AND extraction_signature=$5))`,
+		checkID, status, source, items, signature, message, failure, progress)
 	return err
 }
 
@@ -131,18 +132,6 @@ func writeRejectionMarkdown(path, text string) error {
 		return closeErr
 	}
 	return os.Rename(temp.Name(), path)
-}
-
-func (h *Rejection) saveImportedTender(ctx context.Context, checkID uuid.UUID, doc rejectionDocView, items string) error {
-	status, source, signature, progress := rejection.StatusPending, "ai", "", 0
-	if items != "" {
-		status, source, signature, progress = rejection.StatusSuccess, "technical-plan", createTenderSignature(doc), 100
-	}
-	_, err := h.pool.Exec(ctx, `
-UPDATE rejection_checks SET tender_source=$2, extraction_source=$3, invalid_items=$4, extraction_signature=$5,
- extraction_status=$6, extraction_progress=$7, extraction_error=NULL, extraction_message='', updated_at=now()
-WHERE id=$1`, checkID, doc.Source, source, items, signature, status, progress)
-	return err
 }
 
 func (h *Rejection) uniqueBidName(ctx context.Context, tenant, project uuid.UUID, filename, markdown string) string {

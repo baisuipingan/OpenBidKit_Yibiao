@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 
@@ -148,20 +150,18 @@ func (h *Rejection) LoadState(c echo.Context) error {
 
 	ctx := c.Request().Context()
 
-	check, err := h.q.GetRejectionCheck(ctx, store.GetRejectionCheckParams{
-		TenantID: tenantID, ProjectID: projectID,
-	})
-	if err != nil {
+	workspace, err := h.loadRejectionTenderWorkspace(ctx, tenantID, projectID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.OK(c, emptyRejectionWorkspace())
 	}
-
-	extra, err := h.workspaceDetails(ctx, check.ID)
 	if err != nil {
 		return httpx.Internal(err)
 	}
+	check, extra := workspace.check, workspace.details
 
 	state := rejectionWorkspace{
-		TenderDocuments:      []rejectionDocView{},
+		TenderDocument:       workspace.tender,
+		TenderDocuments:      workspace.sources,
 		BidDocuments:         []rejectionDocView{},
 		ActiveDocumentTab:    extra.ActiveDocumentTab,
 		Step:                 check.Step,
@@ -173,19 +173,6 @@ func (h *Rejection) LoadState(c echo.Context) error {
 			TypoCheck:      check.EnableTypo,
 			LogicCheck:     check.EnableLogic,
 		},
-	}
-
-	// 招标文档
-	if check.TenderFileName != "" {
-		content := h.readDocumentContent(ctx, tenantID, projectID, "tender", check.TenderFileName)
-		doc := rejectionDocView{
-			ID:       "tender-1",
-			FileName: check.TenderFileName,
-			Content:  content,
-			Source:   extra.TenderSource,
-		}
-		state.TenderDocument = &doc
-		state.TenderDocuments = []rejectionDocView{doc}
 	}
 
 	// 投标文档
@@ -272,14 +259,17 @@ func (h *Rejection) readDocumentContent(ctx context.Context, tenantID, projectID
 	marker := h.cachePath(tenantID, projectID, role, fileName)
 	raw, err := os.ReadFile(marker)
 	if os.IsNotExist(err) {
-		legacy := filepath.Join(h.uploads.Root(), "_rejection", tenantID.String()[:8], projectID.String()[:8],
-			role, textutil.SafeFileName(fileName)+".md")
-		raw, err = os.ReadFile(legacy)
+		raw, err = os.ReadFile(h.legacyRejectionCachePath(tenantID, projectID, role, fileName))
 	}
 	if err != nil {
 		return ""
 	}
 	return string(raw)
+}
+
+func (h *Rejection) legacyRejectionCachePath(tenantID, projectID uuid.UUID, role, fileName string) string {
+	return filepath.Join(h.uploads.Root(), "_rejection", tenantID.String()[:8], projectID.String()[:8],
+		role, textutil.SafeFileName(fileName)+".md")
 }
 
 // cachePath 文档缓存路径。
@@ -404,141 +394,72 @@ func (h *Rejection) ImportDocument(c echo.Context) error {
 		return httpx.BadRequest("role 必须是 tender 或 bid")
 	}
 	ctx := c.Request().Context()
-	names := make([]string, 0, len(req.FilePaths))
-	var tenderMarkdown, extractedItems string
-	save := func(name, markdown string) error {
-		cachePath := h.cachePath(tenantID, projectID, req.Role, name)
-		if err := writeRejectionMarkdown(cachePath, markdown); err != nil {
-			return err
-		}
-		names = append(names, name)
-		return nil
-	}
-	switch req.Source {
-	case "technical-plan":
+	if req.Source == "technical-plan" {
 		if req.Role != "tender" {
 			return httpx.BadRequest("技术方案只支持导入招标文件")
 		}
-		state, err := h.planSvc.LoadState(ctx, tenantID.String(), projectID.String())
-		if err != nil {
-			return httpx.Internal(err)
-		}
-		markdown, err := h.planSvc.ReadTenderMarkdown(ctx, tenantID.String(), projectID.String())
-		if err != nil {
-			return httpx.Fail(c, "MISSING_TENDER", "技术方案中还没有导入招标文件")
-		}
-		tenderMarkdown = markdown
-		if discarded, ok := state.BidAnalysisTasks["discardedBids"].(map[string]any); ok && discarded["status"] == "success" {
-			extractedItems, _ = discarded["content"].(string)
-		}
-		if err := save(firstNonEmpty(state.TenderFileName, "招标文件.md"), markdown); err != nil {
-			return httpx.Internal(err)
-		}
-	case "", "upload":
-		if len(req.FilePaths) == 0 {
-			return httpx.BadRequest("没有指定文件")
-		}
-		req.Source = "upload"
-		type selection struct{ name, markdown string }
-		parsed := make([]selection, 0, len(req.FilePaths))
-		for _, reference := range req.FilePaths {
-			localPath, err := h.uploads.Resolve(requestUploadOwner(c), reference)
-			if err != nil {
-				return httpx.Fail(c, "UPLOAD_FAILED", err.Error())
-			}
-			result, err := docparse.ToMarkdown(ctx, localPath)
-			if err != nil {
-				return httpx.Fail(c, "PARSE_FAILED", fmt.Sprintf("%s 解析失败：%v", filepath.Base(localPath), err))
-			}
-			if strings.TrimSpace(result.Markdown) == "" {
-				return httpx.Fail(c, "PARSE_FAILED", filepath.Base(localPath)+" 未解析出正文")
-			}
-			parsed = append(parsed, selection{filepath.Base(localPath), result.Markdown})
-		}
-		if req.Role == "tender" {
-			var parts []string
-			for _, file := range parsed {
-				parts = append(parts, file.markdown)
-			}
-			tenderMarkdown = strings.Join(parts, "\n\n")
-			name := parsed[0].name
-			if len(parsed) > 1 {
-				name = fmt.Sprintf("%d 份招标文件", len(parsed))
-			}
-			if err := save(name, tenderMarkdown); err != nil {
-				return httpx.Internal(err)
-			}
-		} else {
-			for _, file := range parsed {
-				name := h.uniqueBidName(ctx, tenantID, projectID, file.name, file.markdown)
-				if err := save(name, file.markdown); err != nil {
-					return httpx.Internal(err)
-				}
-			}
-		}
-
-	default:
+		return h.importRejectionTenderFromPlan(c, tenantID, projectID)
+	}
+	if req.Source != "" && req.Source != "upload" {
 		return httpx.BadRequest("无效的文件来源")
 	}
-	if len(names) == 0 {
-		return httpx.Fail(c, "PARSE_FAILED", "文件解析失败，请检查文件格式")
+	if len(req.FilePaths) == 0 {
+		return httpx.BadRequest("没有指定文件")
 	}
 
-	// 更新工作区记录
-	check, getErr := h.q.GetRejectionCheck(ctx, store.GetRejectionCheckParams{
-		TenantID: tenantID, ProjectID: projectID,
-	})
-	if getErr != nil {
-		tenderName := ""
-		bidNames := []string{}
-		if req.Role == "tender" {
-			tenderName = names[0]
-		} else {
-			for _, name := range names {
-				bidNames = append(bidNames, name)
-			}
-		}
-		check, err = h.q.CreateRejectionCheck(ctx, store.CreateRejectionCheckParams{
-			TenantID:       tenantID,
-			ProjectID:      projectID,
-			TenderFileName: tenderName,
-			BidFileNames:   bidNames,
-			Step:           "upload",
-		})
+	parsed := make([]rejectionDocumentSelection, 0, len(req.FilePaths))
+	for _, reference := range req.FilePaths {
+		localPath, err := h.uploads.Resolve(requestUploadOwner(c), reference)
 		if err != nil {
-			return httpx.Internal(fmt.Errorf("创建工作区失败: %w", err))
+			return httpx.Fail(c, "UPLOAD_FAILED", err.Error())
 		}
-	} else {
-		tenderName := check.TenderFileName
-		bidNames := append([]string{}, check.BidFileNames...)
-		if req.Role == "tender" {
-			tenderName = names[0]
-		} else {
-			for _, name := range names {
-				if !containsStr(bidNames, name) {
-					bidNames = append(bidNames, name)
-				}
-			}
+		name := filepath.Base(localPath)
+		result, err := docparse.ToMarkdown(ctx, localPath)
+		if err != nil {
+			return httpx.Fail(c, "PARSE_FAILED", fmt.Sprintf("%s 解析失败：%v", name, err))
 		}
-		if err := h.q.UpdateRejectionFiles(ctx, store.UpdateRejectionFilesParams{
-			TenantID: tenantID, ProjectID: projectID,
-			TenderFileName: tenderName, BidFileNames: bidNames,
-		}); err != nil {
-			return httpx.Internal(fmt.Errorf("保存文件清单失败: %w", err))
+		if strings.TrimSpace(result.Markdown) == "" {
+			return httpx.Fail(c, "PARSE_FAILED", name+" 未解析出正文")
 		}
+		parsed = append(parsed, rejectionDocumentSelection{name, result.Markdown})
 	}
-
 	if req.Role == "tender" {
-		doc := rejectionDocView{ID: "tender-1", FileName: names[0], Content: tenderMarkdown, Source: req.Source}
-		if err := h.saveImportedTender(ctx, check.ID, doc, strings.TrimSpace(extractedItems)); err != nil {
+		for i := range parsed {
+			parsed[i].markdown = strings.TrimSpace(parsed[i].markdown)
+		}
+		added, skipped, err := h.importRejectionTender(ctx, tenantID, projectID, parsed, "upload", "", "")
+		if err != nil {
 			return httpx.Internal(err)
 		}
+		if added == 0 {
+			return httpx.OK(c, map[string]any{"success": false, "message": fmt.Sprintf("已跳过 %d 份重复文件", skipped)})
+		}
+		message := fmt.Sprintf("已解析 %d 份招标文件", added)
+		if skipped > 0 {
+			message += fmt.Sprintf("，跳过 %d 份重复文件", skipped)
+		}
+		return httpx.OK(c, map[string]any{"success": true, "message": message})
 	}
 
-	return httpx.OK(c, map[string]any{
-		"success": true,
-		"message": fmt.Sprintf("已导入 %d 个文件", len(names)),
+	err = h.mutateRejectionWorkspace(ctx, tenantID, projectID, true, func(tx pgx.Tx, check store.RejectionCheck, _ *rejectionTenderMutation) error {
+		names := append([]string{}, check.BidFileNames...)
+		for _, file := range parsed {
+			name := h.uniqueBidName(ctx, tenantID, projectID, file.name, file.markdown)
+			if err := writeRejectionMarkdown(h.cachePath(tenantID, projectID, "bid", name), file.markdown); err != nil {
+				return err
+			}
+			if !containsStr(names, name) {
+				names = append(names, name)
+			}
+		}
+		return h.q.WithTx(tx).UpdateRejectionFiles(ctx, store.UpdateRejectionFilesParams{
+			TenantID: tenantID, ProjectID: projectID, TenderFileName: check.TenderFileName, BidFileNames: names,
+		})
 	})
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	return httpx.OK(c, map[string]any{"success": true, "message": fmt.Sprintf("已导入 %d 个文件", len(parsed))})
 }
 
 // removeDocumentRequest 删除文档请求。
@@ -568,44 +489,27 @@ func (h *Rejection) RemoveDocument(c echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	check, getErr := h.q.GetRejectionCheck(ctx, store.GetRejectionCheckParams{
-		TenantID: tenantID, ProjectID: projectID,
-	})
-	if getErr != nil {
-		return httpx.OK(c, map[string]any{"success": true})
-	}
-
-	tenderName := check.TenderFileName
-	bidNames := make([]string, 0, len(check.BidFileNames))
-
 	switch req.Role {
 	case "tender":
-		tenderName = ""
+		err = h.removeRejectionTender(ctx, tenantID, projectID, req.DocumentID)
 	case "bid":
-		for i, name := range check.BidFileNames {
-			legacyID := fmt.Sprintf("bid-%d", i+1)
-			if req.DocumentID != bidDocumentID(name) && req.DocumentID != legacyID {
-				bidNames = append(bidNames, name)
+		err = h.mutateRejectionWorkspace(ctx, tenantID, projectID, false, func(tx pgx.Tx, check store.RejectionCheck, _ *rejectionTenderMutation) error {
+			bidNames := make([]string, 0, len(check.BidFileNames))
+			for i, name := range check.BidFileNames {
+				legacyID := fmt.Sprintf("bid-%d", i+1)
+				if req.DocumentID != bidDocumentID(name) && req.DocumentID != legacyID {
+					bidNames = append(bidNames, name)
+				}
 			}
-		}
+			return h.q.WithTx(tx).UpdateRejectionFiles(ctx, store.UpdateRejectionFilesParams{
+				TenantID: tenantID, ProjectID: projectID, TenderFileName: check.TenderFileName, BidFileNames: bidNames,
+			})
+		})
 	default:
 		return httpx.BadRequest("role 必须是 tender 或 bid")
 	}
-	if req.Role == "tender" {
-		bidNames = check.BidFileNames
-	}
-
-	if err := h.q.UpdateRejectionFiles(ctx, store.UpdateRejectionFilesParams{
-		TenantID: tenantID, ProjectID: projectID,
-		TenderFileName: tenderName, BidFileNames: bidNames,
-	}); err != nil {
+	if err != nil {
 		return httpx.Internal(fmt.Errorf("移除文件失败: %w", err))
-	}
-
-	if req.Role == "tender" {
-		if err := h.saveImportedTender(ctx, check.ID, rejectionDocView{}, ""); err != nil {
-			return httpx.Internal(err)
-		}
 	}
 
 	return httpx.OK(c, map[string]any{"success": true})
@@ -793,9 +697,18 @@ func (h *Rejection) Clear(c echo.Context) error {
 	}
 	defer h.active.Delete(projectID)
 
-	if err := h.q.DeleteRejectionCheck(c.Request().Context(), store.DeleteRejectionCheckParams{
-		TenantID: tenantID, ProjectID: projectID,
-	}); err != nil {
+	ctx := c.Request().Context()
+	err = h.mutateRejectionWorkspace(ctx, tenantID, projectID, false, func(tx pgx.Tx, check store.RejectionCheck, mutation *rejectionTenderMutation) error {
+		old, err := h.readTenderManifestForUpdate(ctx, tx, check)
+		if err != nil {
+			return err
+		}
+		h.retireTenderFiles(check, old, rejectionTenderManifest{}, mutation)
+		return h.q.WithTx(tx).DeleteRejectionCheck(ctx, store.DeleteRejectionCheckParams{
+			TenantID: tenantID, ProjectID: projectID,
+		})
+	})
+	if err != nil {
 		return httpx.Internal(fmt.Errorf("清空失败: %w", err))
 	}
 
@@ -848,24 +761,27 @@ func (h *Rejection) Extract(c echo.Context) error {
 		}
 	}()
 	ctx := c.Request().Context()
-	check, err := h.q.GetRejectionCheck(ctx, store.GetRejectionCheckParams{TenantID: tenantID, ProjectID: projectID})
-	if err != nil || check.TenderFileName == "" {
+	workspace, err := h.loadRejectionTenderWorkspace(ctx, tenantID, projectID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.BadRequest("请先导入招标文件")
+	}
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	tender := workspace.tender
+	if tender == nil {
+		return httpx.BadRequest("请先导入招标文件")
+	}
+	if strings.TrimSpace(tender.Content) == "" {
+		return httpx.Fail(c, "EMPTY_TENDER", "招标文件内容为空，请重新导入")
 	}
 	provider, model, err := h.settings.Provider(ctx, tenantStr)
 	if err != nil {
 		return httpx.Fail(c, "MISSING_PROVIDER", err.Error())
 	}
-	extra, err := h.workspaceDetails(ctx, check.ID)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	tender := rejectionDocView{ID: "tender-1", Source: extra.TenderSource, FileName: check.TenderFileName,
-		Content: h.readDocumentContent(ctx, tenantID, projectID, "tender", check.TenderFileName)}
-	if strings.TrimSpace(tender.Content) == "" {
-		return httpx.Fail(c, "EMPTY_TENDER", "招标文件内容为空，请重新导入")
-	}
-	signature := createTenderSignature(tender)
+	check := workspace.check
+
+	signature := createTenderSignature(*tender)
 	if err := h.saveExtraction(ctx, check.ID, rejection.StatusRunning, "ai", "", signature, "正在解析废标条款"); err != nil {
 		return httpx.Internal(err)
 	}
@@ -949,7 +865,6 @@ func createTenderSignature(doc rejectionDocView) string {
 	}
 
 	// 前端：role === 'bid' && id === 'bid-1' ? 'bid' : id || role
-	// 招标文档 id 是 'tender-1'，所以 signatureId = 'tender-1'
 	signatureID := doc.ID
 	if signatureID == "" {
 		signatureID = "tender"
