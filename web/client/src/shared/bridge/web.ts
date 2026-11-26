@@ -774,8 +774,7 @@ const WEB_NOOP_HANDLERS: Record<string, (...args: any[]) => unknown> = {
   'config.freeLicenseDays': () => Promise.resolve(0),
   'config.expirePopupEnabled': () => Promise.resolve(false),
   'config.expirePopupDismissible': () => Promise.resolve(true),
-  /** 桌面版打开 userData 配置目录；Web 版无本地目录 */
-  'config.openConfigFolder': () => Promise.resolve({ success: true, message: 'Web 版无本地配置目录' }),
+  'config.openConfigFolder': () => Promise.reject(new Error('Web 工作台通过设置页管理服务器配置')),
 
   /** 智能体自检报告：桌面版写文件；Web 版触发浏览器下载 */
   'agent.exportSelfCheckReport': (payload: unknown) => {
@@ -1197,8 +1196,7 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
   'blindCheck.deletePreset': (presetId: string) => request('/blind-check/delete-preset', { presetId }),
 
   /**
-   * 招标来源（盲检里用来抽敏感词）。
-   * Web 版暂未实现，返回空。
+   * 读取暗标预设提取可复用的招标文件。
    */
   'blindCheck.getTenderSources': () => request('/blind-check/get-tender-sources', {}),
 
@@ -1248,7 +1246,7 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
   'tasks.startBlindCheckFix': (payload: unknown) => request('/blind-check/start-fix', payload || {}),
 
   /**
-   * 从招标文件生成预设（AI 抽取）：Web 版暂未实现。
+   * 从技术方案或本次上传的招标文件提取暗标预设。
    */
   'tasks.startBlindCheckPresetExtraction': (payload: { source: string; filePath?: string }) => request('/blind-check/start-preset-extraction', payload),
 

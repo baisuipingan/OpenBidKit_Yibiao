@@ -15,7 +15,6 @@ import (
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/agent"
-	"github.com/patrick/yibiao-web/internal/service/docparse"
 	"github.com/patrick/yibiao-web/internal/service/settings"
 	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"github.com/patrick/yibiao-web/internal/service/upload"
@@ -107,7 +106,7 @@ func (h *Blind) StartTenderExtraction(c echo.Context) error {
 			}
 		}
 		readTender = func(ctx context.Context) (string, error) {
-			doc, err := docparse.ToMarkdown(ctx, path)
+			doc, err := h.settings.ParseDocument(ctx, tid.String(), path)
 			if err != nil {
 				return "", err
 			}

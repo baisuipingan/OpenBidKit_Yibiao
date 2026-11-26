@@ -110,6 +110,20 @@ func testContentRulePages(t *testing.T, dsn, binary string, mixed, pause, failur
 	if err := plan.ExtractBusinessTemplate(ctx, client, tenant, project, "", nil); err != nil {
 		t.Fatal(err)
 	}
+	scoring := map[string]any{
+		"scoringCriteria":       map[string]string{"status": "success", "content": "## 技术评分\n技术排除标记\n## 商务评分\n商务选用标记\n## 价格评分\n价格排除标记"},
+		"technicalRequirements": map[string]string{"status": "success", "content": "技术要求排除标记"},
+		"contractTerms":         map[string]string{"status": "success", "content": "原始分析排除标记"},
+	}
+	scoring["businessScoring"] = scoring["scoringCriteria"]
+	scoringJSON, err := json.Marshal(scoring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE technical_plan_meta SET extra=jsonb_set(extra, '{bidAnalysisTasks}', $3::jsonb)
+WHERE tenant_id=$1 AND project_id=$2`, tenant, project, scoringJSON); err != nil {
+		t.Fatal(err)
+	}
 	planState := func() *service.PlanState {
 		t.Helper()
 		st, err := plan.LoadState(ctx, tenant, project)
@@ -121,10 +135,6 @@ func testContentRulePages(t *testing.T, dsn, binary string, mixed, pause, failur
 	input, err := plan.PrepareRulePage(ctx, tenant, project, planState())
 	if err != nil || len(input.Tables) != 1 {
 		t.Fatalf("expected one rule table in prepared fixture: %+v %v", input, err)
-	}
-	_, oldPrompt, found := strings.Cut(input.Prompt, "编制投标文件中的规则清单表。")
-	if !found || input.Fingerprint() != storage.HashBytes([]byte("编制投标文件中的规则清单表。"+oldPrompt)) {
-		t.Fatal("the updated model instructions changed persisted rule inputs")
 	}
 	column, quoteColumn := -1, -1
 	for i, cell := range input.Tables[0].Rows[1].Cells {
@@ -163,8 +173,15 @@ func testContentRulePages(t *testing.T, dsn, binary string, mixed, pause, failur
 			return
 		}
 		var body struct{ Messages []struct{ Content string } }
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || len(body.Messages) != 1 || !strings.Contains(body.Messages[0].Content, "编制投标文件中的规则清单表") {
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || len(body.Messages) != 1 {
 			t.Error("model did not receive the compiled rule-page input")
+		} else {
+			prompt := body.Messages[0].Content
+			if !strings.Contains(prompt, "编制投标文件中的规则清单表") || !strings.Contains(prompt, "商务选用标记") ||
+				!strings.Contains(prompt, `"T1":{"references":["business_scoring"]}`) ||
+				strings.Contains(prompt, "排除标记") || strings.Contains(prompt, `"bid_analysis"`) {
+				t.Errorf("unexpected scoring references: %s", prompt)
+			}
 		}
 		modelRequests <- struct{}{}
 		select {

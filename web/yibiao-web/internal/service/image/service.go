@@ -45,15 +45,20 @@ type Service struct {
 	model     func(context.Context, string) (settings.ImageModel, error)
 	artifacts *artifact.Service
 	log       *slog.Logger
+
+	renderLimits func(context.Context, string) (settings.RenderLimits, error)
+	renderQueues renderQueues
 }
 
 // NewService 创建服务。
-func NewService(renderer *render.Client, model func(context.Context, string) (settings.ImageModel, error), artifacts *artifact.Service, log *slog.Logger) *Service {
+func NewService(renderer *render.Client, model func(context.Context, string) (settings.ImageModel, error), artifacts *artifact.Service,
+	log *slog.Logger, limits func(context.Context, string) (settings.RenderLimits, error)) *Service {
 	return &Service{
-		renderer:  renderer,
-		model:     model,
-		artifacts: artifacts,
-		log:       log,
+		renderer:     renderer,
+		model:        model,
+		artifacts:    artifacts,
+		log:          log,
+		renderLimits: limits,
 	}
 }
 
@@ -172,6 +177,11 @@ func (s *Service) Render(ctx context.Context, req Request) (*RenderedFigure, err
 		if s.renderer == nil {
 			return nil, fmt.Errorf("渲染服务未就绪，无法生成 Mermaid 图片")
 		}
+		release, acquireErr := s.acquireRender(ctx, req)
+		if acquireErr != nil {
+			return nil, acquireErr
+		}
+		defer release()
 		var img *render.Image
 		img, err = s.renderer.Mermaid(ctx, req.Code, render.MermaidOptions{
 			Theme: "default",
@@ -196,6 +206,11 @@ func (s *Service) Render(ctx context.Context, req Request) (*RenderedFigure, err
 		if w <= 0 {
 			w = 900
 		}
+		release, acquireErr := s.acquireRender(ctx, req)
+		if acquireErr != nil {
+			return nil, acquireErr
+		}
+		defer release()
 		var img *render.Image
 		img, err = s.renderer.HTML(ctx, req.HTML, render.HTMLOptions{
 			Width:           w,

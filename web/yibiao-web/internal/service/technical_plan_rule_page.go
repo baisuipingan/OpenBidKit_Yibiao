@@ -60,22 +60,47 @@ func (s *TechnicalPlanService) prepareRulePage(ctx context.Context, scope storag
 	if err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(struct {
-		Tender          string                             `json:"tender"`
-		Tables          []businesstemplate.RuleTable       `json:"tables"`
-		Outline         []businesstemplate.RuleOutlineNode `json:"outline"`
-		ProjectOverview string                             `json:"project_overview"`
-		GlobalFacts     []any                              `json:"global_facts"`
-		BidAnalysis     map[string]any                     `json:"bid_analysis"`
-	}{tender, tables, outline, state.ProjectOverview, state.GlobalFacts, state.BidAnalysisTasks})
+	material := rulePageMaterial{tender, tables, outline, state.ProjectOverview, state.GlobalFacts}
+	inputHash, err := material.fingerprint(state.BidAnalysisTasks)
 	if err != nil {
 		return nil, err
 	}
-	// Keep the stored fingerprint compatible with drafts created before the prompt update.
-	legacyInput := rulePageInstructions + string(data)
+	refs, byTable := scoringInputs(tables, state.BidAnalysisTasks)
+	relevant, err := json.Marshal(struct {
+		rulePageMaterial
+		Scoring             map[string]string       `json:"scoring_references,omitempty"`
+		ScoringBasisByTable map[string]ruleBasisUse `json:"scoring_basis_by_table"`
+	}{material, refs, byTable})
+	if err != nil {
+		return nil, err
+	}
 	return &RulePageInput{snapshot: snapshot, scope: scope, Tables: tables, Outline: outline,
-		Prompt: rulePageCellInstructions + legacyInput, inputHash: storage.HashBytes([]byte(legacyInput))}, nil
+		Prompt: rulePageCellInstructions + rulePageScoringInstructions + rulePageInstructions + string(relevant), inputHash: inputHash}, nil
 }
+
+type rulePageMaterial struct {
+	Tender          string                             `json:"tender"`
+	Tables          []businesstemplate.RuleTable       `json:"tables"`
+	Outline         []businesstemplate.RuleOutlineNode `json:"outline"`
+	ProjectOverview string                             `json:"project_overview"`
+	GlobalFacts     []any                              `json:"global_facts"`
+}
+
+func (material rulePageMaterial) fingerprint(analysis map[string]any) (string, error) {
+	// A paused run can reuse its existing material fingerprint after a prompt update.
+	data, err := json.Marshal(struct {
+		rulePageMaterial
+		BidAnalysis map[string]any `json:"bid_analysis"`
+	}{material, analysis})
+	if err != nil {
+		return "", err
+	}
+	return storage.HashBytes([]byte(rulePageInstructions + string(data))), nil
+}
+
+const rulePageScoringInstructions = `逐表按 scoring_basis_by_table 中该表 ID 的设置核对评分口径。references 只列可用于本表的 scoring_references 键，其他表的评分材料不可引用。tender_only 中列出的类别没有可靠的解析结果，按招标原文对应条款核对。两个列表都为空时，该表没有指定评分依据，只参考其对应的招标原文。
+
+`
 
 func businessOutlineNodes(nodes []OutlineItem) []businesstemplate.RuleOutlineNode {
 	var outline []businesstemplate.RuleOutlineNode

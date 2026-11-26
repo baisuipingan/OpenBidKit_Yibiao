@@ -6,6 +6,14 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.33-web',
+    changes: [
+      '规则表按商务或技术依据筛选评分资料，缺少相应资料时查阅招标原文。',
+      '暗标检查中新上传的招标文件使用设置中选择的文档解析器。',
+      '组件设置分别保存并应用 Mermaid 和 HTML 的渲染并发量。',
+    ],
+  },
+  {
     version: '0.1.32-web',
     changes: [
       'Word 与 PDF 一起导入时，目录可按 Word 块号或 PDF 正文行号定位，商务模版按确认来源提取。',

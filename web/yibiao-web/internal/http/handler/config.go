@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
@@ -101,6 +102,11 @@ func (c *Config) Load(e echo.Context) error {
 		return httpx.Internal(err)
 	}
 
+	limits, err := c.svc.RenderLimits(e.Request().Context(), tenantID)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+
 	body := map[string]any{
 		// ===== 文本模型（扁平，因为 AiConfig extends TextModelConfig）=====
 		"text_model_provider": settings.NormalizeTextProvider(view.Text.Provider),
@@ -132,8 +138,8 @@ func (c *Config) Load(e echo.Context) error {
 				"mineru_token": apiKeyPlaceholder(view.Parser.HasMineruKey),
 				"has_token":    view.Parser.HasMineruKey,
 			},
-			"mermaid_concurrency_limit": 2,
-			"html_concurrency_limit":    2,
+			"mermaid_concurrency_limit": limits.Mermaid,
+			"html_concurrency_limit":    limits.HTML,
 			"jev_base_url":              view.Jev.BaseURL,
 			"jev_model_name":            view.Jev.ModelName,
 			"jev_api_key":               apiKeyPlaceholder(view.Jev.HasAPIKey),
@@ -222,6 +228,11 @@ func (c *Config) Save(e echo.Context) error {
 	}
 
 	ctx := e.Request().Context()
+	components, _ := body["components"].(map[string]any)
+	limits, err := renderLimitsPatch(components)
+	if err != nil {
+		return err
+	}
 
 	if enabled := boolField(body, "agent_auto_answer_enabled"); enabled != nil {
 		if err := c.saveAutoAnswer(e, *enabled); err != nil {
@@ -280,7 +291,7 @@ func (c *Config) Save(e echo.Context) error {
 	}
 
 	// 文件解析：components.file_parser
-	if components, ok := body["components"].(map[string]any); ok {
+	if components != nil {
 		if parser, ok := components["file_parser"].(map[string]any); ok {
 			token := pickString(parser, "mineru_token", "token", "api_key")
 			if token == placeholderAPIKey {
@@ -309,7 +320,32 @@ func (c *Config) Save(e echo.Context) error {
 		}
 	}
 
+	if limits.Mermaid != nil || limits.HTML != nil {
+		if err := c.svc.SaveRenderLimits(ctx, tenantID, limits); err != nil {
+			return httpx.Internal(fmt.Errorf("保存转图并发量失败: %w", err))
+		}
+	}
 	return httpx.OK(e, map[string]any{"success": true, "message": "配置已保存"})
+}
+
+func renderLimitsPatch(components map[string]any) (settings.RenderLimitsPatch, error) {
+	parse := func(key string) (*int, error) {
+		value, present := components[key]
+		if !present {
+			return nil, nil
+		}
+		number, ok := value.(float64)
+		if !ok || number != math.Trunc(number) || number < 1 || number > settings.MaxRenderConcurrency {
+			return nil, httpx.BadRequest("转图并发量须为 1 到 20 的整数")
+		}
+		return new(int(number)), nil
+	}
+	mermaid, err := parse("mermaid_concurrency_limit")
+	if err != nil {
+		return settings.RenderLimitsPatch{}, err
+	}
+	html, err := parse("html_concurrency_limit")
+	return settings.RenderLimitsPatch{Mermaid: mermaid, HTML: html}, err
 }
 
 func jevConfigPatch(components map[string]any) settings.SaveJevRequest {

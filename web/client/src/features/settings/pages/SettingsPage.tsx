@@ -2067,7 +2067,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                     </button>
                   </div>
                 </div>
-                <div className="settings-row">
+                {!isWebBridge && <div className="settings-row">
                   <div className="settings-row-copy">
                     <strong>配置文件夹</strong>
                     <span>打开本机配置、工作区缓存和开发者日志所在目录</span>
@@ -2077,7 +2077,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                       打开配置文件夹
                     </button>
                   </div>
-                </div>
+                </div>}
               </>
             )}
           </div>
@@ -2691,7 +2691,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>Mermaid 转换并发量</strong>
-                <span>同时本地渲染 Mermaid 图的最大任务数，默认 5</span>
+                <span>{isWebBridge ? '当前工作区的 Mermaid 转图上限，默认 5，实际并行数还受服务器容量限制' : '同时本地渲染 Mermaid 图的最大任务数，默认 5'}</span>
               </div>
               <input
                 type="number"
@@ -2710,7 +2710,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>HTML 转换并发量</strong>
-                <span>同时本地截取 HTML 配图的最大任务数，默认 5</span>
+                <span>{isWebBridge ? '当前工作区的 HTML 转图上限，默认 5，实际并行数还受服务器容量限制' : '同时本地截取 HTML 配图的最大任务数，默认 5'}</span>
               </div>
               <input
                 type="number"

@@ -183,7 +183,7 @@ func New(d Deps) *echo.Echo {
 		d.Logger.Error("注册内置工具失败", slog.String("error", err.Error()))
 		panic(err)
 	}
-	imageSvc := image.NewService(renderClient, settingsSvc.ImageModelForGeneration, artifactSvc, d.Logger)
+	imageSvc := image.NewService(renderClient, settingsSvc.ImageModelForGeneration, artifactSvc, d.Logger, settingsSvc.RenderLimits)
 	if err := agenttoolbuiltin.RegisterImageTools(toolReg, imageSvc); err != nil {
 		d.Logger.Warn("注册图片工具失败", slog.String("error", err.Error()))
 	}
