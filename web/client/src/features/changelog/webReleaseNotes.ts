@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.48-web',
+    changes: [
+      '目录生成完成后，可以直接进入全局事实或正文。',
+      '升级后新建的 Word 批量转换列表可在服务重启后恢复，已完成的 PDF 和图片仍可下载。',
+    ],
+  },
+  {
     version: '0.1.47-web',
     changes: [
       'Word 导出失败时列出每个格式异常的小节，并可打开对应的小节修正窗口。',

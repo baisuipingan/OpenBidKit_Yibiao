@@ -2,7 +2,10 @@ package wordconvert
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,11 +13,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/patrick/yibiao-web/internal/events"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/storage"
 	"github.com/patrick/yibiao-web/internal/service/upload"
+	"github.com/patrick/yibiao-web/internal/store"
 )
 
 type Item struct {
@@ -42,24 +48,35 @@ type State struct {
 }
 
 type batch struct {
-	state   State
-	cancel  context.CancelFunc
-	updated time.Time
+	state         State
+	cancel        context.CancelFunc
+	mu            sync.Mutex
+	loaded        bool
+	pendingCommit *resultTransaction
 }
 
+type resultTransaction struct {
+	id               string
+	removeNewObjects func(context.Context)
+}
+
+var errUnconfirmedCommit = errors.New("正在确认 Word 转换结果，请稍后重试")
+
 type Service struct {
+	pool    *pgxpool.Pool
 	uploads *upload.Service
 	assets  *artifact.Service
 	bus     *events.Bus
+	log     *slog.Logger
 
-	mu      sync.Mutex
 	batches map[events.Scope]*batch
+	mu      sync.Mutex
 	workers chan struct{}
 }
 
-func NewService(uploads *upload.Service, assets *artifact.Service, bus *events.Bus) *Service {
+func NewService(pool *pgxpool.Pool, uploads *upload.Service, assets *artifact.Service, bus *events.Bus, log *slog.Logger) *Service {
 	return &Service{
-		uploads: uploads, assets: assets, bus: bus,
+		pool: pool, uploads: uploads, assets: assets, bus: bus, log: log,
 		batches: make(map[events.Scope]*batch), workers: make(chan struct{}, 2),
 	}
 }
@@ -70,27 +87,38 @@ type Command struct {
 	Outputs
 }
 
-func (s *Service) Execute(scope events.Scope, action string, command Command) (State, error) {
+func (s *Service) Execute(ctx context.Context, scope events.Scope, action string, command Command) (State, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if action == "get-state" {
-		if existing := s.batches[scope]; existing != nil {
-			return snapshot(existing.state), nil
-		}
-		return defaultState(), nil
-	}
-	for key, entry := range s.batches {
-		if !entry.state.Running && time.Since(entry.updated) > upload.TTL {
-			delete(s.batches, key)
-		}
-	}
 	current := s.batches[scope]
 	if current == nil {
-		current = &batch{state: defaultState(), updated: time.Now()}
+		current = &batch{}
 		s.batches[scope] = current
 	}
-	state := &current.state
+	s.mu.Unlock()
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	if !current.loaded || current.pendingCommit != nil {
+		saved, err := s.load(ctx, scope)
+		if err != nil {
+			return State{}, err
+		}
+		result := current.pendingCommit
+		if action == "get-state" && result == nil {
+			return saved, nil
+		}
+		current.state, current.loaded = saved, true
+		if result != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			s.removeResultIfAborted(cleanupCtx, *result)
+			cancel()
+			current.pendingCommit = nil
+			s.publish(scope, current)
+		}
+	}
+	state := snapshot(current.state)
 	switch action {
+	case "get-state":
+		return state, nil
 	case "add-files":
 		items, err := s.resolveUploads(scope, state.Items, command.Paths)
 		if err != nil {
@@ -98,7 +126,7 @@ func (s *Service) Execute(scope events.Scope, action string, command Command) (S
 		}
 		state.Items = append(state.Items, items...)
 	case "remove-item", "retry-item":
-		if err := updateItem(state, action, command.ID); err != nil {
+		if err := updateItem(&state, action, command.ID); err != nil {
 			return State{}, err
 		}
 	case "clear":
@@ -119,19 +147,86 @@ func (s *Service) Execute(scope events.Scope, action string, command Command) (S
 			if !hasPending(state.Items) {
 				return State{}, fmt.Errorf("没有待转换的 Word 文档")
 			}
-			ctx, cancel := context.WithCancel(context.Background())
-			current.cancel = cancel
 			state.Running = true
-			go s.runBatch(ctx, scope, current)
 		}
 	case "cancel":
 		if state.Running && !state.Canceling {
 			state.Canceling = true
-			current.cancel()
 		}
 	}
+	if err := saveBatch(ctx, s.pool, scope, state); err != nil {
+		return State{}, err
+	}
+	if state.Running && !current.state.Running {
+		runCtx, cancel := context.WithCancel(context.Background())
+		current.cancel = cancel
+		go s.runBatch(runCtx, scope, current, s.convertItem)
+	}
+	if state.Canceling && !current.state.Canceling {
+		current.cancel()
+	}
+	current.state = state
 	s.publish(scope, current)
-	return snapshot(*state), nil
+	return snapshot(state), nil
+}
+
+func (s *Service) load(ctx context.Context, scope events.Scope) (State, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return State{}, fmt.Errorf("读取转换列表失败: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	// Wait for any in-flight result transaction before reading the queue.
+	// Recovery must not reset an older copy over a committed result.
+	var raw []byte
+	err = tx.QueryRow(ctx, `SELECT state FROM word_conversion_batches
+WHERE tenant_id=$1 AND user_id=$2 AND project_id=$3 FOR UPDATE`, scope.TenantID, scope.UserID, scope.ProjectID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return defaultState(), nil
+	}
+	if err != nil {
+		return State{}, fmt.Errorf("读取转换列表失败: %w", err)
+	}
+	var state State
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return State{}, fmt.Errorf("读取转换列表失败: %w", err)
+	}
+	// The queue worker only exists in the original API process. A restart
+	// leaves completed exports intact and makes unfinished items startable.
+	if state.Running || state.Canceling {
+		for i := range state.Items {
+			item := &state.Items[i]
+			if item.Status == "exporting" || item.Status == "rendering" || (state.Canceling && item.Status == "pending") {
+				status := "pending"
+				if state.Canceling {
+					status = "canceled"
+				}
+				*item = resetItem(*item, status)
+			}
+		}
+		state.Running, state.Canceling = false, false
+		if err := saveBatch(ctx, tx, scope, state); err != nil {
+			return State{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return State{}, fmt.Errorf("恢复转换列表失败: %w", err)
+		}
+	}
+	return state, nil
+}
+
+func saveBatch(ctx context.Context, db store.DBTX, scope events.Scope, state State) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(ctx, `INSERT INTO word_conversion_batches(tenant_id,user_id,project_id,state)
+VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT (tenant_id,user_id,project_id) DO UPDATE SET state=EXCLUDED.state`,
+		scope.TenantID, scope.UserID, scope.ProjectID, raw)
+	if err != nil {
+		return fmt.Errorf("保存转换列表失败: %w", err)
+	}
+	return nil
 }
 
 func defaultState() State {
@@ -178,11 +273,15 @@ func updateItem(state *State, action, id string) error {
 		case action == "remove-item":
 			state.Items = append(state.Items[:index], state.Items[index+1:]...)
 		case item.Status == "canceled" || item.Status == "error":
-			*item = Item{ID: item.ID, SourcePath: item.SourcePath, FileName: item.FileName, Status: "pending", Warnings: []string{}}
+			*item = resetItem(*item, "pending")
 		}
 		return nil
 	}
 	return fmt.Errorf("没找到这份 Word 文档")
+}
+
+func resetItem(item Item, status string) Item {
+	return Item{ID: item.ID, SourcePath: item.SourcePath, FileName: item.FileName, Status: status, Warnings: []string{}}
 }
 
 func hasPending(items []Item) bool {
@@ -194,9 +293,9 @@ func hasPending(items []Item) bool {
 	return false
 }
 
-func (s *Service) runBatch(ctx context.Context, scope events.Scope, current *batch) {
+func (s *Service) runBatch(ctx context.Context, scope events.Scope, current *batch, convert func(context.Context, events.Scope, *batch, Item, Outputs) error) {
 	for {
-		s.mu.Lock()
+		current.mu.Lock()
 		i := 0
 		for i < len(current.state.Items) && current.state.Items[i].Status != "pending" {
 			i++
@@ -212,26 +311,31 @@ func (s *Service) runBatch(ctx context.Context, scope events.Scope, current *bat
 			current.cancel()
 			current.cancel = nil
 			current.state.Running, current.state.Canceling = false, false
+			s.checkpoint(scope, current.state)
 			s.publish(scope, current)
-			s.mu.Unlock()
+			current.mu.Unlock()
 			return
 		}
 		item := current.state.Items[i]
 		current.state.Items[i].Status = "exporting"
 		outputs := current.state.Outputs
 		s.publish(scope, current)
-		s.mu.Unlock()
+		current.mu.Unlock()
 
-		result, err := s.convertItem(ctx, scope, current, item, outputs)
-		s.mu.Lock()
+		err := convert(ctx, scope, current, item, outputs)
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, errUnconfirmedCommit) {
+			return
+		}
+		current.mu.Lock()
 		for i := range current.state.Items {
 			currentItem := &current.state.Items[i]
 			if currentItem.ID != item.ID {
 				continue
 			}
 			switch {
-			case err == nil:
-				*currentItem = result
 			case ctx.Err() != nil:
 				currentItem.Status = "canceled"
 			default:
@@ -239,31 +343,40 @@ func (s *Service) runBatch(ctx context.Context, scope events.Scope, current *bat
 			}
 			break
 		}
+		s.checkpoint(scope, current.state)
 		s.publish(scope, current)
-		s.mu.Unlock()
+		current.mu.Unlock()
 	}
 }
 
-func (s *Service) convertItem(ctx context.Context, scope events.Scope, current *batch, item Item, outputs Outputs) (Item, error) {
+func (s *Service) checkpoint(scope events.Scope, state State) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := saveBatch(ctx, s.pool, scope, state); err != nil {
+		s.log.Error("保存 Word 转换任务进度失败", "project_id", scope.ProjectID, "error", err)
+	}
+}
+
+func (s *Service) convertItem(ctx context.Context, scope events.Scope, current *batch, item Item, outputs Outputs) error {
 	select {
 	case s.workers <- struct{}{}:
 		defer func() { <-s.workers }()
 	case <-ctx.Done():
-		return item, ctx.Err()
+		return ctx.Err()
 	}
 	source, err := s.uploads.Resolve(upload.Owner{TenantID: scope.TenantID, UserID: scope.UserID}, item.SourcePath)
 	if err != nil {
-		return item, err
+		return err
 	}
 	dir, err := os.MkdirTemp("", "yibiao-word-conversion-*")
 	if err != nil {
-		return item, fmt.Errorf("创建转换目录失败")
+		return fmt.Errorf("创建转换目录失败")
 	}
 	defer os.RemoveAll(dir)
 	base := strings.TrimSuffix(item.FileName, filepath.Ext(item.FileName))
 	converted, err := Convert(ctx, source, dir, base, outputs, func(pages int) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		current.mu.Lock()
+		defer current.mu.Unlock()
 		for i := range current.state.Items {
 			if current.state.Items[i].ID == item.ID {
 				current.state.Items[i].Status = "rendering"
@@ -274,48 +387,121 @@ func (s *Service) convertItem(ctx context.Context, scope events.Scope, current *
 		s.publish(scope, current)
 	})
 	if err != nil {
-		return item, err
+		return err
 	}
-	committed := false
+	return s.saveResult(ctx, scope, current, item, base, converted, s.pool.Begin)
+}
+
+// saveResult commits the result links together with their asset metadata.
+func (s *Service) saveResult(ctx context.Context, scope events.Scope, current *batch, item Item, base string, converted *Result, begin func(context.Context) (pgx.Tx, error)) error {
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	tx, err := begin(ctx)
+	if err != nil {
+		return err
+	}
+	assets, removeNewObjects := s.assets.WithTrackedTx(tx)
+	result := resultTransaction{removeNewObjects: removeNewObjects}
+	commitAttempted := false
 	defer func() {
-		if committed {
+		if commitAttempted {
 			return
 		}
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		for _, id := range []string{item.PDFAssetID, item.ImagesAssetID} {
-			if id != "" {
-				_ = s.assets.Delete(cleanup, scope.TenantID, id)
-			}
+		if err := tx.Rollback(cleanupCtx); err == nil {
+			removeNewObjects(cleanupCtx)
+			return
+		}
+		if result.id != "" {
+			s.removeResultIfAborted(cleanupCtx, result)
 		}
 	}()
+	// Allocate the transaction ID before any physical writes, so it is
+	// available if the database connection is lost while saving an output.
+	if err := tx.QueryRow(ctx, `SELECT pg_current_xact_id()::text`).Scan(&result.id); err != nil {
+		return err
+	}
 	if converted.PDF != "" {
-		item.PDFAssetID, err = s.save(ctx, scope, item.ID, base+".pdf", converted.PDF, "application/pdf")
+		item.PDFAssetID, err = saveAsset(ctx, assets, scope, item.ID, base+".pdf", converted.PDF, "application/pdf")
 		if err != nil {
-			return item, err
+			return err
 		}
 	}
 	if converted.Images != "" {
-		item.ImagesAssetID, err = s.save(ctx, scope, item.ID, base+"-图片.zip", converted.Images, "application/zip")
+		item.ImagesAssetID, err = saveAsset(ctx, assets, scope, item.ID, base+"-图片.zip", converted.Images, "application/zip")
 		if err != nil {
-			return item, err
+			return err
 		}
 	}
 	item.Status = "done"
 	item.BackendLabel = "LibreOffice"
 	item.PageCount, item.PageDone = converted.Pages, converted.Pages
 	item.Warnings = append(item.Warnings, converted.Warnings...)
-	committed = true
-	return item, nil
+	state := snapshot(current.state)
+	for i := range state.Items {
+		if state.Items[i].ID == item.ID {
+			state.Items[i] = item
+			break
+		}
+	}
+	if err := saveBatch(ctx, tx, scope, state); err != nil {
+		return err
+	}
+	commitAttempted = true
+	if err := tx.Commit(ctx); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if errors.Is(err, pgx.ErrTxCommitRollback) {
+			removeNewObjects(cleanupCtx)
+			return err
+		}
+		status, statusErr := s.resultTransactionStatus(cleanupCtx, result.id)
+		switch status {
+		case "aborted":
+			removeNewObjects(cleanupCtx)
+			return err
+		case "committed":
+			// The response was lost after PostgreSQL committed the results.
+		default:
+			s.log.Warn("未确认 Word 转换事务的提交状态", "transaction_status", status, "commit_error", err, "status_error", statusErr)
+			current.pendingCommit = &result
+			if current.cancel != nil {
+				current.cancel()
+				current.cancel = nil
+			}
+			return errUnconfirmedCommit
+		}
+	}
+	current.state = state
+	s.publish(scope, current)
+	return nil
 }
 
-func (s *Service) save(ctx context.Context, scope events.Scope, id, name, source, mime string) (string, error) {
+func (s *Service) resultTransactionStatus(ctx context.Context, id string) (string, error) {
+	var status string
+	err := s.pool.QueryRow(ctx, `SELECT coalesce(pg_xact_status($1::text::xid8), '')`, id).Scan(&status)
+	return status, err
+}
+
+func (s *Service) removeResultIfAborted(ctx context.Context, result resultTransaction) {
+	status, err := s.resultTransactionStatus(ctx, result.id)
+	if err != nil || (status != "committed" && status != "aborted") {
+		s.log.Warn("未确认 Word 转换事务的最终状态", "transaction_status", status, "error", err)
+		return
+	}
+	if status == "aborted" {
+		result.removeNewObjects(ctx)
+	}
+}
+
+func saveAsset(ctx context.Context, assets *artifact.Service, scope events.Scope, id, name, source, mime string) (string, error) {
 	file, err := os.Open(source)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	asset, err := s.assets.Put(ctx, artifact.PutRequest{
+	asset, err := assets.Put(ctx, artifact.PutRequest{
 		Scope:   storage.Scope{TenantID: scope.TenantID, ProjectID: scope.ProjectID},
 		OwnerID: scope.UserID, Name: "word-conversion/" + id + "/" + name,
 		Kind: artifact.KindExport, MimeType: mime, Content: file, Source: "export",
@@ -327,7 +513,6 @@ func (s *Service) save(ctx context.Context, scope events.Scope, id, name, source
 }
 
 func (s *Service) publish(scope events.Scope, current *batch) {
-	current.updated = time.Now()
 	if s.bus != nil {
 		s.bus.Publish("dual-layer-pdf", scope, struct {
 			ProjectID string `json:"projectId"`

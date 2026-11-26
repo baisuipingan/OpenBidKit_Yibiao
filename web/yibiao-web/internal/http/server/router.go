@@ -583,7 +583,7 @@ func New(d Deps) (*echo.Echo, func()) {
 	matcher := knowledge.NewMatcher(store.New(d.Pool), artifactSvc)
 	contentH.SetKnowledge(matcher, d.Config.Knowledge.Enabled)
 	contentH.Register(api)
-	handler.RegisterWordConversion(api, wordconvert.NewService(uploadSvc, artifactSvc, d.Bus))
+	handler.RegisterWordConversion(api, wordconvert.NewService(d.Pool, uploadSvc, artifactSvc, d.Bus, d.Logger))
 
 	// 启动时调和僵尸正文任务：meta 仍 running 但内存/sidecar 已无。
 	if err := tpSvc.RecoverBusinessAutoFill(context.Background()); err != nil {

@@ -84,6 +84,31 @@ func (s *Service) WithTx(tx pgx.Tx) *Service {
 	return &scoped
 }
 
+// WithTrackedTx records only storage keys this transaction attempts to write.
+// After rollback has been confirmed, the caller can delete those new objects.
+func (s *Service) WithTrackedTx(tx pgx.Tx) (*Service, func(context.Context)) {
+	scoped := s.WithTx(tx)
+	tracked := &transactionStorage{Backend: s.backend}
+	scoped.backend = tracked
+	return scoped, func(ctx context.Context) {
+		for _, key := range tracked.keys {
+			if err := s.backend.Delete(ctx, key); err != nil {
+				s.log.Warn("清理事务对象失败", "error", err)
+			}
+		}
+	}
+}
+
+type transactionStorage struct {
+	storage.Backend
+	keys []string
+}
+
+func (s *transactionStorage) Put(ctx context.Context, key string, r io.Reader, size int64, mime string) (int64, error) {
+	s.keys = append(s.keys, key)
+	return s.Backend.Put(ctx, key, r, size, mime)
+}
+
 // PutRequest 是保存资产的参数。
 type PutRequest struct {
 	Scope    storage.Scope

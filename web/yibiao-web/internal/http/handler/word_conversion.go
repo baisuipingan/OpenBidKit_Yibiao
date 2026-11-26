@@ -28,7 +28,7 @@ func RegisterWordConversion(group *echo.Group, svc *wordconvert.Service) {
 			if err := c.Bind(&input); err != nil {
 				return httpx.BadRequest("请求体格式错误")
 			}
-			state, err := svc.Execute(events.Scope{TenantID: tenantID, UserID: userID, ProjectID: project}, action, input)
+			state, err := svc.Execute(c.Request().Context(), events.Scope{TenantID: tenantID, UserID: userID, ProjectID: project}, action, input)
 			if err != nil {
 				return httpx.Fail(c, "WORD_CONVERSION_FAILED", err.Error())
 			}
