@@ -83,7 +83,7 @@ const outlineExpansionModeOptions: Array<{ value: OutlineExpansionMode; title: s
   {
     value: 'ai-complement',
     title: outlineExpansionModeLabels['ai-complement'],
-    description: '保留原方案一级目录，在其基础上补充招标评分项缺口，并可继续使用知识库增强。',
+    description: '按招标文件和评分要求编排目录，在适用的技术章节复用原方案结构，并补齐应答内容。',
   },
 ];
 const globalFactsModeOptions: Array<{ value: GlobalFactsMode; title: string; description: string }> = [
