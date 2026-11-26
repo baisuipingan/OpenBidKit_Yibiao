@@ -828,9 +828,6 @@ const WEB_NOOP_HANDLERS: Record<string, (...args: any[]) => unknown> = {
   'dependencies.list': () => Promise.resolve([]),
   'dependencies.install': () => Promise.resolve({ success: true }),
 
-  /** 系统字体：Web 端用浏览器字体，返回常用中文字体 */
-  'systemFonts.list': () => Promise.resolve(['宋体', '黑体', '楷体', '仿宋', '微软雅黑', '等线']),
-
   'developerLayoutFigure.reset': () => request('/developer-layout-figure/reset', {}),
   'developerLayoutFigure.render': (payload: DeveloperLayoutFigureRequest) =>
     request('/developer-layout-figure/render', payload),
@@ -1051,6 +1048,8 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
 
   // Web 端不适用的接口先铺底，后面同名实现会覆盖
   ...WEB_NOOP_HANDLERS,
+
+  'systemFonts.list': () => request<string[]>('/config/list-system-fonts', {}),
 
   /**
    * 导出废标检查报告（Web 版适配）。

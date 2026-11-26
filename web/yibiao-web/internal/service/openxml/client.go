@@ -376,7 +376,10 @@ func (p *helperProc) execute(ctx context.Context, req map[string]any, timeout ti
 			res, readErr := readResult(jobDir)
 			if readErr == nil && res.Error != "" {
 				action, _ := req["action"].(string)
-				return nil, &ActionError{Action: action, Kind: res.ErrorKind, Message: res.Error}
+				return nil, &ActionError{
+					Action: action, Kind: res.ErrorKind, Message: res.Error,
+					Diagnostic: describeExportFailure(action, req, inputs, res),
+				}
 			}
 			return nil, err
 		}
@@ -473,9 +476,10 @@ type Result struct {
 
 // ActionError retains the helper action and result after the temporary job expires.
 type ActionError struct {
-	Action  string
-	Kind    string
-	Message string
+	Action     string
+	Kind       string
+	Message    string
+	Diagnostic *ExportDiagnostic
 }
 
 func (e *ActionError) Error() string { return "助手返回失败: " + e.Message }

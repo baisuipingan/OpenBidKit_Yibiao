@@ -46,8 +46,9 @@ type DocumentExportFailure struct {
 }
 
 type ExportHelperFailure struct {
-	Action string `json:"action"`
-	Kind   string `json:"kind,omitempty"`
+	Action     string                    `json:"action"`
+	Kind       string                    `json:"kind,omitempty"`
+	Diagnostic *openxml.ExportDiagnostic `json:"diagnostic,omitempty"`
 }
 
 type DocumentAdjustmentSession struct {

@@ -46,10 +46,8 @@ export default function ProjectSwitcher({ onSwitch }: ProjectSwitcherProps) {
 
   const load = useCallback(async () => {
     try {
-      const [cur, listResult] = await Promise.all([
-        window.yibiao.projects.current({}),
-        window.yibiao.projects.list(),
-      ]);
+      const cur = await window.yibiao.projects.current({});
+      const listResult = await window.yibiao.projects.list();
       setCurrent(cur);
       setProjects(listResult?.items || []);
     } catch (error) {

@@ -487,7 +487,7 @@ func New(d Deps) *echo.Echo {
 	}
 
 	consistencyH := handler.NewConsistency(consistencyRunner, tpSvc, settingsSvc)
-	projectH := handler.NewProject(store.New(d.Pool))
+	projectH := handler.NewProject(d.Pool)
 	compatH := handler.NewCompat()
 	taskRunH := handler.NewTaskRun(taskRunSvc)
 	taskRunH.SetPlanService(tpSvc)

@@ -3,11 +3,14 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
@@ -24,12 +27,23 @@ import (
 //	前端启动时调 /projects/current 拿到当前项目（没有就自动创建），
 //	之后所有请求都带上这个 ID。
 type Project struct {
-	q *store.Queries
+	q    *store.Queries
+	pool *pgxpool.Pool
 }
 
 // NewProject 创建 handler。
-func NewProject(q *store.Queries) *Project {
-	return &Project{q: q}
+func NewProject(pool *pgxpool.Pool) *Project {
+	return &Project{q: store.New(pool), pool: pool}
+}
+
+// Serialize first-project creation and last-project deletion for the same workspace.
+func (p *Project) withProjectListLock(ctx context.Context, tenantID uuid.UUID, run func(*store.Queries) error) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT id FROM tenants WHERE id = $1 FOR NO KEY UPDATE", tenantID); err != nil {
+			return err
+		}
+		return run(p.q.WithTx(tx))
+	})
 }
 
 // Register 注册路由。
@@ -97,11 +111,12 @@ func (p *Project) Current(c echo.Context) error {
 	}
 
 	// 取该租户最新的项目
-	list, err := p.q.ListProjectsByTenant(c.Request().Context(), store.ListProjectsByTenantParams{
+	ctx := c.Request().Context()
+	latest := store.ListProjectsByTenantParams{
 		TenantID: tenantID,
-		Limit:    20,
-		Offset:   0,
-	})
+		Limit:    1,
+	}
+	list, err := p.q.ListProjectsByTenant(ctx, latest)
 	if err != nil {
 		return httpx.Internal(fmt.Errorf("查询项目失败: %w", err))
 	}
@@ -111,15 +126,24 @@ func (p *Project) Current(c echo.Context) error {
 
 	// 没有任何项目 → 自动创建
 	name := fmt.Sprintf("默认项目 %s", time.Now().Format("2006-01-02"))
-	created, err := p.q.CreateProject(c.Request().Context(), store.CreateProjectParams{
-		TenantID: tenantID,
-		Name:     name,
+	var project store.Project
+	err = p.withProjectListLock(ctx, tenantID, func(q *store.Queries) error {
+		list, err := q.ListProjectsByTenant(ctx, latest)
+		if err != nil {
+			return err
+		}
+		if len(list) > 0 {
+			project = list[0]
+			return nil
+		}
+		project, err = q.CreateProject(ctx, store.CreateProjectParams{TenantID: tenantID, Name: name})
+		return err
 	})
 	if err != nil {
 		return httpx.Internal(fmt.Errorf("创建默认项目失败: %w", err))
 	}
 
-	return httpx.OK(c, p.toProjectViewWithProgress(c.Request().Context(), created))
+	return httpx.OK(c, p.toProjectViewWithProgress(ctx, project))
 }
 
 // List 列出该租户的全部项目。
@@ -281,6 +305,8 @@ type deleteProjectRequest struct {
 	ProjectID string `json:"projectId"`
 }
 
+var errLastProject = errors.New("不能删除最后一个项目")
+
 // Delete 删除项目（软删除）。
 //
 // 只标记删除，不物理清除数据 —— 误删还能恢复。
@@ -302,15 +328,21 @@ func (p *Project) Delete(c echo.Context) error {
 		return httpx.BadRequest("项目标识非法")
 	}
 
-	// 不允许删最后一个项目（否则前端没有可用项目）
-	count, err := p.q.CountProjectsByTenant(c.Request().Context(), tenantID)
-	if err == nil && count <= 1 {
-		return httpx.Fail(c, "LAST_PROJECT", "不能删除最后一个项目")
+	ctx := c.Request().Context()
+	err = p.withProjectListLock(ctx, tenantID, func(q *store.Queries) error {
+		count, err := q.CountProjectsByTenant(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		if count <= 1 {
+			return errLastProject
+		}
+		return q.SoftDeleteProject(ctx, store.SoftDeleteProjectParams{ID: pid, TenantID: tenantID})
+	})
+	if errors.Is(err, errLastProject) {
+		return httpx.Fail(c, "LAST_PROJECT", errLastProject.Error())
 	}
-
-	if err := p.q.SoftDeleteProject(c.Request().Context(), store.SoftDeleteProjectParams{
-		ID: pid, TenantID: tenantID,
-	}); err != nil {
+	if err != nil {
 		return httpx.Internal(fmt.Errorf("删除失败: %w", err))
 	}
 

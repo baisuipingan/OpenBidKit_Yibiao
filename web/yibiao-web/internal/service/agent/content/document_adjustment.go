@@ -15,7 +15,7 @@ import (
 const DocumentAdjustmentTaskType = "bid-document-adjustment"
 const DocumentAdjustmentFile = "document.adjustment.json"
 
-const DocumentAdjustmentPrompt = `按 adjustment-request.md 调整当前整本投标文件。先读取 outline.current.json，目录中的文件名由章节固定 ID 决定。当前工作区反映最新已保存版本，每轮读取新文件和本次要求。现有正文分别保存在 sections/ 下；按需查阅 tender.md、事实和招标分析材料。export-failure.json 如存在，记录本次导出失败阶段、位置及原始排版选项。export-failure-assembled.html 如存在，是失败时传给转换器的组装结果，只用于诊断，正式修改仍提交对应的章节文件。
+const DocumentAdjustmentPrompt = `按 adjustment-request.md 调整当前整本投标文件。先读取 outline.current.json，目录中的文件名由章节固定 ID 决定。当前工作区反映最新已保存版本，每轮读取新文件和本次要求。现有正文分别保存在 sections/ 下；按需查阅 tender.md、事实和招标分析材料。export-failure.json 如存在，记录本次导出失败阶段、位置及原始排版选项。export-failure-helper.json 如存在，记录失败的转换器操作、请求选项与结果。export-failure-assembled.html 如存在，是失败时传给转换器的组装结果，只用于诊断，正式修改仍提交对应的章节文件。
 只编辑任务要求涉及的章节，保留未涉及的事实、承诺、正文、商务数据和图片。目录可新增、移动或调整技术章节。现有章节保留原 ID；新章节 id 留空，client_id 为本次唯一临时名，新章节正文通过该临时名关联。原有商务、人工和规则章节保留固定标题、顺序、模式和规则依据。
 把每个调整过的完整小节 HTML 写入 adjusted/ 下单独的 .html 文件，只写受限正文（p、ul、ol、table、figure），不要加小节标题、代码围栏或解释。配图原样引用，原方案图片保留原次数和顺序。未修改的小节不要在 sections 中列出。
 如果 workspace 中有 business.current.json，可按本次要求调整其中列出的可编辑商务字段。沿用字段 ID 和给定选项。签章、派生项及规则表由程序管理。只提交确实要求改动的字段。文字填 value，下拉或勾选填 selected，资信库附件引用填 image_id，需清空现有值时提交空值。

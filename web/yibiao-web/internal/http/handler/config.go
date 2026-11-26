@@ -52,6 +52,7 @@ func (c *Config) Register(g *echo.Group) {
 	g.POST("/config/status", c.Status)
 	g.POST("/config/list-models", c.ListModels)
 	g.POST("/config/get-model-info", c.GetModelInfo)
+	g.POST("/config/list-system-fonts", c.ListSystemFonts)
 	g.POST("/auto-confirmation/get-state", c.GetAutoAnswer)
 	g.POST("/auto-confirmation/set-enabled", c.SetAutoAnswer)
 }

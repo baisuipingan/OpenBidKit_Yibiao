@@ -184,7 +184,9 @@ func (h *Export) ExportWord(c echo.Context) error {
 			}
 			var helperFailure *openxml.ActionError
 			if errors.As(err, &helperFailure) {
-				snapshot.Helper = &service.ExportHelperFailure{Action: helperFailure.Action, Kind: helperFailure.Kind}
+				snapshot.Helper = &service.ExportHelperFailure{
+					Action: helperFailure.Action, Kind: helperFailure.Kind, Diagnostic: helperFailure.Diagnostic,
+				}
 			}
 			failure, captureErr := h.planSvc.CaptureDocumentExportFailure(c.Request().Context(), tenantID, projectID, plan, snapshot)
 			if captureErr == nil {

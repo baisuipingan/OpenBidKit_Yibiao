@@ -6,6 +6,14 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.35-web',
+    changes: [
+      '首次打开工作台时，并发请求共用同一个默认项目。项目列表会在初始化后加载。',
+      '模板样式可选用 Word 转换服务器已安装的字体。',
+      '整本 Word 转换失败后，AI 修复可读取转换器动作、选项和结果摘要。',
+    ],
+  },
+  {
     version: '0.1.34-web',
     changes: [
       '整本 AI 调整可在对话中连续提交要求，刷新后可查看当前项目的调整过程和结果。',

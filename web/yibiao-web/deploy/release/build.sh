@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=/opt/openbidkit-web-migration
-release="$root/releases/0.1.34-web"
+release="$root/releases/0.1.35-web"
 source="$release/source"
-previous="$root/releases/0.1.33-web"
-version=0.1.34-web
+previous="$root/releases/0.1.34-web"
+version=0.1.35-web
 test -s "$release/source.tar.gz"
 test -s "$release/web-dist.tar.gz"
 install -d -m 755 "$source" "$release/openxml" "$release/agent/desktop"
@@ -21,7 +21,7 @@ docker run --rm --cpus 1.5 --memory 1g -w /release/source/yibiao-web \
   -v openbidkit-migration-go-cache:/root/.cache/go-build \
   -e GOCACHE=/root/.cache/go-build -e GOMAXPROCS=2 -e CGO_ENABLED=0 \
   -e OPENBIDKIT_RELEASE_VERSION="$version" --entrypoint bash yibiao-dev:latest \
-  -lc 'go test -p 2 ./... && go build -trimpath -ldflags "-X main.version=$OPENBIDKIT_RELEASE_VERSION" -o /release/yibiao-api ./cmd/server' \
+  -lc 'go test -mod=readonly -p 2 ./... && go build -mod=readonly -trimpath -ldflags "-X main.version=$OPENBIDKIT_RELEASE_VERSION" -o /release/yibiao-api ./cmd/server' \
   > "$release/go-build.log" 2>&1 &
 go_build=$!
 

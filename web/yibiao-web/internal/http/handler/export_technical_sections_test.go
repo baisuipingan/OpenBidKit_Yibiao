@@ -242,6 +242,11 @@ WHERE tenant_id=$1 AND project_id=$2`, tenant, project); err != nil {
 		!bytes.Contains(failure.Format, []byte(`"page_number_start": 21`)) {
 		t.Fatalf("failed to retain helper and assembled document evidence: %+v", failure)
 	}
+	diagnostic := failure.Helper.Diagnostic
+	if diagnostic == nil || diagnostic.Action != failure.Helper.Action || !diagnostic.Request.WholeDocument ||
+		!diagnostic.Request.MeasureTOC || diagnostic.Request.HTMLBytes != len(failure.Markup) || diagnostic.Result.OK {
+		t.Fatalf("incorrect converter diagnostic: %+v", diagnostic)
+	}
 
 	// Use the same C# fixture rendering for an imported business cover and an
 	// existing filled rule chapter. The final range applies heading formatting

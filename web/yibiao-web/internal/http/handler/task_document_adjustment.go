@@ -264,7 +264,17 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 		return nil, httpx.Internal(err)
 	}
 	if failure != nil {
-		files["export-failure.json"], err = json.MarshalIndent(failure, "", "  ")
+		failureInfo := *failure
+		if failure.Helper != nil && failure.Helper.Diagnostic != nil {
+			helper := *failure.Helper
+			files["export-failure-helper.json"], err = json.MarshalIndent(helper.Diagnostic, "", "  ")
+			if err != nil {
+				return nil, httpx.Internal(err)
+			}
+			helper.Diagnostic = nil
+			failureInfo.Helper = &helper
+		}
+		files["export-failure.json"], err = json.MarshalIndent(failureInfo, "", "  ")
 		if err != nil {
 			return nil, httpx.Internal(err)
 		}
