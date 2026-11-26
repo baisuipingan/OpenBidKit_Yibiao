@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.40-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.41-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -85,6 +85,8 @@ flowchart LR
 - `0.1.40-web` 用真实 MiloRouter 在同一隔离项目识别两个标段，依次选择并完成招标解析、两份同名 Word 的目录定位、商务字段预填及导出。两个样本都保留当前标段的两份原文和联动字段，均无另一标段内容。验收从两份合成原件开始，过程中确认模型结果。[跨标段真实模型验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/真实模型/跨标段>)
 - 可研的 `0.1.40-web` 前端使用隔离的 `0.1.37-web` 后端验收新下载入口。Chrome 完成整本 Word 导出、预览及下载，含封面、说明、正文和附表的四页 A4 PDF 与浏览器预览字节一致。[可研 PDF 下载验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/可研排版验收/0.1.40 PDF下载>)
 - 从 `0.1.40-web` 切换前的备份，在无网 PostgreSQL 容器恢复了 39 个项目和 205 条资产记录，并在独立目录展开 211 个资产文件和 Agent 工作区。[恢复演练](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.40公网/恢复演练.log>)
+- `0.1.41-web` 修复只沿用原方案目录时技术正文被识别为商务模版的问题，以及补编商务附表的字段声明与分页引用。隔离真实模型确认同名替换原方案后仅生成指定章节，新来源图片在 Word 中逐字节一致。合成商务标在两轮测试中补编所需的独立附表，人工编辑后写入 Word 和 PDF。Linux 核对承诺书起始编号为 7 时，附表引用显示 `7 至 7`。已导出的旧文档需要重新导出才能应用书签与页码修正。[原方案替换](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/真实模型/原方案替换复用>) · [附表与页码](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.40应答附表隔离修复/验收记录.md>)
+- `0.1.41-web` 公网 Chrome 核对项目、章节预览、Word 下载、整本三页 PDF、目录跳转、同字节下载、版本和退出。下载源码 SHA-256 为 `f72e8e7adf2565bf99b8468e47f708bc285a071c9545084ca235c33e4a4a9080`，原服务端口 `5180/8090` 保持监听。隔离 PostgreSQL、C# 助手与 Linux LibreOffice 验证页码显示、目录跳转及源 DOCX 字节不变。[公网验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.41公网>)
 
 ### 试用步骤
 
@@ -92,8 +94,8 @@ flowchart LR
 
 | 继续验收的项目 | 通过条件 |
 | --- | --- |
-| 原方案还原 | 模拟模型已核验原图字节、六级目录、单节补写、同任务续跑和 AI 调整保图。继续用真实模型核验换原方案、原文分配和保留率。 |
-| 商务生成附表 | 隔离环境已核对纯商务、混合正文页和导出位置。用真实模型复测缺独立响应表时的附表生成、人工改值和页码。 |
+| 原方案还原 | 模拟模型已核验原图字节、六级目录、同任务续跑和 AI 调整保图。真实模型已核对同名替换、仅沿用原目录、单节补写以及替换稿原图字节。不同类型混排原方案的覆盖率仍需扩大样本。 |
+| 商务生成附表 | 缺独立应答表的纯商务样本通过真实模型生成、人工复核改值及 Linux 分页验收。混合正文页和导出位置已用隔离夹具核对。 |
 | 桌面设置和开发者工具 | Agent 普通问答、分步自检、JSON 修复、多模态上传、执行监视、商务自动确认、一级目录确认与待确认重启接续、扩写替换、直接请求错误诊断和 Token 统计已做隔离验收。三种样张配图已写入 Word，继续核验真实生图和其余诊断路径。 |
 | 解析器和高级模型配置 | MinerU 轻量模式通过真实服务，精准模式通过模拟接口。真实精准接口及 MinerU 商务分标段组合待验。文本档案、Go 与 Pi 两类请求、服务商生图专用协议和 ComfyUI 已用隔离夹具验证。 |
 | 账户、存储、插件 | 官方邮箱、余额、账单、订单和开票已用隔离假服务验证。存储清理保留活跃任务和业务文件。市场默认使用官方目录，含易标桌宠。桌宠提供的可研目录 AI 调整已用隔离模型验证。 |
@@ -114,7 +116,7 @@ Go 路径使用同源 `/api` 前缀。下表的「公网」指浏览器在独立
 | 商务模板、字段确认、规则表 | 正文商务复核，`/technical-plan/get-business-fill-review`、`/tasks/confirm-business-fill-review`、`/tasks/start-rule-page-compile` | 纯商务和混合标通过真实模型驱动的提取、字段复核和规则表编制。隔离模拟模型通过预填任务暂停、续跑、失败重试、手工改值和附件回填。真实模型在预设目录和来源位置下通过字段预填与附件回填。独立样本验证规则表增行、报价留给投标人。 |
 | 整本、单节 AI 调整及导出修复 | 正文「整本 AI 调整」，`/technical-plan/enable-document-adjustment`、`/tasks/start-bid-document-adjustment` | 隔离浏览器验证多章改动和保留未选章节，以及持续对话、刷新恢复和项目隔离。隔离 API 验证同配置重试、商务字段和目录改动后重编规则。`0.1.27-web` 增加普通商务段落和三种配图。 |
 | 单节 Word 预览与整本导出 | 正文「查看 Word」「导出 Word」和导出完成后的「预览整本排版」，`/technical-plan/preview-content-word`、`/export/word`、`/export/preview-word-pdf` | 公网三类演示的章节预览和浏览器下载均通过，整本样本的服务端分页、中文正文与目录跳转已在浏览器通过。隔离 DOCX 样本核对插图、附表、目录域及指定页码。继续核验复杂底稿组合。 |
-| 可研报告 | 内容生成 → 可行性研究报告，`/feasibility-report/load-state`、`/tasks/start-feasibility-content` | 隔离浏览器覆盖导入、目录、参数、审校、续写、编辑、Word 下载和整本分页预览。继续用真实模型完成可研样本。 |
+| 可研报告 | 内容生成 → 可行性研究报告，`/feasibility-report/load-state`、`/tasks/start-feasibility-content` | 隔离浏览器覆盖导入、目录、参数、审校、续写、编辑、Word 下载和整本分页预览。Web `0.1.40` 与同版 C# 助手使用模拟模型走完四小节，核对人工修改和四页 PDF。真实可研模型验收仍待执行。[全流程及复跑脚本](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/可研全流程验收>) |
 | 模板设置 | 模板设置，`/templates/list`、`/templates/duplicate`、`/templates/render-preview` | 隔离验证内置复制、编辑、设默认、删除、真实服务器字体、样张和导出。全文和仅技术内容套用模板已核对首个适用分节、页眉页脚和目录缓存。 |
 | 文档知识库、资信库 | 知识库和资信库，`/knowledge-base/upload-documents`、`/knowledge-base/search`、`/credential-library/load` | 隔离 Chrome 验证文件夹新建、改名、拖拽排序、刷新、删除，以及文档解析、移动和中文搜索。所选资料在生成上下文只出现一次，未选资料未进入上下文，使用模拟模型。资信附件原图写入商务 Word，暗标检查命中资信库中的公司名。真实模型引用待验。[知识与资信验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/知识与资信验收) |
 | 查重、废标、暗标 | 标书检查，`/duplicate-check/analyze`、`/rejection-check/start-check`、`/blind-check/start-check` | 隔离浏览器及真实文档夹具验证查重和检查报告、暗标修复下载。AI 复核用模拟服务。 |

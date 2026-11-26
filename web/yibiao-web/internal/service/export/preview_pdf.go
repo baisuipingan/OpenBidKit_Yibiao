@@ -74,7 +74,7 @@ func (s *Service) PreviewWordPDF(ctx context.Context, scope storage.Scope, asset
 		return nil, artifact.ErrTooLarge
 	}
 
-	pdfPath, err := measurePDF(ctx, folder, docxPath)
+	pdfPath, err := s.renderPDFWithCachedReferences(ctx, folder, docxPath)
 	if err != nil {
 		return nil, err
 	}

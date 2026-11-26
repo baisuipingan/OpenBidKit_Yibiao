@@ -76,15 +76,18 @@ func TestPreviewWordPDFUsesSavedExportAndProjectScope(t *testing.T) {
 	}
 	defer word.Close()
 	exports := export.NewService(word, assets, t.TempDir(), logger)
+	technicalID := uuid.NewString()
+	sections := []export.Section{
+		{NodeID: uuid.NewString(), Title: "目录", Level: 1, TOC: true},
+		{NodeID: technicalID, Title: "技术保障", Number: "1", Level: 1, Content: openxml.RestrictedBodyPrefix + "<p>确认保存的投标文档正文。</p>"},
+		{NodeID: uuid.NewString(), Title: "验收计划", Number: "2", Level: 1, Content: openxml.RestrictedBodyPrefix + "<p>技术保障所在页：{{YBPAGE:" + technicalID + "|text}}。</p>"},
+	}
+	export.AttachRulePageAnchors(sections, map[string]bool{technicalID: true})
 
 	doc, err := exports.ExportWord(ctx, export.Request{
 		TenantID: tenant, ProjectID: project, ProjectName: "分页预览验收", DocumentType: "投标文件",
-		Format: json.RawMessage(`{"heading_level1_page_break_before":true,"page":{"paper_size":"A4","page_number_enabled":true,"page_number_start":7}}`),
-		Sections: []export.Section{
-			{NodeID: uuid.NewString(), Title: "目录", Level: 1, TOC: true},
-			{NodeID: uuid.NewString(), Title: "技术保障", Number: "1", Level: 1, Content: openxml.RestrictedBodyPrefix + "<p>确认保存的投标文档正文。</p>"},
-			{NodeID: uuid.NewString(), Title: "验收计划", Number: "2", Level: 1, Content: openxml.RestrictedBodyPrefix + "<p>验收项目位于下一页。</p>"},
-		},
+		Format:   json.RawMessage(`{"heading_level1_page_break_before":true,"page":{"paper_size":"A4","page_number_enabled":true,"page_number_start":7}}`),
+		Sections: sections,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -103,8 +106,9 @@ func TestPreviewWordPDFUsesSavedExportAndProjectScope(t *testing.T) {
 		return data
 	}
 	original := readDOCX()
-	if markup := technicalExportBodyXML(t, original); !strings.Contains(markup, "yibiao:toc") || !strings.Contains(markup, `w:start="7"`) {
-		t.Fatalf("fixture missing requested Word paging and TOC: %s", markup)
+	if markup := technicalExportBodyXML(t, original); !strings.Contains(markup, "yibiao:toc") || !strings.Contains(markup, `w:start="7"`) ||
+		!strings.Contains(markup, "PAGEREF _YbPS") || !strings.Contains(markup, ">第8页</w:t>") {
+		t.Fatalf("fixture missing requested Word paging, TOC, or native reference with cached result: %s", markup)
 	}
 
 	e := echo.New()
@@ -160,6 +164,13 @@ func TestPreviewWordPDFUsesSavedExportAndProjectScope(t *testing.T) {
 	}
 	if entries := regexp.MustCompile(`(?im)^\s*[23]\s+.*"(?:_|5f)Toc[^"]+"`).FindAll(bookmarks, -1); len(entries) < 2 {
 		t.Fatalf("TOC bookmarks did not survive the preview: %s", bookmarks)
+	}
+	if refs := regexp.MustCompile(`(?im)^\s*2\s+.*"(?:_|5f)YbP[SE][^"]+"`).FindAll(bookmarks, -1); len(refs) != 2 {
+		t.Fatalf("page reference anchors did not survive the preview: %s", bookmarks)
+	}
+	text, err := exec.CommandContext(ctx, "pdftotext", "-f", "3", "-l", "3", pdf, "-").CombinedOutput()
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(string(text)), ""), "技术保障所在页：第8页。") {
+		t.Fatalf("preview did not render the cached reference: %v, %s", err, text)
 	}
 	t.Logf("preview contains %d pages and retains TOC destinations", count)
 }

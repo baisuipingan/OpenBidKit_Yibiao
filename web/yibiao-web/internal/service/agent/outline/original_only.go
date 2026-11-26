@@ -22,9 +22,11 @@ const (
 
 func originalOnlyStage(mode string) agent.Stage {
 	product := "完整投标文件"
+	contentModes := "叶子 content_mode 选择 ai-generate、template-fill、rule-page、directory-generate、manual-fill 或 other。rule-page 的 rule_basis 选择 technical、business 或 both。父节点不填 content_mode。"
 	switch mode {
 	case "standalone-technical":
 		product = "技术标独立成册"
+		contentModes = "技术正文叶子的 content_mode 为 ai-generate。本模式不会提取商务模版，请勿提交 template-fill。目录、规则表、人工填写及其他特殊章节保留各自的处理方式。rule-page 的 rule_basis 选择 technical、business 或 both。父节点不填 content_mode。"
 	case "standalone-business":
 		product = "商务标独立成册"
 	}
@@ -34,8 +36,8 @@ func originalOnlyStage(mode string) agent.Stage {
 本次生成类型为 %s，只用于确定已有叶子的处理方式。目录来源仅限原方案，保留所有真实章节的原标题、次序和父子层级。即使章下只有一个小节也要保留。不得补充外部要求、合并同名章、拆分节点或为了字数增删章节。
 文档封面、独立目录页、页眉页脚和正文中的项目列表不作为章节。含有 Markdown 标题标记的非正文行，逐行列入 excluded_lines。每个带 Markdown 标题标记的正文标题必须单独提交。结合正文判断没用标题样式的标题和它们在同一层级体系中的位置。
 每条 line 是原文标题的行号，从 1 开始。title 抄录原标题文字，去除原编号和格式标记。level 为原文层级。Markdown 和 Word 样式已明确的层级由程序从源材料确定，无标题样式的段落根据原文上下文推断，范围 1 到 6。精确保留实际顺序和标题，即使标题文字重复。description 只概括原章节已有内容。
-叶子 content_mode 选择 ai-generate、template-fill、rule-page、directory-generate、manual-fill 或 other。rule-page 的 rule_basis 选择 technical、business 或 both。父节点不填 content_mode。
-将完整结果写入 original-outline-headings.json。示例为 {"headings":[{"line":7,"level":1,"title":"施工部署","description":"原文已有内容"}],"excluded_lines":[1,3]}。仅提交合法 JSON。`, product),
+%s
+将完整结果写入 original-outline-headings.json。示例为 {"headings":[{"line":7,"level":1,"title":"施工部署","description":"原文已有内容"}],"excluded_lines":[1,3]}。仅提交合法 JSON。`, product, contentModes),
 	}
 }
 
@@ -233,7 +235,7 @@ func buildOriginalOutline(source []byte, output []byte, maxLevels int) ([]*Node,
 	return roots, nil
 }
 
-func originalOutlineValidator(source []byte, projectName string, maxLevels int) agent.StageValidator {
+func originalOutlineValidator(source []byte, mode, projectName string, maxLevels int) agent.StageValidator {
 	return func(_ context.Context, workspace string) error {
 		output, err := readWorkspaceFile(workspace, originalOutlineFile)
 		if err != nil {
@@ -242,6 +244,13 @@ func originalOutlineValidator(source []byte, projectName string, maxLevels int) 
 		nodes, err := buildOriginalOutline(source, output, maxLevels)
 		if err != nil {
 			return err
+		}
+		if mode == "standalone-technical" {
+			for _, item := range FlattenNodes(nodes) {
+				if item.Node.ContentMode == "template-fill" {
+					item.Node.ContentMode = "ai-generate"
+				}
+			}
 		}
 		data, err := json.Marshal(struct {
 			ProjectName string  `json:"project_name"`

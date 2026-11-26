@@ -108,7 +108,11 @@ func SuggestAppendices(ctx context.Context, propose RulePositionModel, tender st
 	return plan
 }
 
-const appendixPrompt = `根据当前标段的招标原文，找出明文要求、但投标模版和目录尚无对应内容的商务附表、承诺书或证明材料。输入为材料。仅对有明确招标依据的内容生成；已有原版要求或位置的材料继续使用原版。用 mode=body 补齐只有标题的商务模版章节正文，after 取其目录编号。不另写标题。用 mode=attach 把有标题的补充材料排在指定目录叶子之后。after 只能引用目录叶子；basis 必须简述招标原文依据。每段只给 text 或 attachment。原文中需填写企业名称、日期等时用 {{字段名}}；附件用 attachment 指定字段名。已存在且同义的字段沿用原名。每个新字段给出 name、subject、kind（text 或 attachment）和 fill_by（ai 或 manual）。需引用投标文件页码时写 {{页码:目录编号}} 或 {{页码文字:目录编号}}。只输出 {"generated":[{"mode":"attach","after":"2","title":"承诺书","basis":"招标原文明确要求提交","blocks":[{"text":"投标人：{{投标人名称}}"}]}]}；没有明确缺项时输出 {"generated":[]}。材料 JSON：
+const appendixPrompt = `根据当前标段的招标原文，找出明文要求、但投标模版和目录尚无对应内容的商务附表、承诺书或证明材料。输入为材料。仅对有明确招标依据的内容生成；已有原版要求或位置的材料继续使用原版。用 mode=body 补齐只有标题的商务模版章节正文，after 取其目录编号。不另写标题。用 mode=attach 把有标题的补充材料排在指定目录叶子之后。after 只能引用目录叶子；basis 必须简述招标原文依据。
+每段只给 text 或 attachment。原文中需填写企业名称、日期等时用 {{字段名}}；附件用 attachment 指定字段名。输入 fields 中已存在且同义的字段沿用原名。每个新引用的文字或附件字段都必须在同一生成项的 fields 数组中声明，name 须与引用名称一致，并提供 subject、kind（text 或 attachment）、fill_by（ai 或 manual）。要求投标人自行确认或提供的值用 fill_by=manual，保留字段引用供复核填写。
+需引用投标文件页码时写 {{页码:目录编号}} 或 {{页码文字:目录编号}}，页码引用无需在 fields 中声明。只输出 JSON。示例：
+{"generated":[{"mode":"attach","after":"2","title":"交付信息附表","basis":"招标原文要求在第二项后附上交付信息","blocks":[{"text":"交付联系人：{{交付联系人}}"},{"text":"第二项所在页：{{页码文字:2}}"}],"fields":[{"name":"交付联系人","subject":"投标人确认的交付联系人姓名","kind":"text","fill_by":"manual"}]}]}
+没有明确缺项时输出 {"generated":[]}。材料 JSON：
 `
 
 var appendixPlaceholder = regexp.MustCompile(`\{\{\s*([^{}]+?)\s*\}\}`)

@@ -21,6 +21,9 @@ sealed class FillTocPageNumbersRequest
     /// <summary>页码引用锚点书签到显示页码；不传时不回填页码引用。</summary>
     [JsonPropertyName("page_refs")]
     public Dictionary<string, string>? PageRefs { get; set; }
+
+    [JsonPropertyName("flatten_page_refs")]
+    public bool FlattenPageRefs { get; set; }
 }
 
 /// <summary>
@@ -61,9 +64,9 @@ static class FillTocPageNumbersAction
                     tocMissing = TableOfContentsBuilder.FillPageNumbers(tocs[0], pageNumbers);
                     touched.Add(tocs[0]);
                 }
-                if (request.PageRefs is { } pageRefs)
+                if (request.PageRefs is not null || request.FlattenPageRefs)
                 {
-                    refMissing = PageReferenceBuilder.FillPageNumbers(body, pageRefs, touched);
+                    refMissing = PageReferenceBuilder.FillPageNumbers(body, request.PageRefs, touched, request.FlattenPageRefs);
                 }
                 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
                 var errors = touched.SelectMany(item => validator.Validate(item)).Take(10).ToList();

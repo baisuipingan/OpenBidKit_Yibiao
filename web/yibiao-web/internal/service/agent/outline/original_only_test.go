@@ -2,9 +2,57 @@ package outline
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestOriginalOutlineTechnicalModeNormalizesUnsupportedTemplate(t *testing.T) {
+	source := []byte("# 技术正文\n## 施工准备\n# 目录\n# 人工附页\n# 响应表\n# 其他材料")
+	output := []byte(`{"headings":[
+		{"line":1,"title":"技术正文","content_mode":"template-fill"},
+		{"line":2,"title":"施工准备","content_mode":"template-fill"},
+		{"line":3,"title":"目录","content_mode":"directory-generate"},
+		{"line":4,"title":"人工附页","content_mode":"manual-fill"},
+		{"line":5,"title":"响应表","content_mode":"rule-page","rule_basis":"technical"},
+		{"line":6,"title":"其他材料","content_mode":"other"}
+	]}`)
+	for mode, expected := range map[string]string{
+		"standalone-technical": "ai-generate",
+		"standalone-business":  "template-fill",
+		"response-file":        "template-fill",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			workspace := t.TempDir()
+			if err := os.WriteFile(filepath.Join(workspace, originalOutlineFile), output, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := originalOutlineValidator(source, mode, "合成项目", 3)(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(filepath.Join(workspace, OutlineFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Outline []*Node `json:"outline"`
+			}
+			if err := json.Unmarshal(raw, &result); err != nil {
+				t.Fatal(err)
+			}
+			var modes []string
+			for _, entry := range FlattenNodes(result.Outline) {
+				modes = append(modes, entry.Node.ContentMode)
+			}
+			if !slices.Equal(modes, []string{"", expected, "directory-generate", "manual-fill", "rule-page", "other"}) ||
+				result.Outline[3].RuleBasis != "technical" {
+				t.Fatalf("unexpected processing modes or rule basis: %v", modes)
+			}
+		})
+	}
+}
 
 func TestOriginalOutlineUsesSourceOrderAndHeadingLevels(t *testing.T) {
 	t.Parallel()

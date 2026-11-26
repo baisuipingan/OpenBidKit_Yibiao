@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.41-web',
+    changes: [
+      '只沿用原方案目录时，纯技术标的正文可继续生成。',
+      '补编商务附表时保留复核字段，并在整本 PDF 中显示所引用章节的页码。',
+    ],
+  },
+  {
     version: '0.1.40-web',
     changes: [
       '投标文件和可研报告的整本排版可直接下载 PDF，保留预览中的分页和目录跳转。',

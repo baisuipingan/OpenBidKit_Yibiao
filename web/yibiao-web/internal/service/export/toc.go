@@ -65,7 +65,7 @@ func (s *Service) fillPageFields(ctx context.Context, root string, full []byte, 
 		anchorPages = pagesFor(refs, nil, 0, 0)
 	}
 
-	filled, fillErr := s.writePageFields(ctx, root, fullPath, pageNumbers, anchorPages, "filled")
+	filled, fillErr := s.writePageFields(ctx, root, fullPath, "filled", map[string]any{"page_numbers": pageNumbers, "page_refs": anchorPages})
 	if fillErr != nil {
 		return nil, nil, fmt.Errorf("回填 Word 页码失败: %w", fillErr)
 	}
@@ -83,7 +83,13 @@ func (s *Service) fillPageFields(ctx context.Context, root string, full []byte, 
 }
 
 func (s *Service) measurePageFields(ctx context.Context, root, fullPath, tocPath string, offset int, toc, refs []pageBookmark) (map[string]string, map[string]string, error) {
-	fullPDF, err := measurePDF(ctx, root, fullPath)
+	var fullPDF string
+	var err error
+	if len(refs) == 0 {
+		fullPDF, err = measurePDF(ctx, root, fullPath)
+	} else {
+		fullPDF, err = s.renderPDFWithCachedReferences(ctx, root, fullPath)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -100,7 +106,7 @@ func (s *Service) measurePageFields(ctx context.Context, root, fullPath, tocPath
 		}
 		for round := 1; round <= 3; round++ {
 			current := pagesFor(toc, destinations, offset, delta)
-			shortPath, err := s.writePageFields(ctx, root, tocPath, current, nil, fmt.Sprintf("toc-filled-%d", round))
+			shortPath, err := s.writePageFields(ctx, root, tocPath, fmt.Sprintf("toc-filled-%d", round), map[string]any{"page_numbers": current})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -171,22 +177,28 @@ func pageNumberOffset(format json.RawMessage) int {
 	return 0
 }
 
-func (s *Service) writePageFields(ctx context.Context, root, input string, pageNumbers, refs map[string]string, output string) (string, error) {
+func (s *Service) writePageFields(ctx context.Context, root, input, output string, request map[string]any) (string, error) {
 	const sourceName = "source.docx"
 	output += ".docx"
 	path := filepath.Join(root, output)
-	request := map[string]any{"action": "fill-toc-page-numbers", "input": sourceName, "output": output}
-	if pageNumbers != nil {
-		request["page_numbers"] = pageNumbers
-	}
-	if refs != nil {
-		request["page_refs"] = refs
-	}
+	request["action"] = "fill-toc-page-numbers"
+	request["input"] = sourceName
+	request["output"] = output
 	_, err := s.openxml.ExecuteWithFiles(ctx, request, openxml.ExecuteOptions{
 		JobFiles:        map[string]string{sourceName: input},
 		CollectJobFiles: map[string]string{output: path},
 	})
 	return path, err
+}
+
+func (s *Service) renderPDFWithCachedReferences(ctx context.Context, root, source string) (string, error) {
+	// LibreOffice expands nested Word IF/PAGEREF fields incorrectly. Use their
+	// cached results in a disposable copy so the saved Word stays editable.
+	copy, err := s.writePageFields(ctx, root, source, "pdf-source", map[string]any{"flatten_page_refs": true})
+	if err != nil {
+		return "", err
+	}
+	return measurePDF(ctx, root, copy)
 }
 
 func measurePDF(ctx context.Context, root, source string) (string, error) {

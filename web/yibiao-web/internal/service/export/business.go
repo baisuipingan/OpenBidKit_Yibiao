@@ -63,8 +63,9 @@ func (s *Service) buildBusinessSections(sections []Section, chapters []businesst
 		}
 		last := sections[end-1]
 		generated := appendices[last.NodeID]
+		generatedBodies := len(bodies[last.NodeID])
 		group := sections[i:end]
-		if len(generated) != 0 && len(last.PageEnds) != 0 {
+		if generatedBodies != 0 && len(last.PageEnds) != 0 {
 			group = append([]Section(nil), group...)
 			group[len(group)-1].PageEnds = nil
 		}
@@ -86,7 +87,7 @@ func (s *Service) buildBusinessSections(sections []Section, chapters []businesst
 				level++
 			}
 			part := Section{NodeID: chapter.ID, Title: chapter.Title, Level: level, BaseStyle: last.BaseStyle, Front: last.Front}
-			if index == len(generated)-1 {
+			if index == generatedBodies-1 {
 				part.PageEnds = last.PageEnds
 			}
 			writeBusinessRange(&document, pages[i], part, chapter.Generated.Mode)

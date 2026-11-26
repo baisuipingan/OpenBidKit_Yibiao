@@ -169,21 +169,23 @@ static class PageReferenceBuilder
     /// 按书签回填页码引用：PAGEREF 写各自页码，外层 IF 按域代码求值（见 EvaluateIf），数字和文字两种写法、新旧文档都适用；页码缺失时都写空。
     /// 返回缺页码的引用数，touched 收集改动的段落供调用方校验。
     /// </summary>
-    public static int FillPageNumbers(Wp.Body body, IReadOnlyDictionary<string, string> pages, List<OpenXmlElement> touched)
+    public static int FillPageNumbers(Wp.Body body, IReadOnlyDictionary<string, string>? pages, List<OpenXmlElement> touched, bool flatten)
     {
         var missing = 0;
-        string PageOf(string name) => pages.TryGetValue(name, out var value) ? (value ?? "").Trim() : "";
+        string PageOf(string name) => pages is not null && pages.TryGetValue(name, out var value) ? (value ?? "").Trim() : "";
         foreach (var paragraph in body.Descendants<Wp.Paragraph>()
             .Where(item => item.Descendants<Wp.FieldCode>().Any(code => PageRefPattern.IsMatch(code.Text)))
             .ToList())
         {
             var stack = new Stack<FieldFrame>();
-            foreach (var run in paragraph.Descendants<Wp.Run>().ToList())
+            var runs = paragraph.Descendants<Wp.Run>().ToList();
+            for (var index = 0; index < runs.Count; index++)
             {
+                var run = runs[index];
                 var fieldChar = run.GetFirstChild<Wp.FieldChar>()?.FieldCharType?.Value;
                 if (fieldChar == Wp.FieldCharValues.Begin)
                 {
-                    stack.Push(new FieldFrame());
+                    stack.Push(new FieldFrame(index));
                     continue;
                 }
                 if (stack.Count == 0) continue;
@@ -199,14 +201,23 @@ static class PageReferenceBuilder
                     if (PageRefPattern.Match(instruction) is { Success: true } reference)
                     {
                         var name = reference.Groups["name"].Value;
-                        SetResult(frame.ResultRuns, PageOf(name));
+                        if (pages is not null) SetResult(frame.ResultRuns, PageOf(name));
                         if (stack.Count > 0) stack.Peek().Parts.Add((null, name));
                     }
                     else if (instruction.TrimStart().StartsWith("IF", StringComparison.Ordinal) && frame.Parts.Count(part => part.Reference is not null) >= 2)
                     {
-                        var value = EvaluateIf(frame.Parts, PageOf);
-                        if (value.Length == 0) missing += 1;
-                        SetResult(frame.ResultRuns, value);
+                        if (pages is not null)
+                        {
+                            var value = EvaluateIf(frame.Parts, PageOf);
+                            if (value.Length == 0) missing += 1;
+                            SetResult(frame.ResultRuns, value);
+                        }
+                        if (flatten && frame.InResult)
+                        {
+                            var fieldRuns = runs.GetRange(frame.FirstRun, index - frame.FirstRun + 1);
+                            if (fieldRuns.All(item => ReferenceEquals(item.Parent, run.Parent)))
+                                WordStructure.RemoveRange(fieldRuns.Except(frame.ResultRuns));
+                        }
                     }
                 }
                 else if (!frame.InResult && run.GetFirstChild<Wp.FieldCode>() is { } code)
@@ -224,8 +235,9 @@ static class PageReferenceBuilder
     }
 
     /// <summary>域代码按顺序记下的文字（Text）和嵌套 PAGEREF 的书签（Reference）。</summary>
-    sealed class FieldFrame
+    sealed class FieldFrame(int firstRun)
     {
+        public int FirstRun { get; } = firstRun;
         public List<(string? Text, string? Reference)> Parts { get; } = [];
         public bool InResult { get; set; }
         public List<Wp.Run> ResultRuns { get; } = [];
