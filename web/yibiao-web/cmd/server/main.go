@@ -100,7 +100,7 @@ func run() error {
 	cronSched.Start(ctx)
 
 	// --- HTTP ---
-	e := server.New(server.Deps{
+	e, cleanup := server.New(server.Deps{
 		Context:    ctx,
 		Config:     cfg,
 		Logger:     logger,
@@ -109,6 +109,7 @@ func run() error {
 		Version:    version,
 		Workspaces: wsMgr,
 	})
+	defer cleanup()
 
 	srv := &http.Server{
 		Addr:         cfg.HTTP.Addr,

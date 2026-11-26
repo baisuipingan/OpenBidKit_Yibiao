@@ -6,9 +6,17 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.43-web',
+    changes: [
+      '废标检查中的错别字结果显示原文行号。',
+      '整本 AI 调整可定位并修改商务底稿多层嵌套表格中的静态文字。',
+      'Word 转换进程超时后，重试会自动启动替代进程。',
+    ],
+  },
+  {
     version: '0.1.42-web',
     changes: [
-      '废标检查分轮核验，长投标包按段审阅，错别字结果显示核实后的原文位置。',
+      '废标检查分轮核验，长投标包按段审阅，错别字结果按原文核对。',
       '整本 AI 调整可同时更新同一商务表格内的多个静态单元格。',
       'Word 转换缺少结果或输出时，导出修复可读取转换任务的失败阶段。',
     ],

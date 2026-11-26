@@ -1,7 +1,9 @@
 package businesstemplate
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,21 +13,77 @@ import (
 )
 
 type ParagraphEdit struct {
-	ChapterID     string   `json:"chapter_id"`
-	Block         *int     `json:"block"`
-	Operation     string   `json:"op"`
-	Text          string   `json:"text,omitempty"`
-	Row           *int     `json:"row,omitempty"`
-	Column        *int     `json:"column,omitempty"`
-	Expected      string   `json:"expected,omitempty"`
-	ExpectedCells []string `json:"expected_cells,omitempty"`
-	Cells         []string `json:"cells,omitempty"`
+	ChapterID     string                `json:"chapter_id"`
+	Block         *int                  `json:"block"`
+	Operation     string                `json:"op"`
+	Text          string                `json:"text,omitempty"`
+	Row           *int                  `json:"row,omitempty"`
+	Column        *int                  `json:"column,omitempty"`
+	TablePath     []NestedTablePathStep `json:"table_path,omitempty"`
+	Expected      string                `json:"expected,omitempty"`
+	ExpectedCells []string              `json:"expected_cells,omitempty"`
+	Cells         []string              `json:"cells,omitempty"`
+}
+
+// A step picks a direct child table in the specified parent cell.
+type NestedTablePathStep struct {
+	Row    *int `json:"row"`
+	Column *int `json:"column"`
+	Table  *int `json:"table"`
+}
+
+func (edit *ParagraphEdit) UnmarshalJSON(raw []byte) error {
+	type editFields ParagraphEdit
+	var input struct {
+		editFields
+		TablePath json.RawMessage `json:"table_path"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return err
+	}
+	candidate := ParagraphEdit(input.editFields)
+	if input.TablePath != nil {
+		decoder := json.NewDecoder(bytes.NewReader(input.TablePath))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&candidate.TablePath); err != nil {
+			return fmt.Errorf("内表路径格式无效: %w", err)
+		}
+		if err := candidate.validateTablePath(); err != nil {
+			return err
+		}
+	}
+	*edit = candidate
+	return nil
+}
+
+func (edit ParagraphEdit) validateTablePath() error {
+	if edit.Operation != "replace_cell" || len(edit.TablePath) == 0 {
+		return errors.New("非空内表路径仅用于修改单元格")
+	}
+	if edit.Block == nil || *edit.Block < 0 || edit.Row == nil || *edit.Row < 0 || edit.Column == nil || *edit.Column < 0 {
+		return errors.New("内表调整需要有效的正文块及目标行列坐标")
+	}
+	for _, step := range edit.TablePath {
+		if step.Row == nil || *step.Row < 0 || step.Column == nil || *step.Column < 0 || step.Table == nil || *step.Table < 0 {
+			return errors.New("内表路径每层需要非负整数行、网格列和子表序号")
+		}
+	}
+	return nil
 }
 
 // EditParagraphs edits a candidate Word base and returns the adjusted chapter ranges.
 func EditParagraphs(ctx context.Context, client *openxml.Client, base []byte, fields FieldSet, edits []ParagraphEdit) ([]byte, FieldSet, error) {
 	if len(base) == 0 || fields.Version != fieldsVersion {
 		return nil, FieldSet{}, errors.New("缺少商务模版底稿或字段定义")
+	}
+	for _, edit := range edits {
+		if edit.TablePath != nil {
+			if err := edit.validateTablePath(); err != nil {
+				return nil, FieldSet{}, err
+			}
+		}
 	}
 	workspace, err := newWorkspace()
 	if err != nil {

@@ -59,6 +59,7 @@ func TestExportJobDiagnosticSurvivesCleanup(t *testing.T) {
 		{name: "timeout", stage: "timeout"},
 		{name: "missing result", respond: true, stage: "result"},
 		{name: "invalid result", respond: true, result: "{", stage: "result"},
+		{name: "inconsistent success", respond: true, ok: true, result: `{"ok":false}`, stage: "result"},
 		{name: "missing output", respond: true, ok: true, result: `{"ok":true}`, stage: "output"},
 		{name: "missing workspace output", respond: true, ok: true, result: `{"ok":true}`, stage: "output", workspaceOutput: true},
 		{name: "explicit failure", respond: true, result: `{"ok":false,"error":"fixture failure"}`, stage: "result"},
@@ -95,18 +96,14 @@ func TestExportJobDiagnosticSurvivesCleanup(t *testing.T) {
 				mockDone <- err
 			}()
 			defer out.Close()
-			client := &Client{
-				cfg: Config{StartTimeout: time.Second, JobTimeout: 100 * time.Millisecond},
-				log: slog.Default(), procs: make(chan *helperProc, 1),
-			}
-			client.procs <- &helperProc{stdin: send, stdout: bufio.NewReader(recv), workdir: workdir}
+			worker := &helperProc{stdin: send, stdout: bufio.NewReader(recv), workdir: workdir}
 			request := map[string]any{"action": "fill-toc-page-numbers", "flatten_page_refs": true}
 			output := map[string]string{"output.docx": filepath.Join(workdir, "collected.docx")}
 			opts := ExecuteOptions{CollectJobFiles: output}
 			if item.workspaceOutput {
 				opts = ExecuteOptions{CollectBack: output}
 			}
-			_, err := client.ExecuteWithFiles(t.Context(), request, opts)
+			_, err := worker.execute(t.Context(), "fill-toc-page-numbers", request, 100*time.Millisecond, opts, slog.Default())
 			if mockErr := <-mockDone; mockErr != nil {
 				t.Fatal(mockErr)
 			}
@@ -117,7 +114,7 @@ func TestExportJobDiagnosticSurvivesCleanup(t *testing.T) {
 			diag := actionErr.Diagnostic
 			if diag.Action != "fill-toc-page-numbers" || diag.Stage != item.stage || diag.JobID == "" ||
 				!diag.Request.FlattenPageRefs || diag.Request.ExpectedOutputs != 1 ||
-				diag.Result.Received != (item.result != "" && item.result != "{") || diag.Result.OK != item.ok {
+				diag.Result.Received != (item.result != "" && item.result != "{") || diag.Result.OK != (item.result == `{"ok":true}`) {
 				t.Fatalf("incorrect conversion evidence: %+v", diag)
 			}
 			if item.stage == "timeout" && !errors.Is(err, ErrJobTimeout) {

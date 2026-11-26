@@ -3,6 +3,8 @@ package businesstemplate
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
+	"encoding/xml"
 	"log/slog"
 	"os"
 	"strings"
@@ -93,6 +95,148 @@ func TestEditBusinessTableStaticCells(t *testing.T) {
 	}
 }
 
+func TestEditBusinessNestedTableStaticCells(t *testing.T) {
+	binary := os.Getenv("OPENXML_BINARY")
+	if binary == "" {
+		t.Skip("OPENXML_BINARY is required for the helper integration test")
+	}
+	ctx := t.Context()
+	client, err := openxml.NewClient(ctx, openxml.Config{Binary: binary, PoolSize: 1}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	const chapterID = "business"
+	fields := FieldSet{
+		Version:  fieldsVersion,
+		Chapters: []Chapter{{ID: chapterID, Title: "商务附件", StartBlock: 0, EndBlock: 1}},
+		Fields:   []Field{{ID: "f0001", Name: "联系人", Kind: "text", TableID: "t1", Row: 1}},
+	}
+	base := nestedCellEditFixture(t)
+	step := func(row, column, table int) NestedTablePathStep {
+		return NestedTablePathStep{Row: &row, Column: &column, Table: &table}
+	}
+	update := func(row, column int, expected, replacement string, path ...NestedTablePathStep) ParagraphEdit {
+		block := 0
+		return ParagraphEdit{ChapterID: chapterID, Block: &block, Operation: "replace_cell", Row: &row, Column: &column,
+			TablePath: path, Expected: expected, Text: replacement}
+	}
+	second := update(0, 1, "相同原文", "仅修改第二张内表", step(0, 0, 1))
+	deep := update(0, 1, "相同原文", "仅修改最深层内表", step(0, 0, 1), step(0, 0, 0))
+	edited, updated, err := EditParagraphs(ctx, client, base, fields, []ParagraphEdit{second, deep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Chapters[0] != fields.Chapters[0] || updated.Fields[0].Row != fields.Fields[0].Row || updated.Fields[0].TableID != fields.Fields[0].TableID {
+		t.Fatalf("cell edits shifted chapter or field coordinates: %+v", updated)
+	}
+	body := readDocumentXML(t, edited)
+	for _, text := range []string{"yibiao:field:f0001", "sdtLocked", ">待填写</w:t>", `w:name="ProtectedNested"`, `<w:bookmarkEnd w:id="27"`, "<w:b />"} {
+		if !strings.Contains(body, text) {
+			t.Fatalf("nested cell edits lost %q: %s", text, body)
+		}
+	}
+	type cell struct {
+		Text   string `xml:"p>r>t"`
+		Tables []struct {
+			Cells []cell `xml:"tr>tc"`
+		} `xml:"tbl"`
+	}
+	var output struct {
+		Cells []cell `xml:"body>tbl>tr>tc"`
+	}
+	if err := xml.Unmarshal([]byte(body), &output); err != nil {
+		t.Fatal(err)
+	}
+	outer := output.Cells
+	if len(outer) != 3 || len(outer[0].Tables) != 2 || len(outer[2].Tables) != 1 {
+		t.Fatalf("unexpected outer or nested table structure: %s", body)
+	}
+	firstCells, secondCells := outer[0].Tables[0].Cells, outer[0].Tables[1].Cells
+	if len(firstCells) != 3 || len(secondCells) != 2 || len(secondCells[0].Tables) != 1 {
+		t.Fatalf("unexpected inner table structure: %s", body)
+	}
+	deepCells, protectedCells := secondCells[0].Tables[0].Cells, outer[2].Tables[0].Cells
+	if len(deepCells) != 2 || len(protectedCells) != 2 || outer[1].Text != "相同原文" || firstCells[1].Text != "相同原文" ||
+		secondCells[1].Text != second.Text || deepCells[1].Text != deep.Text || protectedCells[1].Text != "相同原文" {
+		t.Fatalf("edits did not resolve to the selected nested cells: %s", body)
+	}
+
+	for _, scenario := range []struct {
+		name  string
+		edits []ParagraphEdit
+		error string
+	}{
+		{"duplicate target", []ParagraphEdit{second, second}, "同一单元格"},
+		{"wrong child table ordinal", []ParagraphEdit{update(0, 1, "相同原文", "替换", step(0, 0, 2))}, "找不到内表路径"},
+		{"protected parent range", []ParagraphEdit{second, update(0, 1, "相同原文", "替换", step(0, 2, 0))}, "该内表处于字段或书签范围内"},
+		{"protected inner field", []ParagraphEdit{update(0, 2, "待填写", "替换", step(0, 0, 0))}, "不能包含字段"},
+		{"stale target text", []ParagraphEdit{update(0, 1, "旧版本内容", "替换", step(0, 0, 1))}, "expected"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			output, _, err := EditParagraphs(ctx, client, base, fields, scenario.edits)
+			if err == nil || !strings.Contains(err.Error(), scenario.error) || len(output) != 0 {
+				t.Fatalf("edit should return no candidate and %q, got %v", scenario.error, err)
+			}
+		})
+	}
+}
+
+func TestParagraphEditNestedTablePathJSON(t *testing.T) {
+	const single = `{"chapter_id":"business","block":0,"op":"replace_cell","row":0,"column":1,"expected":"原文","text":"改文"`
+	const step = `{"row":0,"column":0,"table":1}`
+	for _, manifest := range []string{single + `}`, single + `,"table_path":[` + step + `]}`} {
+		var edit ParagraphEdit
+		if err := json.Unmarshal([]byte(manifest), &edit); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantPath := strings.Contains(manifest, `"table_path"`)
+		gotPath := bytes.Contains(encoded, []byte(`"table_path":[`+step+`]`))
+		if gotPath != wantPath || (!wantPath && bytes.Contains(encoded, []byte(`"table_path"`))) {
+			t.Fatalf("valid edit changed path on round trip: %s", encoded)
+		}
+	}
+	for _, path := range []string{
+		`,"table_path":null`, `,"table_path":[]`, `,"table_path":[null]`, `,"table_path":{}`, `,"table_path":[{}]`,
+		`,"table_path":[{"row":0,"column":0}]`, `,"table_path":[{"row":-1,"column":0,"table":0}]`,
+		`,"table_path":[{"row":0,"column":0,"table":0,"ordinal":1}]`, `,"tablePath":[` + step + `]`,
+	} {
+		var edit ParagraphEdit
+		if err := json.Unmarshal([]byte(single+path+`}`), &edit); err == nil {
+			t.Fatalf("invalid path decoded without an error: %s", path)
+		}
+	}
+	for _, manifest := range []string{
+		strings.Replace(single, `"op":"replace_cell"`, `"op":"delete"`, 1) + `,"table_path":[` + step + `]}`,
+		strings.Replace(single, `"row":0,`, "", 1) + `,"table_path":[` + step + `]}`,
+	} {
+		var edit ParagraphEdit
+		if err := json.Unmarshal([]byte(manifest), &edit); err == nil {
+			t.Fatalf("unexpectedly decoded an invalid nested edit: %s", manifest)
+		}
+	}
+}
+
+func nestedCellEditFixture(t *testing.T) []byte {
+	t.Helper()
+	const opening = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`
+	const same = `<w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>相同原文</w:t></w:r></w:p></w:tc>`
+	const tableTwo = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>`
+	const tableThree = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>`
+	const tableEnd = `</w:tr></w:tbl>`
+	const field = `<w:tc><w:p><w:sdt><w:sdtPr><w:lock w:val="sdtLocked"/><w:id w:val="159"/><w:tag w:val="yibiao:field:f0001"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>待填写</w:t></w:r></w:sdtContent></w:sdt></w:p></w:tc>`
+	const deep = tableTwo + `<w:tc><w:p><w:r><w:t>第三层</w:t></w:r></w:p></w:tc>` + same + tableEnd
+	const first = tableThree + `<w:tc><w:p><w:r><w:t>第一张内表</w:t></w:r></w:p></w:tc>` + same + field + tableEnd
+	const second = tableTwo + `<w:tc>` + deep + `<w:p/></w:tc>` + same + tableEnd
+	const protected = `<w:tc><w:p><w:bookmarkStart w:id="27" w:name="ProtectedNested"/></w:p>` + tableTwo + `<w:tc><w:p/></w:tc>` + same + tableEnd + `<w:p><w:bookmarkEnd w:id="27"/></w:p></w:tc>`
+	return packageCellEditFixture(t, opening+tableThree+`<w:tc>`+first+`<w:p><w:r><w:t>表格间段落</w:t></w:r></w:p>`+second+`<w:p/></w:tc>`+same+protected+tableEnd+`<w:sectPr/></w:body></w:document>`)
+}
+
 func staticCellEditFixture(t *testing.T) []byte {
 	t.Helper()
 	const doc = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
@@ -102,6 +246,11 @@ func staticCellEditFixture(t *testing.T) []byte {
 <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p><w:r><w:t>原文字</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>
 <w:tr><w:tc><w:p><w:bookmarkStart w:id="12" w:name="ProtectedRange"/><w:r><w:t>书签开始</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>受书签范围保护的文字</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>书签结束</w:t></w:r><w:bookmarkEnd w:id="12"/></w:p></w:tc></w:tr>
 </w:tbl><w:sectPr/></w:body></w:document>`
+	return packageCellEditFixture(t, doc)
+}
+
+func packageCellEditFixture(t *testing.T, doc string) []byte {
+	t.Helper()
 	parts := fstest.MapFS{
 		"[Content_Types].xml": {Data: []byte(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`)},
 		"_rels/.rels":         {Data: []byte(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`)},

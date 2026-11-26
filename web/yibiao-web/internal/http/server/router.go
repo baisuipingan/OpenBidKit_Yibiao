@@ -60,8 +60,8 @@ type Deps struct {
 	Workspaces *workspace.Manager
 }
 
-// New 创建 Echo 实例并注册全部路由。
-func New(d Deps) *echo.Echo {
+// New 创建 Echo 实例，并返回 HTTP 停止后执行的清理函数。
+func New(d Deps) (*echo.Echo, func()) {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
@@ -148,7 +148,7 @@ func New(d Deps) *echo.Echo {
 	var exportSvc *export.Service
 	var openxmlClient *openxml.Client
 	if d.Config.OpenXML.Binary != "" {
-		oc, err := openxml.NewClient(context.Background(), openxml.Config{
+		oc, err := openxml.NewClient(d.Context, openxml.Config{
 			Binary:     d.Config.OpenXML.Binary,
 			PoolSize:   d.Config.OpenXML.PoolSize,
 			JobTimeout: d.Config.OpenXML.JobTimeout,
@@ -636,7 +636,11 @@ func New(d Deps) *echo.Echo {
 		taskH.StartOutlineRecovery(d.Context)
 	}
 
-	return e
+	return e, func() {
+		if openxmlClient != nil {
+			_ = openxmlClient.Close()
+		}
+	}
 }
 
 // eventPublisherAdapter 把 events.Bus 适配成 agent.EventPublisher。

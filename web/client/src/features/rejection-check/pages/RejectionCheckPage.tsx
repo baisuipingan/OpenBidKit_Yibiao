@@ -517,6 +517,7 @@ function TypoFindingItem({ finding, bidLabel, expanded, onToggle, onDelete, onCo
       {expanded && (
         <div className="rejection-finding-detail typo-finding-detail">
           <TypoOriginalBlock excerpt={finding.originalExcerpt} wrongText={finding.wrongText} />
+          {finding.locationHint && <FindingDetailBlock label="原文位置" content={finding.locationHint} />}
           <FindingDetailBlock label="判断原因" content={finding.reason} />
         </div>
       )}

@@ -66,10 +66,11 @@ type Client struct {
 	log *slog.Logger
 
 	mu     sync.Mutex
-	procs  chan *helperProc
-	closed bool
-	// 所有进程的引用，关闭时统一杀
-	all []*helperProc
+	active sync.WaitGroup
+	close  sync.Once
+	ctx    context.Context
+	cancel context.CancelFunc
+	procs  chan *helperProc // nil 表示该空闲位置需要启动替代进程。
 }
 
 // helperProc 是一个助手进程。
@@ -78,9 +79,7 @@ type helperProc struct {
 	stdin   io.WriteCloser
 	stdout  *bufio.Reader
 	workdir string
-	// mu 保证一次只跑一个任务
-	mu     sync.Mutex
-	closed bool
+	closed  bool
 }
 
 // NewClient 创建客户端并预热进程池。
@@ -103,21 +102,23 @@ func NewClient(ctx context.Context, cfg Config, log *slog.Logger) (*Client, erro
 		cfg.StartTimeout = 30 * time.Second
 	}
 
+	poolCtx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		cfg:   cfg,
-		log:   log,
-		procs: make(chan *helperProc, cfg.PoolSize),
+		cfg:    cfg,
+		log:    log,
+		ctx:    poolCtx,
+		cancel: cancel,
+		procs:  make(chan *helperProc, cfg.PoolSize),
 	}
 
 	// 预热：启动全部进程
 	for i := 0; i < cfg.PoolSize; i++ {
-		p, err := c.startProc(ctx, i)
+		p, err := c.startProc(ctx)
 		if err != nil {
 			// 启动失败时清理已启动的
 			c.Close()
 			return nil, fmt.Errorf("启动助手进程 %d 失败: %w", i, err)
 		}
-		c.all = append(c.all, p)
 		c.procs <- p
 	}
 
@@ -126,17 +127,23 @@ func NewClient(ctx context.Context, cfg Config, log *slog.Logger) (*Client, erro
 }
 
 // startProc 启动一个助手进程。
-func (c *Client) startProc(ctx context.Context, index int) (*helperProc, error) {
+func (c *Client) startProc(ctx context.Context) (_ *helperProc, err error) {
 	// 每个进程独立工作目录，避免互相干扰
-	workdir, err := os.MkdirTemp("", fmt.Sprintf("openxml-%d-*", index))
+	workdir, err := os.MkdirTemp("", "openxml-*")
 	if err != nil {
 		return nil, fmt.Errorf("创建临时目录失败: %w", err)
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(workdir)
+		}
+	}()
 	if err := os.MkdirAll(filepath.Join(workdir, "openxml-jobs"), 0o755); err != nil {
 		return nil, err
 	}
 
 	cmd := exec.Command(c.cfg.Binary, "--workspace", workdir)
+	cmd.WaitDelay = time.Second
 	// 助手需要 UTF-8 环境
 	cmd.Env = append(os.Environ(), "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false")
 
@@ -146,6 +153,7 @@ func (c *Client) startProc(ctx context.Context, index int) (*helperProc, error) 
 	}
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, fmt.Errorf("创建 stdout 管道失败: %w", err)
 	}
 	// stderr 收集起来便于排查
@@ -164,8 +172,8 @@ func (c *Client) startProc(ctx context.Context, index int) (*helperProc, error) 
 	}
 
 	// 健康检查：发 ping 确认能响应
-	if err := p.ping(c.cfg.StartTimeout); err != nil {
-		_ = cmd.Process.Kill()
+	if err := p.ping(ctx, c.cfg.StartTimeout); err != nil {
+		p.terminate()
 		return nil, fmt.Errorf("助手无响应: %w（stderr: %s）", err, stderrBuf.String())
 	}
 
@@ -211,29 +219,47 @@ func (c *Client) Execute(ctx context.Context, req map[string]any) (*Result, erro
 // ExecuteWithFiles 执行动作并处理文件进出。
 func (c *Client) ExecuteWithFiles(ctx context.Context, req map[string]any, opts ExecuteOptions) (*Result, error) {
 	action, _ := req["action"].(string)
+	c.mu.Lock()
+	if c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return nil, exportJobError(action, "", "acquire", req, opts, nil, ErrPoolClosed)
+	}
+	c.active.Add(1)
+	c.mu.Unlock()
+	defer c.active.Done()
+
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer stop()
+	defer cancel()
+
 	// 取一个空闲进程
 	var p *helperProc
 	select {
-	case ready, ok := <-c.procs:
-		if !ok {
-			return nil, exportJobError(action, "", "acquire", req, opts, nil, ErrPoolClosed)
-		}
-		p = ready
+	case p = <-c.procs:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(c.cfg.StartTimeout):
 		return nil, exportJobError(action, "", "acquire", req, opts, nil, ErrNoAvailable)
 	}
 
-	// 用完归还
 	defer func() {
-		c.mu.Lock()
-		closed := c.closed
-		c.mu.Unlock()
-		if !closed && !p.closed {
-			c.procs <- p
+		if p != nil && p.closed {
+			_ = os.RemoveAll(p.workdir)
+			p = nil
 		}
+		c.procs <- p
 	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p == nil {
+		var err error
+		p, err = c.startProc(ctx)
+		if err != nil {
+			return nil, exportJobError(action, "", "acquire", req, opts, nil, err)
+		}
+	}
 
 	if opts.WorkspaceSubdir != "" {
 		subdir := filepath.FromSlash(opts.WorkspaceSubdir)
@@ -302,26 +328,24 @@ func (p *helperProc) collectFiles(files map[string]string) error {
 
 // execute 在单个进程上执行任务。
 func (p *helperProc) execute(ctx context.Context, action string, req map[string]any, timeout time.Duration, opts ExecuteOptions, log *slog.Logger) (result *Result, err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.closed {
-		return nil, ErrHelperFailed
-	}
-
 	// 生成任务 ID（只允许字母数字点横线下划线）
 	jobID := fmt.Sprintf("%d-%s", time.Now().UnixMilli(), randSuffix())
 	jobDir := filepath.Join(p.workdir, "openxml-jobs", jobID)
 	stage := "prepare"
 	var recorded *Result
 	defer func() {
-		if collectErr := p.collectFiles(opts.CollectBack); collectErr != nil {
-			if err == nil && isExportDiagnosticAction(action) {
-				result, err, stage = nil, collectErr, "output"
-			} else {
-				log.Warn("取回产物失败", slog.String("error", collectErr.Error()))
+		if p.closed {
+			p.terminate()
+		} else if err == nil {
+			if collectErr := p.collectFiles(opts.CollectBack); collectErr != nil {
+				if err == nil && isExportDiagnosticAction(action) {
+					result, err, stage = nil, collectErr, "output"
+				} else {
+					log.Warn("取回产物失败", slog.String("error", collectErr.Error()))
+				}
 			}
 		}
+		_ = os.RemoveAll(jobDir)
 		if err != nil && ctx.Err() == nil {
 			err = exportJobError(action, jobID, stage, req, opts, recorded, err)
 		}
@@ -329,8 +353,6 @@ func (p *helperProc) execute(ctx context.Context, action string, req map[string]
 	if err := os.MkdirAll(jobDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建任务目录失败: %w", err)
 	}
-	defer os.RemoveAll(jobDir)
-
 	if err := prepareFiles(jobDir, opts.JobFiles); err != nil {
 		return nil, err
 	}
@@ -345,6 +367,9 @@ func (p *helperProc) execute(ctx context.Context, action string, req map[string]
 	}
 
 	// 发送 run 信号
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	stage = "send"
 	signal := fmt.Sprintf("{\"v\":1,\"type\":\"run\",\"job\":%q}\n", jobID)
 	if _, err := p.stdin.Write([]byte(signal)); err != nil {
@@ -355,29 +380,7 @@ func (p *helperProc) execute(ctx context.Context, action string, req map[string]
 	// 等待 done 信号（带超时）
 	doneCh := make(chan error, 1)
 	go func() {
-		line, err := p.stdout.ReadString('\n')
-		if err != nil {
-			doneCh <- fmt.Errorf("读取响应失败: %w", err)
-			return
-		}
-		var resp struct {
-			Type string `json:"type"`
-			Job  string `json:"job"`
-			OK   bool   `json:"ok"`
-		}
-		if err := json.Unmarshal([]byte(line), &resp); err != nil {
-			doneCh <- fmt.Errorf("解析响应失败: %w（原文：%s）", err, textutil.Truncate(line, 200))
-			return
-		}
-		if resp.Job != jobID {
-			doneCh <- fmt.Errorf("任务 ID 不匹配：期望 %s，实际 %s", jobID, resp.Job)
-			return
-		}
-		if !resp.OK {
-			doneCh <- ErrHelperFailed
-			return
-		}
-		doneCh <- nil
+		doneCh <- p.readDone(jobID)
 	}()
 
 	stage = "reply"
@@ -412,6 +415,9 @@ func (p *helperProc) execute(ctx context.Context, action string, req map[string]
 	if err != nil {
 		return nil, err
 	}
+	if !recorded.OK {
+		return nil, &ActionError{Action: action, Kind: recorded.ErrorKind, Message: recorded.Error}
+	}
 
 	stage = "output"
 	// 从 job 目录取回结果文件（如 blind-check-result.json）
@@ -434,14 +440,39 @@ func (p *helperProc) execute(ctx context.Context, action string, req map[string]
 	return recorded, nil
 }
 
+func (p *helperProc) readDone(jobID string) error {
+	line, err := p.stdout.ReadString('\n')
+	if err != nil {
+		return fmt.Errorf("读取响应失败: %w", err)
+	}
+	var reply struct {
+		Version int    `json:"v"`
+		Type    string `json:"type"`
+		Job     string `json:"job"`
+		OK      *bool  `json:"ok"`
+	}
+	if err := json.Unmarshal([]byte(line), &reply); err != nil {
+		return fmt.Errorf("解析响应失败: %w（原文：%s）", err, textutil.Truncate(line, 200))
+	}
+	if reply.Version != 1 || reply.Type != "done" || reply.OK == nil {
+		return errors.New("助手响应不符合完成信号协议")
+	}
+	if reply.Job != jobID {
+		return fmt.Errorf("任务 ID 不匹配：期望 %s，实际 %s", jobID, reply.Job)
+	}
+	if !*reply.OK {
+		return ErrHelperFailed
+	}
+	return nil
+}
+
 // ping 健康检查。
-func (p *helperProc) ping(timeout time.Duration) error {
+func (p *helperProc) ping(ctx context.Context, timeout time.Duration) error {
 	jobID := fmt.Sprintf("ping-%d", time.Now().UnixMilli())
 	jobDir := filepath.Join(p.workdir, "openxml-jobs", jobID)
 	if err := os.MkdirAll(jobDir, 0o755); err != nil {
 		return err
 	}
-	defer os.RemoveAll(jobDir)
 
 	if err := os.WriteFile(filepath.Join(jobDir, "request.json"), []byte(`{"action":"ping"}`), 0o644); err != nil {
 		return err
@@ -454,28 +485,17 @@ func (p *helperProc) ping(timeout time.Duration) error {
 
 	doneCh := make(chan error, 1)
 	go func() {
-		line, err := p.stdout.ReadString('\n')
-		if err != nil {
-			doneCh <- err
-			return
-		}
-		var resp struct {
-			OK bool `json:"ok"`
-		}
-		if err := json.Unmarshal([]byte(line), &resp); err != nil {
-			doneCh <- err
-			return
-		}
-		if !resp.OK {
-			doneCh <- ErrHelperFailed
-			return
-		}
-		doneCh <- nil
+		doneCh <- p.readDone(jobID)
 	}()
 
 	select {
 	case err := <-doneCh:
+		if err == nil {
+			_ = os.RemoveAll(jobDir)
+		}
 		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-time.After(timeout):
 		return fmt.Errorf("ping 超时")
 	}
@@ -544,49 +564,41 @@ func readResult(jobDir string) (*Result, error) {
 
 // Close 关闭全部进程。
 func (c *Client) Close() error {
-	c.mu.Lock()
-	if c.closed {
+	c.close.Do(func() {
+		c.mu.Lock()
+		c.cancel()
 		c.mu.Unlock()
-		return nil
-	}
-	c.closed = true
-	c.mu.Unlock()
 
-	close(c.procs)
-
-	for _, p := range c.all {
-		p.mu.Lock()
-		p.closed = true
-		_ = p.stdin.Close()
-		if p.cmd.Process != nil {
-			_ = p.cmd.Process.Kill()
+		c.active.Wait()
+		close(c.procs)
+		for p := range c.procs {
+			if p != nil {
+				p.terminate()
+				_ = os.RemoveAll(p.workdir)
+			}
 		}
-		_ = p.cmd.Wait()
-		// 清理工作目录
-		_ = os.RemoveAll(p.workdir)
-		p.mu.Unlock()
-	}
-
-	c.log.Info("OpenXmlHelper 进程池已关闭")
+		c.log.Info("OpenXmlHelper 进程池已关闭")
+	})
 	return nil
 }
 
-// Health 检查至少有一个进程可用。
+func (p *helperProc) terminate() {
+	_ = p.stdin.Close()
+	if p.cmd != nil {
+		_ = p.cmd.Process.Kill()
+		_ = p.cmd.Wait()
+	}
+}
+
+// Health 检查是否有空闲位置，可复用进程或启动替代进程。
 func (c *Client) Health(ctx context.Context) error {
-	c.mu.Lock()
-	closed := c.closed
-	c.mu.Unlock()
-	if closed {
+	if c.ctx.Err() != nil {
 		return ErrPoolClosed
 	}
-
-	select {
-	case p := <-c.procs:
-		c.procs <- p
-		return nil
-	default:
+	if len(c.procs) == 0 {
 		return ErrNoAvailable
 	}
+	return nil
 }
 
 // --- 内部工具 ---

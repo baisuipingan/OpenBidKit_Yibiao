@@ -16,6 +16,7 @@ sealed class EditBusinessTemplateRequest
     public List<BusinessParagraphEdit> Edits { get; set; } = [];
 }
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 sealed class BusinessParagraphEdit
 {
     [JsonPropertyName("chapter_id")]
@@ -25,10 +26,24 @@ sealed class BusinessParagraphEdit
     public string Text { get; set; } = "";
     public int? Row { get; set; }
     public int? Column { get; set; }
+    [JsonPropertyName("table_path")]
+    public List<NestedTablePathStep?>? TablePath
+    {
+        get;
+        set => field = value ?? throw new JsonException("内表路径不能为 null");
+    }
     public string Expected { get; set; } = "";
     [JsonPropertyName("expected_cells")]
     public List<string>? ExpectedCells { get; set; }
     public List<string>? Cells { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+sealed class NestedTablePathStep
+{
+    public int? Row { get; set; }
+    public int? Column { get; set; }
+    public int? Table { get; set; }
 }
 
 static class EditBusinessTemplateAction
@@ -151,6 +166,8 @@ static class EditBusinessTemplateAction
                 throw new InvalidOperationException("商务底稿调整引用了受保护或越界的正文块");
             if (protectedRanges.Contains(block))
                 throw new InvalidOperationException($"商务底稿第 {block} 块包含字段、书签或其他特殊内容");
+            if (edit.TablePath is not null && (edit.Op != "replace_cell" || edit.TablePath.Count == 0))
+                throw new InvalidOperationException("非空内表路径仅用于修改单元格");
             if (!operations.TryGetValue(block, out var blockEdits))
                 operations.Add(block, blockEdits = []);
             if (blockEdits.Count > 0 && (edit.Op != "replace_cell" || blockEdits[0].CellText is null))
@@ -200,9 +217,37 @@ static class EditBusinessTemplateAction
 
     static Wp.Text RequireEditableCell(OpenXmlElement block, BusinessParagraphEdit edit)
     {
-        if (edit.Row is not int rowIndex || rowIndex < 0 || edit.Column is not int column || column < 0)
+        var table = block;
+        foreach (var step in edit.TablePath ?? [])
+        {
+            if (step is null || step.Table is not int index || index < 0)
+                throw new InvalidOperationException("内表路径需要有效的子表序号");
+            var container = FindEditableCell(table, step.Row, step.Column);
+            var children = container.ChildElements.Where(child => child is not Wp.TableCellProperties).ToArray();
+            // Layout can flatten wrappers and text box contents into the cell's blocks.
+            if (children.Any(child => child is not (Wp.Paragraph or Wp.Table) ||
+                child is Wp.Paragraph paragraph && paragraph.Descendants<Wp.Table>().Any()))
+                throw new InvalidOperationException("内表所在单元格含包装结构或文本框，无法确认子表位置");
+            var nested = children.OfType<Wp.Table>().ElementAtOrDefault(index)
+                ?? throw new InvalidOperationException("找不到内表路径指定的子表");
+            if (ProtectedRanges(children).Contains(Array.IndexOf(children, nested)))
+                throw new InvalidOperationException("该内表处于字段或书签范围内");
+            table = nested;
+        }
+
+        var text = RequireStaticCellText(FindEditableCell(table, edit.Row, edit.Column));
+        if (!string.Equals(text.Text, edit.Expected, StringComparison.Ordinal))
+            throw new InvalidOperationException("单元格内容与 expected 不符，请读取当前表格后重试");
+        if (text.Text.Contains("{{YBPAGE", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("不能修改包含页码引用的单元格");
+        return text;
+    }
+
+    static Wp.TableCell FindEditableCell(OpenXmlElement table, int? row, int? gridColumn)
+    {
+        if (row is not int rowIndex || rowIndex < 0 || gridColumn is not int column || column < 0)
             throw new InvalidOperationException("单元格调整需要有效的行和网格列");
-        var rows = ReadOrdinaryTableRows(block);
+        var rows = ReadOrdinaryTableRows(table);
         var cell = rows.ElementAtOrDefault(rowIndex)?.Cells.SingleOrDefault(cell => cell.ColumnStart == column);
         if (cell is null)
             throw new InvalidOperationException("找不到网格列起点对应的实际单元格");
@@ -214,12 +259,7 @@ static class EditBusinessTemplateAction
         var cells = rows.SelectMany(row => row.Cells).Select(item => (OpenXmlElement)item.Cell).ToArray();
         if (ProtectedRanges(cells).Contains(Array.IndexOf(cells, cell.Cell)))
             throw new InvalidOperationException("该单元格处于字段或书签范围内");
-        var text = RequireStaticCellText(cell.Cell);
-        if (!string.Equals(text.Text, edit.Expected, StringComparison.Ordinal))
-            throw new InvalidOperationException("单元格内容与 expected 不符，请读取当前表格后重试");
-        if (text.Text.Contains("{{YBPAGE", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("不能修改包含页码引用的单元格");
-        return text;
+        return cell.Cell;
     }
 
     static Wp.TableRow RequireEditableRow(OpenXmlElement block, BusinessParagraphEdit edit)
