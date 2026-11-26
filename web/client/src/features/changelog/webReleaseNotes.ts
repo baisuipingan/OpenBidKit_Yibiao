@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.51-web',
+    changes: [
+      '废标项检查支持分批追加招标原件，刷新后可逐份查看和移除。',
+      '商务模版提取可在导出副本中省略确认过的招标格式编号。完整的年月日占位作为一个字段填写。',
+    ],
+  },
+  {
     version: '0.1.50-web',
     changes: [
       '目录生成使用已保存的总字数和每节字数，为技术章节规划适当的小节数量。',
