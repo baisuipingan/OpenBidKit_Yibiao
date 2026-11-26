@@ -110,6 +110,7 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 		OriginalMarkdownPath: originalPath, NoTechnicalScoreMode: plan.NoTechnicalScores,
 		WordSources:     wordSources,
 		MarkdownSources: markdownSources,
+		KnowledgeHashes: plan.KnowledgeHashes,
 		Resume:          &agent.ResumeSpec{TaskID: task.TaskID, WorkspaceDir: task.WorkspaceDir, SessionFile: plan.SessionFile},
 		Ready:           ready,
 		ReviewSelection: func(ctx context.Context, taskID string, selection outline.Selection) (outline.Selection, error) {

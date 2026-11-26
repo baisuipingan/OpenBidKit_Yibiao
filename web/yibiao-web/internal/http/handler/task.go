@@ -23,6 +23,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
 	"github.com/patrick/yibiao-web/internal/service/image"
+	"github.com/patrick/yibiao-web/internal/service/knowledge"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/service/settings"
 	"github.com/patrick/yibiao-web/internal/service/storage"
@@ -63,6 +64,7 @@ type Task struct {
 	rulePageWord             *openxml.Client
 	rulePageWorkers          map[string]*rulePageWorker
 	contentHandler           *Content
+	outlineKnowledge         *knowledge.Matcher
 	outlineRecoveryDone      chan struct{}
 }
 
@@ -112,6 +114,10 @@ func NewTask(
 // SetTools 注入工具声明。
 func (t *Task) SetTools(decls []any) {
 	t.toolDecls = decls
+}
+
+func (t *Task) SetOutlineKnowledge(matcher *knowledge.Matcher) {
+	t.outlineKnowledge = matcher
 }
 
 // Register 注册路由。
@@ -254,6 +260,23 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		}
 	}
 
+	var knowledgeFiles map[string][]byte
+	if t.outlineKnowledge != nil && state.OutlineMode != "standalone-business" &&
+		(state.OutlineExpansionMode != "original-only" || originalPath == "") {
+		knowledgeFiles, err = t.outlineKnowledge.PrepareReferences(ctx, tenantID, projectID, nil,
+			knowledge.MatchOptions{DocumentIDs: state.ReferenceKnowledgeIDs})
+		if err != nil {
+			return httpx.Fail(c, "KNOWLEDGE_REFERENCE_UNAVAILABLE", err.Error())
+		}
+	}
+	var knowledgeHashes map[string]string
+	if len(knowledgeFiles) > 0 {
+		knowledgeHashes = make(map[string]string, len(knowledgeFiles))
+		for name, data := range knowledgeFiles {
+			knowledgeHashes[name] = storage.HashBytes(data)
+		}
+	}
+
 	recovery := &service.OutlineRecoveryPlan{
 		Mode: state.OutlineMode, ProjectName: state.OutlineProjectName, MaxLevels: outline.NormalizeLevels(req.MaxLevels),
 		ProviderEndpoint:  storage.HashBytes([]byte(provider.BaseURL)),
@@ -263,6 +286,7 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		NoTechnicalScores: req.NoTechnicalScoreMode, HasOriginal: originalPath != "",
 		HasWordSources:     len(wordSources) > 0,
 		HasMarkdownSources: len(markdownSources) > 0,
+		KnowledgeHashes:    knowledgeHashes,
 	}
 	// One-off request credentials are not retained or replaced with a different configured provider after restart.
 	explicitProvider := req.Provider != nil && req.Provider.BaseURL != "" && req.Provider.APIKey != ""
@@ -308,6 +332,8 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		OriginalMarkdownPath: originalPath,
 		WordSources:          wordSources,
 		MarkdownSources:      markdownSources,
+		KnowledgeFiles:       knowledgeFiles,
+		KnowledgeHashes:      knowledgeHashes,
 		Ready:                ready,
 		OnEvent:              onEvent,
 		ReviewSelection: func(ctx context.Context, taskID string, selection outline.Selection) (outline.Selection, error) {

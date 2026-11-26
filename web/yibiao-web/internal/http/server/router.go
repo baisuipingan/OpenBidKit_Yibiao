@@ -579,9 +579,12 @@ func New(d Deps) (*echo.Echo, func()) {
 	contentH.SetTaskRunLister(taskRunSvc)
 	contentH.SetActiveTracker(taskH)
 
-	// 知识库素材匹配：让正文生成能引用素材库里的真实内容
+	// 知识库素材供技术目录及正文按项目选择引用。
 	matcher := knowledge.NewMatcher(store.New(d.Pool), artifactSvc)
 	contentH.SetKnowledge(matcher, d.Config.Knowledge.Enabled)
+	if d.Config.Knowledge.Enabled {
+		taskH.SetOutlineKnowledge(matcher)
+	}
 	contentH.Register(api)
 	handler.RegisterWordConversion(api, wordconvert.NewService(d.Pool, uploadSvc, artifactSvc, d.Bus, d.Logger))
 

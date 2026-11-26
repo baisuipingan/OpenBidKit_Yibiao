@@ -39,7 +39,7 @@ func generationStages(opts StartOptions) []agent.Stage {
 	add := func(id, file, task string) {
 		stages = append(stages, agent.Stage{
 			ID: id, OutputFile: file, MaxRetries: 2,
-			Prompt: context + task + "\n完成后使用工具写入 " + file + "，然后结束本阶段。",
+			Prompt: context + task + knowledgeStageNote(opts, id) + "\n完成后使用工具写入 " + file + "，然后结束本阶段。",
 		})
 	}
 	scoreNote := "本任务按招标文件要求组织目录，不建立评分分组。"

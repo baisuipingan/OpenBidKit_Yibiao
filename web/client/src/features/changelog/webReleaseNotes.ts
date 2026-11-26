@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.49-web',
+    changes: [
+      '目录生成可参考项目已选的知识库原文，用于补充技术小节和写作要点。',
+      '从原方案补充目录时，页面说明招标格式和评分要求如何决定目录。',
+    ],
+  },
+  {
     version: '0.1.48-web',
     changes: [
       '目录生成完成后，可以直接进入全局事实或正文。',

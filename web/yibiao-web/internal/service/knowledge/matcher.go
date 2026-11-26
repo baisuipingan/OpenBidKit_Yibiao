@@ -111,18 +111,20 @@ func (m *Matcher) PrepareReferences(ctx context.Context, tenantID, projectID str
 		return nil, nil
 	}
 
-	manual, err := m.q.ListNodesWithKnowledge(ctx, tenant)
-	if err != nil {
-		return nil, err
-	}
-	byNode := make(map[string][]string, len(manual))
-	for _, node := range manual {
-		var ids []string
-		if err := json.Unmarshal(node.KnowledgeItemIds, &ids); err == nil {
-			byNode[node.NodeID.String()] = ids
+	if len(sections) > 0 {
+		manual, err := m.q.ListNodesWithKnowledge(ctx, tenant)
+		if err != nil {
+			return nil, err
 		}
+		byNode := make(map[string][]string, len(manual))
+		for _, node := range manual {
+			var ids []string
+			if err := json.Unmarshal(node.KnowledgeItemIds, &ids); err == nil {
+				byNode[node.NodeID.String()] = ids
+			}
+		}
+		fillReferenceHints(sections, refs, byNode, opts)
 	}
-	fillReferenceHints(sections, refs, byNode, opts)
 	if opts.ManualOnly {
 		return nil, nil
 	}
