@@ -111,7 +111,7 @@ func newDocxMedia(archive *zip.ReadCloser) (*docxMedia, error) {
 	return images, nil
 }
 
-func (m *docxMedia) markup(element xml.StartElement, depth int) (string, error) {
+func (m *docxMedia) reference(element xml.StartElement, depth int) (string, error) {
 	if m.fallbackDepth >= 0 {
 		return "", nil
 	}
@@ -157,7 +157,7 @@ func (m *docxMedia) markup(element xml.StartElement, depth int) (string, error) 
 		if m.choiceDepth >= 0 {
 			m.choices[m.choiceDepth-1] = true
 		}
-		return " ![原方案图片](" + ref + ") ", nil
+		return ref, nil
 	}
 	return "", nil
 }
@@ -229,7 +229,9 @@ func safeWordImagePart(raw string) (string, error) {
 	if !strings.HasPrefix(target.Path, "/") {
 		cleaned = path.Join("word", cleaned)
 	}
-	if !strings.HasPrefix(cleaned, "word/") || cleaned == "word/" || !filepath.IsLocal(cleaned) {
+	// OpenXmlHelper writes image parts under package-level media/. Office
+	// documents also commonly store them relative to word/document.xml.
+	if (!strings.HasPrefix(cleaned, "word/") && !strings.HasPrefix(cleaned, "media/")) || !filepath.IsLocal(cleaned) {
 		return "", errors.New("Word 内嵌图片关系超出文档范围")
 	}
 	return cleaned, nil

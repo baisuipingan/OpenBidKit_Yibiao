@@ -84,7 +84,7 @@ func BuildPrompt(opts PromptOptions) string {
 		sb.WriteString("先读 restored-original/index.json，按 node_id 读取程序还原的 Markdown；以其正文、表格和已确定的口径为基础补充当前招标要求。")
 		sb.WriteString("保持原方案、还原文件和导航文件不变，正文小节标题由当前目录提供。\n\n")
 		if opts.HasOriginalImages {
-			sb.WriteString("还原资料中格式为 ![说明](original-images/…) 的原图属于既有正文，不计入本次新增图片数量。每个原图记号都要在相应段落或表格单元格位置按原有顺序输出，重复出现的同一图片仍按出现次数保留。")
+			sb.WriteString("还原资料中的原图引用包括 ![说明](original-images/…) 和嵌套表格中 <img src=\"original-images/…\">，均属于既有正文，不计入本次新增图片数量。每个原图记号都要在相应段落或表格单元格位置按原有顺序输出，重复出现的同一图片仍按出现次数保留。")
 			sb.WriteString("使用 <figure data-yb-size=\"wide\" data-yb-fit=\"contain\"><img data-yb-asset-ref=\"原图的完整相对引用\" alt=\"说明\"></figure>，不调用生图工具替代原图，不改文件名。\n\n")
 		}
 	}

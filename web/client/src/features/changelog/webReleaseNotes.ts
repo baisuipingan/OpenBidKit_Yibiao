@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.44-web',
+    changes: [
+      '可研正文可引用所选知识库条目的完整内容。章节缺少有效引用时会匹配相关条目。',
+      '导入原方案时保留嵌套表格中的文字和图片，工作台导出的 Word 可带原图重新导入。',
+    ],
+  },
+  {
     version: '0.1.43-web',
     changes: [
       '废标检查中的错别字结果显示原文行号。',

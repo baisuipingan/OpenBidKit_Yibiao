@@ -47,3 +47,28 @@ func TestOriginalImageRestorationPreservesEachOccurrence(t *testing.T) {
 		t.Fatalf("invalid image order reached progress: %+v, %d, %v", items, done, err)
 	}
 }
+
+func TestOriginalImageRestorationKeepsNestedHTMLTableImages(t *testing.T) {
+	first := originalImagePrefix + strings.Repeat("a", 64) + ".png"
+	second := originalImagePrefix + strings.Repeat("b", 64) + ".png"
+	third := originalImagePrefix + strings.Repeat("c", 64) + ".png"
+	source := []byte(fmt.Sprintf(`# 维护
+![段落原图](%s)
+<table><tbody><tr><td><p>内表之前<img src="%s"></p><table><tr><td><img src="%s"></td></tr></table><p>内表之后<img src="%s"></p></td></tr></tbody></table>
+`, first, first, second, third))
+	targets := []Section{{NodeID: "n1", Title: "维护"}}
+	valid := `{"assignments":[{"node_id":"n1","source_ranges":[{"start_line":1,"end_line":3}],"heading_lines":[1]}],"unassigned":[]}`
+	restored, err := validateOriginalRestoration(source, []byte(valid), targets)
+	if err != nil || !slices.Equal(restored.originalImagesForNode("n1"), []string{first, first, second, third}) {
+		t.Fatalf("mixed Markdown and nested HTML images lost order or references: %+v, %v", restored, err)
+	}
+	if restored.Stats.TotalImages == nil || *restored.Stats.TotalImages != 4 ||
+		restored.Stats.RestoredImages == nil || *restored.Stats.RestoredImages != 4 {
+		t.Fatalf("wrong original image counts: %+v", restored.Stats)
+	}
+
+	invalid := `{"assignments":[{"node_id":"n1","source_ranges":[{"start_line":1,"end_line":2}],"heading_lines":[1]}],"unassigned":[{"start_line":3,"end_line":3,"reason":"无关"}]}`
+	if _, err := validateOriginalRestoration(source, []byte(invalid), targets); err == nil || !strings.Contains(err.Error(), "图片不能") {
+		t.Fatalf("unassigned nested table images should be rejected, got %v", err)
+	}
+}

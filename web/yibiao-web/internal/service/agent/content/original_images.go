@@ -21,12 +21,19 @@ import (
 
 const originalImagePrefix = "original-images/"
 
-var originalImagePattern = regexp.MustCompile(`!\[[^\n\]]*\]\((original-images/[0-9a-f]{64}\.[a-z0-9]{2,5})\)`)
+const originalImagePathPattern = `original-images/[0-9a-f]{64}\.[a-z0-9]{2,5}`
+
+var originalImagePattern = regexp.MustCompile(`!\[[^\n\]]*\]\((` + originalImagePathPattern + `)\)|` +
+	`<(?i:img)\b[^>\n]*?\s+(?i:src)\s*=\s*["'](` + originalImagePathPattern + `)["'][^>\n]*>`)
 
 func originalImageReferences(markdown string) []string {
 	var references []string
 	for _, match := range originalImagePattern.FindAllStringSubmatch(markdown, -1) {
-		references = append(references, match[1])
+		if match[1] != "" {
+			references = append(references, match[1])
+		} else {
+			references = append(references, match[2])
+		}
 	}
 	return references
 }

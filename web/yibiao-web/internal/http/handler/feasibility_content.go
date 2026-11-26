@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -75,13 +76,20 @@ func (h *Feasibility) StartContent(c echo.Context) error {
 	if err != nil {
 		return httpx.Fail(c, "MISSING_PROVIDER", err.Error())
 	}
-	references, err := h.feasibilityKnowledge(ctx, tenantID, projectID, report.ReferenceDocumentIds)
+	references, err := h.feasibilityKnowledgeRows(ctx, tenantID, projectID, report.ReferenceDocumentIds, math.MaxInt32)
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	knowledge := make(map[string]feasibility.KnowledgeItem, len(references))
+	knowledge := make([]feasibility.KnowledgeContent, 0, len(references))
 	for _, reference := range references {
-		knowledge[reference.ID] = reference
+		body := strings.TrimSpace(reference.Content)
+		if body == "" {
+			continue
+		}
+		knowledge = append(knowledge, feasibility.KnowledgeContent{
+			ID:    reference.DocumentID.String() + "::" + reference.ItemID,
+			Title: reference.Title, Summary: reference.Resume, Content: body,
+		})
 	}
 
 	updatedOutline := report.OutlineData
@@ -189,7 +197,7 @@ RETURNING tasks->'contentTask'`, tenantID, projectID).Scan(&raw)
 	return feasibilityTaskStarted(c, task)
 }
 
-func (h *Feasibility) runContent(scope events.Scope, report store.FeasibilityReport, task feasibilityTask, outline map[string]any, chapters []feasibility.Chapter, knowledge map[string]feasibility.KnowledgeItem, spec agent.TextTaskSpec) {
+func (h *Feasibility) runContent(scope events.Scope, report store.FeasibilityReport, task feasibilityTask, outline map[string]any, chapters []feasibility.Chapter, knowledge []feasibility.KnowledgeContent, spec agent.TextTaskSpec) {
 	ctx := context.Background()
 	active, err := h.generateContentChapters(ctx, scope, report, &task, outline, chapters, knowledge, spec)
 	if err == nil && active {
@@ -207,7 +215,7 @@ func (h *Feasibility) runContent(scope events.Scope, report store.FeasibilityRep
 	}
 }
 
-func (h *Feasibility) generateContentChapters(ctx context.Context, scope events.Scope, report store.FeasibilityReport, task *feasibilityTask, outline map[string]any, chapters []feasibility.Chapter, knowledge map[string]feasibility.KnowledgeItem, spec agent.TextTaskSpec) (bool, error) {
+func (h *Feasibility) generateContentChapters(ctx context.Context, scope events.Scope, report store.FeasibilityReport, task *feasibilityTask, outline map[string]any, chapters []feasibility.Chapter, knowledge []feasibility.KnowledgeContent, spec agent.TextTaskSpec) (bool, error) {
 	if task.Stats.Phase == "human-writing" {
 		return true, nil
 	}

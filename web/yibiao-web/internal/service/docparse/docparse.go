@@ -158,12 +158,9 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 	var sb strings.Builder
 	var (
 		inParagraph bool
-		inTableRow  bool
 		paraStyle   string
 		paraText    strings.Builder
-		rowCells    []string
-		cellText    strings.Builder
-		inCell      bool
+		tables      []*docxTable
 		// numPr 表示列表项
 		isListItem bool
 		level      int
@@ -247,19 +244,26 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 			break
 		}
 
+		var table *docxTable
+		var cell *docxTableCell
+		if len(tables) > 0 {
+			table = tables[len(tables)-1]
+			cell = table.cell
+		}
+
 		switch t := tok.(type) {
 		case xml.StartElement:
 			name := t.Name.Local
 			if media != nil {
-				marker, err := media.markup(t, len(stack))
+				reference, err := media.reference(t, len(stack))
 				if err != nil {
 					return "", nil, err
 				}
-				if marker != "" {
-					if inCell {
-						cellText.WriteString(marker)
+				if reference != "" {
+					if cell != nil {
+						cell.writeImage(reference)
 					} else if inParagraph {
-						paraText.WriteString(marker)
+						paraText.WriteString(markdownImage(reference))
 					}
 				}
 			}
@@ -271,59 +275,82 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 					block.complexTable = true
 				}
 				if (name == "sdt" || name == "customXml") && depthInBody() == 1 {
-					block.wrapperStart = len(block.rowSpans)
+					block.wrapperStart = len(table.rows)
 				}
 			}
 			stack = append(stack, name)
 
 			switch name {
 			case "p":
-				inParagraph = true
-				paraStyle = ""
-				isListItem = false
-				level = 0
-				paraText.Reset()
+				if cell == nil {
+					inParagraph = true
+					paraStyle = ""
+					isListItem = false
+					level = 0
+					paraText.Reset()
+				}
 
 			case "pStyle":
-				paraStyle = attrValue(t.Attr, "val")
+				if cell == nil {
+					paraStyle = attrValue(t.Attr, "val")
+				}
 
 			case "numPr":
-				isListItem = true
+				if cell == nil {
+					isListItem = true
+				}
 
 			case "ilvl":
-				if v := attrValue(t.Attr, "val"); v != "" {
-					level = atoiSafe(v)
+				if cell == nil {
+					level = atoiSafe(attrValue(t.Attr, "val"))
 				}
 
 			case "tbl":
-				sb.WriteString("\n")
+				child := &docxTable{}
+				if cell != nil {
+					table.nested = true
+					cell.flushParagraph()
+					cell.blocks = append(cell.blocks, docxCellBlock{table: child})
+				} else if table == nil && inParagraph {
+					// A text box can embed a table inside a top-level paragraph.
+					flushParagraph()
+				}
+				tables = append(tables, child)
 
 			case "tr":
-				inTableRow = true
-				rowCells = nil
+				if table != nil {
+					table.rows = append(table.rows, nil)
+				}
 
 			case "tc":
-				inCell = true
-				cellText.Reset()
+				if table != nil && len(table.rows) > 0 {
+					row := &table.rows[len(table.rows)-1]
+					table.cell = &docxTableCell{}
+					*row = append(*row, table.cell)
+				}
 
 			case "t":
 				// 文本内容在 CharData 里处理
 
 			case "tab":
-				if inParagraph {
-					paraText.WriteString("\t")
+				if cell != nil {
+					cell.paragraph.WriteByte(' ')
+				} else if inParagraph {
+					paraText.WriteByte('\t')
 				}
 
 			case "br":
-				if inParagraph {
-					paraText.WriteString(" ")
+				if cell != nil {
+					cell.paragraph.WriteString("<br>")
+				} else if inParagraph {
+					paraText.WriteByte(' ')
 				}
 			}
 
 		case xml.CharData:
 			text := string(t)
-			if inCell {
-				cellText.WriteString(text)
+			if cell != nil {
+				cell.writeText(text, len(stack) > 0 && stack[len(stack)-1] == "t")
 			} else if inParagraph {
 				paraText.WriteString(text)
 			}
@@ -339,52 +366,45 @@ func convertDocumentXMLWithImages(ctx context.Context, r io.Reader, media *docxM
 
 			switch name {
 			case "p":
-				if inParagraph {
-					if inCell {
-						// 单元格内的段落：把文本并入单元格
-						cellText.WriteString(" ")
-					} else {
-						flushParagraph()
-					}
+				if cell != nil {
+					cell.text.WriteByte(' ')
+					cell.flushParagraph()
+				} else if inParagraph {
+					flushParagraph()
 					inParagraph = false
 				}
 
 			case "tc":
-				if inCell {
-					rowCells = append(rowCells, strings.TrimSpace(cellText.String()))
-					cellText.Reset()
-					inCell = false
+				if table != nil {
+					table.cell = nil
 				}
-
-			case "tr":
-				row := textSpan{start: sb.Len(), end: sb.Len()}
-				if inTableRow && len(rowCells) > 0 {
-					sb.WriteString("| ")
-					sb.WriteString(strings.Join(rowCells, " | "))
-					sb.WriteString(" |\n")
-					row.end = sb.Len()
-					// 第一行后加分隔行
-					if len(rowCells) > 0 {
-						sb.WriteString("|")
-						for range rowCells {
-							sb.WriteString(" --- |")
-						}
-						sb.WriteString("\n")
-					}
-				}
-				if isTableRow() {
-					block := &blocks[len(blocks)-1]
-					block.rowSpans = append(block.rowSpans, row)
-				}
-				inTableRow = false
-				rowCells = nil
 
 			case "tbl":
-				sb.WriteString("\n")
+				if table != nil {
+					tables = tables[:len(tables)-1]
+					if len(tables) != 0 {
+						break
+					}
+					sb.WriteByte('\n')
+					if table.nested {
+						// A single HTML block keeps every nested row inside its outer cell.
+						table.writeHTML(&sb)
+						sb.WriteByte('\n')
+					} else {
+						for _, cells := range table.rows {
+							row := textSpan{start: sb.Len(), end: writeMarkdownRow(&sb, cells)}
+							if depthInBody() == 0 {
+								block := &blocks[len(blocks)-1]
+								block.rowSpans = append(block.rowSpans, row)
+							}
+						}
+					}
+					sb.WriteByte('\n')
+				}
 			}
 			if (name == "sdt" || name == "customXml") && depthInBody() == 1 && stack[len(stack)-1] == "tbl" {
 				block := &blocks[len(blocks)-1]
-				if len(block.rowSpans) == block.wrapperStart {
+				if len(table.rows) == block.wrapperStart {
 					block.complexTable = true
 				}
 			}

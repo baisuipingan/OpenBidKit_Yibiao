@@ -16,6 +16,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/feasibility"
+	"github.com/patrick/yibiao-web/internal/service/knowledge"
 	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"github.com/patrick/yibiao-web/internal/store"
 )
@@ -87,10 +88,24 @@ func (h *Feasibility) StartOutline(c echo.Context) error {
 }
 
 func (h *Feasibility) feasibilityKnowledge(ctx context.Context, tenantID, projectID uuid.UUID, references []string) ([]feasibility.KnowledgeItem, error) {
-	var knowledge []feasibility.KnowledgeItem
+	items, err := h.feasibilityKnowledgeRows(ctx, tenantID, projectID, references, 80)
+	if err != nil {
+		return nil, err
+	}
+	var catalog []feasibility.KnowledgeItem
+	for _, item := range items {
+		catalog = append(catalog, feasibility.KnowledgeItem{
+			ID: item.DocumentID.String() + "::" + item.ItemID, Title: item.Title, Summary: textutil.Truncate(item.Resume, 180),
+		})
+	}
+	return catalog, nil
+}
+
+func (h *Feasibility) feasibilityKnowledgeRows(ctx context.Context, tenantID, projectID uuid.UUID, references []string, limit int32) ([]store.ListKnowledgeItemsRow, error) {
+	var rows []store.ListKnowledgeItemsRow
 	seen := map[uuid.UUID]bool{}
 	for _, ref := range references {
-		docID, err := uuid.Parse(ref)
+		docID, err := uuid.Parse(strings.TrimSpace(ref))
 		if err != nil || seen[docID] {
 			continue
 		}
@@ -102,23 +117,21 @@ func (h *Feasibility) feasibilityKnowledge(ctx context.Context, tenantID, projec
 		if err != nil {
 			return nil, err
 		}
-		if document.ProjectID != nil && *document.ProjectID != projectID {
+		if document.Status != knowledge.StatusReady || (document.ProjectID != nil && *document.ProjectID != projectID) {
 			continue
 		}
-		items, err := h.q.ListKnowledgeItems(ctx, store.ListKnowledgeItemsParams{TenantID: tenantID, DocumentID: &docID, Lim: int32(80 - len(knowledge))})
+		items, err := h.q.ListKnowledgeItems(ctx, store.ListKnowledgeItemsParams{
+			TenantID: tenantID, DocumentID: &docID, Lim: limit - int32(len(rows)),
+		})
 		if err != nil {
 			return nil, err
 		}
-		for _, item := range items {
-			knowledge = append(knowledge, feasibility.KnowledgeItem{
-				ID: docID.String() + "::" + item.ItemID, Title: item.Title, Summary: textutil.Truncate(item.Resume, 180),
-			})
-		}
-		if len(knowledge) >= 80 {
+		rows = append(rows, items...)
+		if len(rows) >= int(limit) {
 			break
 		}
 	}
-	return knowledge, nil
+	return rows, nil
 }
 
 func (h *Feasibility) runOutline(scope events.Scope, report store.FeasibilityReport, cfg feasibility.OutlineConfig, projectName string, refs []string, knowledge []feasibility.KnowledgeItem, spec agent.TextTaskSpec, task feasibilityTask) {
