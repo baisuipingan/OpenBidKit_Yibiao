@@ -59,11 +59,23 @@ func (edit *ParagraphEdit) UnmarshalJSON(raw []byte) error {
 }
 
 func (edit ParagraphEdit) validateTablePath() error {
-	if edit.Operation != "replace_cell" || len(edit.TablePath) == 0 {
-		return errors.New("非空内表路径仅用于修改单元格")
+	if len(edit.TablePath) == 0 {
+		return errors.New("内表路径不能为空")
 	}
-	if edit.Block == nil || *edit.Block < 0 || edit.Row == nil || *edit.Row < 0 || edit.Column == nil || *edit.Column < 0 {
-		return errors.New("内表调整需要有效的正文块及目标行列坐标")
+	if edit.Block == nil || *edit.Block < 0 || edit.Row == nil || *edit.Row < 0 {
+		return errors.New("内表调整需要有效的正文块和目标行号")
+	}
+	switch edit.Operation {
+	case "replace_cell":
+		if edit.Column == nil || *edit.Column < 0 {
+			return errors.New("内表单元格调整需要有效的目标列")
+		}
+	case "insert_row_after", "delete_row":
+		if edit.Column != nil || len(edit.ExpectedCells) == 0 {
+			return errors.New("内表行增删需要该行全部原文，且不单独指定列")
+		}
+	default:
+		return errors.New("内表路径仅用于调整单元格或表格行")
 	}
 	for _, step := range edit.TablePath {
 		if step.Row == nil || *step.Row < 0 || step.Column == nil || *step.Column < 0 || step.Table == nil || *step.Table < 0 {

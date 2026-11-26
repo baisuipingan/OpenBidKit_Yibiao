@@ -1387,6 +1387,8 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
     return {
       success: data.success !== false,
       adjustment_failure_id: typeof data.adjustment_failure_id === "string" ? data.adjustment_failure_id : undefined,
+      sectionIssues: data.sectionIssues,
+      autoRepairError: typeof data.autoRepairError === 'string' ? data.autoRepairError : undefined,
       path: downloadUrl,
       message: String(data.message || 'Word 已导出'),
       warnings,

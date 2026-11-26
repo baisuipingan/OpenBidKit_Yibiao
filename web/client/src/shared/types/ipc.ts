@@ -67,8 +67,17 @@ export interface WordExportProgressEvent {
   warnings?: string[];
 }
 
+export interface WordExportSectionIssue {
+  sectionId: string;
+  number?: string;
+  title: string;
+  problem: string;
+}
+
 export interface WordExportResult {
   adjustment_failure_id?: string;
+  sectionIssues?: WordExportSectionIssue[];
+  autoRepairError?: string;
   assetId?: string;
   success: boolean;
   canceled?: boolean;

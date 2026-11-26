@@ -19,6 +19,7 @@ import { AppDialog, FloatingToolbar, ProgressBar, ToolbarArrowLeftIcon, ToolbarA
 import type { BackgroundTaskState, BidAnalysisTasks, BidTemplateInspection, BusinessFillReviewSubmission, ContentGenerationOptions, GlobalFactGroupState, GlobalFactsMode, SaveOutlineRequest, SaveOutlineSelectionRequest, SectionAdjustmentTask, TechnicalPlanState, TechnicalPlanStep } from '../types';
 import type { TechnicalPlanOutlineData as OutlineData, TechnicalPlanOutlineItem as OutlineItem, OutlineMode, OutlineWordControlOptions, WordExportProgressEvent } from '../../../shared/types';
 import type { ExportTemplateRecord, ExportTemplateScope } from '../../../shared/types/exportFormat';
+import type { WordExportSectionIssue } from '../../../shared/types/ipc';
 import { ExportTemplateEditorDialog } from '../../export-format/pages/ExportFormatPage';
 
 interface TechnicalPlanHomeProps {
@@ -114,7 +115,28 @@ interface ExportProgressState {
   showPreview?: boolean;
   error?: string;
   invalidSectionId?: string;
+  sectionIssues?: (WordExportSectionIssue & { repairable: boolean })[];
   adjustmentFailureId?: string;
+}
+
+function readExportSectionIssues(payload: unknown, outline: OutlineItem[]): ExportProgressState['sectionIssues'] {
+  if (!payload || typeof payload !== 'object' || !('sectionIssues' in payload) || !Array.isArray(payload.sectionIssues)) {
+    return undefined;
+  }
+  const editable = new Set(collectLeafItems(outline).filter(item => item.content_mode === 'ai-generate').map(item => item.id));
+  return payload.sectionIssues.flatMap((issue: unknown) => {
+    if (!issue || typeof issue !== 'object' || !('sectionId' in issue) || typeof issue.sectionId !== 'string'
+      || !('title' in issue) || typeof issue.title !== 'string' || !('problem' in issue) || typeof issue.problem !== 'string') {
+      return [];
+    }
+    return [{
+      sectionId: issue.sectionId,
+      number: 'number' in issue && typeof issue.number === 'string' ? issue.number : undefined,
+      title: issue.title,
+      problem: issue.problem,
+      repairable: editable.has(issue.sectionId),
+    }];
+  });
 }
 
 const initialExportProgress: ExportProgressState = {
@@ -1065,11 +1087,14 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       }
       if (result?.success === false) {
         const message = result.message || '本次未导出 Word。';
-        setExportProgress({ open: true, running: false, progress: 100, message, warnings: [],
+        const sectionIssues = readExportSectionIssues(result, state.outlineData.outline);
+        setExportProgress({ open: true, running: false, progress: 100, warnings: [],
+          message: sectionIssues?.length ? result.autoRepairError || '' : message,
           error: result.adjustment_failure_id ? message : undefined,
+          sectionIssues,
           adjustmentFailureId: result.adjustment_failure_id,
         });
-        showToast(message, 'info');
+        if (!sectionIssues?.length) showToast(message, 'info');
         return;
       }
       setExportProgress((prev) => ({
@@ -1089,18 +1114,20 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         ? error.detail : undefined;
       const sectionId = detail && typeof detail === 'object' && 'sectionId' in detail
         && typeof detail.sectionId === 'string' ? detail.sectionId : undefined;
-      const repairable = sectionId && collectLeafItems(state.outlineData?.outline || [])
+      const sectionIssues = readExportSectionIssues(detail, state.outlineData.outline);
+      const repairable = !sectionIssues?.length && sectionId && collectLeafItems(state.outlineData.outline)
         .some(item => item.id === sectionId && item.content_mode === 'ai-generate');
       setExportProgress((prev) => ({
         ...prev,
         open: true,
         running: false,
         progress: 100,
-        message,
+        message: sectionIssues?.length ? '' : message,
         error: message,
         invalidSectionId: repairable ? sectionId : undefined,
+        sectionIssues,
       }));
-      showToast(message, 'error');
+      if (!sectionIssues?.length) showToast(message, 'error');
     } finally {
       unsubscribe?.();
     }
@@ -1909,9 +1936,26 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
               <Dialog.Title>{exportProgress.showPreview ? '整本排版预览' : exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : exportProgress.filePath ? '导出完成' : '本次未导出'}</Dialog.Title>
             </div>
             {exportProgress.showPreview && exportProgress.assetId ? <WordExportPreview assetId={exportProgress.assetId} /> : <div className="export-progress-body">
-              <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />
+              {!exportProgress.sectionIssues?.length && <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />}
               {/* 导出完成且有提示时，汇总消息与“需要核对”重复，只保留后者。 */}
-              {(exportProgress.running || exportProgress.error || !exportProgress.warnings.length) && <p>{exportProgress.message || '正在处理导出任务，请稍候。'}</p>}
+              {(exportProgress.message || !exportProgress.sectionIssues?.length) && (exportProgress.running || exportProgress.error || !exportProgress.warnings.length) && (
+                <p>{exportProgress.message || '正在处理导出任务，请稍候。'}</p>
+              )}
+              {!!exportProgress.sectionIssues?.length && (
+                <ul className="export-warning-list export-section-issues" aria-label="正文格式异常的小节">
+                  {exportProgress.sectionIssues.map(issue => {
+                    const label = [issue.number, issue.title].filter(Boolean).join(' ');
+                    return (
+                      <li key={`${issue.sectionId}:${issue.problem}`}>
+                        <div><strong>{label}</strong><small>{issue.problem}</small></div>
+                        {issue.repairable && (
+                          <button className="secondary-action" type="button" aria-label={`修正 ${label}`} onClick={() => openInvalidSection(issue.sectionId)}>修正</button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
               {exportProgress.warnings.length > 0 && (
                 <div className="export-warning-list">
                   <strong>需要核对</strong>

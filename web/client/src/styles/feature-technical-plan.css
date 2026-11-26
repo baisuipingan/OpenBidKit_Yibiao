@@ -2284,6 +2284,28 @@
   line-height: 1.55;
 }
 
+.export-section-issues {
+  margin: 0;
+  list-style: none;
+}
+
+.export-section-issues li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.export-section-issues li div {
+  display: grid;
+  gap: 3px;
+}
+
+.export-section-issues li button {
+  flex: none;
+}
+
 /* 导出前正文结构问题确认弹窗：小节较多时在列表内部滚动 */
 .export-structure-list {
   max-height: 280px;

@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.47-web',
+    changes: [
+      'Word 导出失败时列出每个格式异常的小节，并可打开对应的小节修正窗口。',
+      '整本 AI 调整可在商务底稿的嵌套表格中增删普通数据行，并保留后续字段的回填位置。',
+    ],
+  },
+  {
     version: '0.1.46-web',
     changes: [
       '商务清单预览保留全部可填写行，整本导出时整理未使用的行。',

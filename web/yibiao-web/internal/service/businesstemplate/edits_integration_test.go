@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -214,11 +215,135 @@ func TestParagraphEditNestedTablePathJSON(t *testing.T) {
 	for _, manifest := range []string{
 		strings.Replace(single, `"op":"replace_cell"`, `"op":"delete"`, 1) + `,"table_path":[` + step + `]}`,
 		strings.Replace(single, `"row":0,`, "", 1) + `,"table_path":[` + step + `]}`,
+		`{"chapter_id":"business","block":0,"op":"delete_row","row":1,"column":0,"expected_cells":["原文"],"table_path":[` + step + `]}`,
+		`{"chapter_id":"business","block":0,"op":"delete_row","row":1,"table_path":[` + step + `]}`,
 	} {
 		var edit ParagraphEdit
 		if err := json.Unmarshal([]byte(manifest), &edit); err == nil {
 			t.Fatalf("unexpectedly decoded an invalid nested edit: %s", manifest)
 		}
+	}
+}
+
+func TestEditBusinessNestedTableRows(t *testing.T) {
+	binary := os.Getenv("OPENXML_BINARY")
+	if binary == "" {
+		t.Skip("OPENXML_BINARY is required for the helper integration test")
+	}
+	ctx := t.Context()
+	client, err := openxml.NewClient(ctx, openxml.Config{Binary: binary, PoolSize: 1}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	const chapter = "business"
+	const sourceRow = "样板甲"
+	fields := FieldSet{Version: fieldsVersion,
+		Chapters: []Chapter{{ID: chapter, Title: "商务附件", StartBlock: 0, EndBlock: 1}},
+		Fields: []Field{
+			{ID: "original", Name: "目标联系人", Kind: "text", TableID: "t-target", Row: 3},
+			{ID: "sibling", Name: "相邻联系人", Kind: "text", TableID: "t-sibling", Row: 3},
+		},
+	}
+	const grid = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>`
+	cell := func(text string) string {
+		return `<w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>` + text + `</w:t></w:r></w:p></w:tc>`
+	}
+	fieldCell := func(id string, wordID int) string {
+		return fmt.Sprintf(`<w:tc><w:p><w:sdt><w:sdtPr><w:alias w:val="姓名"/><w:lock w:val="sdtLocked"/><w:id w:val="%d"/><w:tag w:val="yibiao:field:%s"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>待填写</w:t></w:r></w:sdtContent></w:sdt></w:p></w:tc>`, wordID, id)
+	}
+	row := func(left, right string) string { return `<w:tr>` + left + right + `</w:tr>` }
+	common := row(cell("表头甲"), cell("表头乙")) + row(cell(sourceRow), cell("样板乙"))
+	inner := func(id string, wordID int) string {
+		return grid + common + row(cell("固定说明"), fieldCell(id, wordID)) + `</w:tbl>`
+	}
+	container := grid + row(`<w:tc>`+inner("original", 101)+`<w:p/></w:tc>`, cell("中层相邻")) + `</w:tbl>`
+	protected := `<w:tc><w:p><w:bookmarkStart w:id="29" w:name="ReadOnlyTable"/></w:p>` + grid + common + `</w:tbl><w:p><w:bookmarkEnd w:id="29"/></w:p></w:tc>`
+	base := packageCellEditFixture(t, `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`+
+		grid+row(`<w:tc>`+inner("sibling", 102)+`<w:p/>`+container+`<w:p/></w:tc>`, protected)+
+		`</w:tbl><w:sectPr/></w:body></w:document>`)
+	const path = `[{"row":0,"column":0,"table":1},{"row":0,"column":0,"table":0}]`
+	decode := func(op string, index int, path, expected, cells string) ParagraphEdit {
+		t.Helper()
+		var edit ParagraphEdit
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"chapter_id":%q,"block":0,"op":%q,"row":%d,"table_path":%s,"expected_cells":%s%s}`, chapter, op, index, path, expected, cells)), &edit); err != nil {
+			t.Fatal(err)
+		}
+		return edit
+	}
+	insert := decode("insert_row_after", 1, path, `["样板甲","样板乙"]`, `,"cells":["新增甲","新增乙"]`)
+	edited, updated, err := EditParagraphs(ctx, client, base, fields, []ParagraphEdit{insert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fields.Fields[0]
+	want.Row++
+	if updated.Chapters[0] != fields.Chapters[0] || updated.Fields[0].Row != want.Row || updated.Fields[0].ID != want.ID ||
+		updated.Fields[0].TableID != want.TableID || updated.Fields[1].Row != fields.Fields[1].Row {
+		t.Fatalf("insert shifted unrelated coordinates or lost the target field: %+v", updated)
+	}
+	body := readDocumentXML(t, edited)
+	for _, marker := range []string{"yibiao:field:original", "yibiao:field:sibling", "ReadOnlyTable", `<w:bookmarkEnd w:id="29"`, "sdtLocked", "<w:b />", "中层相邻"} {
+		if !strings.Contains(body, marker) {
+			t.Fatalf("inner insertion lost %q: %s", marker, body)
+		}
+	}
+	if strings.Count(body, "<w:tr>") != 11 || strings.Count(body, "新增甲") != 1 || strings.Count(body, sourceRow) != 3 ||
+		strings.Index(body, "yibiao:field:sibling") >= strings.Index(body, "新增甲") || strings.Index(body, "新增甲") >= strings.Index(body, "yibiao:field:original") {
+		t.Fatalf("wrong inner table or row edited: %s", body)
+	}
+	filled, err := Fill(ctx, client, edited, updated, map[string]string{"original": "内表新联系人", "sibling": "相邻联系人"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := readDocumentXML(t, filled); !strings.Contains(body, "内表新联系人") || !strings.Contains(body, "相邻联系人") {
+		t.Fatalf("refill lost preserved field IDs: %s", body)
+	}
+	t.Log("inserted into a two-hop table, shifted only the later nested field, and refilled both fields by their original IDs")
+
+	remove := decode("delete_row", 1, path, `["样板甲","样板乙"]`, "")
+	deleted, changed, err := EditParagraphs(ctx, client, base, fields, []ParagraphEdit{remove})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := readDocumentXML(t, deleted); changed.Fields[0].Row != 2 || changed.Fields[1].Row != 3 ||
+		changed.Chapters[0] != fields.Chapters[0] || strings.Count(body, sourceRow) != 2 || strings.Count(body, "<w:tr>") != 9 ||
+		!strings.Contains(body, "yibiao:field:original") {
+		t.Fatalf("deletion did not remove only the inner target and shift its next field: %+v %s", changed, body)
+	}
+	t.Log("deleted the selected inner row while preserving sibling rows and chapter offsets")
+	for _, item := range []struct {
+		name, error string
+		edits       []ParagraphEdit
+	}{
+		{"stale source", "expected_cells", []ParagraphEdit{decode("delete_row", 1, path, `["其他甲","样板乙"]`, "")}},
+		{"protected ancestor", "书签范围", []ParagraphEdit{decode("delete_row", 1, `[{"row":0,"column":1,"table":0}]`, `["样板甲","样板乙"]`, "")}},
+		{"header", "保留表头", []ParagraphEdit{decode("delete_row", 0, path, `["表头甲","表头乙"]`, "")}},
+		{"field row", "不能包含字段", []ParagraphEdit{decode("delete_row", 2, path, `["固定说明","待填写"]`, "")}},
+		{"same outer block", "只能单独提交", []ParagraphEdit{insert, remove}},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			if data, _, err := EditParagraphs(ctx, client, base, fields, item.edits); len(data) != 0 || err == nil || !strings.Contains(err.Error(), item.error) {
+				t.Fatalf("invalid edit should return no candidate and %q, got %v", item.error, err)
+			}
+		})
+	}
+	for _, item := range []struct {
+		name string
+		edit func(*Field)
+	}{
+		{"stale coordinate", func(field *Field) { field.Row++ }},
+		{"repeat item", func(field *Field) { field.Entry = true }},
+		{"rule field", func(field *Field) { field.FillBy = "rule" }},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			staleFields := fields
+			staleFields.Fields = append([]Field(nil), fields.Fields...)
+			item.edit(&staleFields.Fields[0])
+			if data, _, err := EditParagraphs(ctx, client, base, staleFields, []ParagraphEdit{insert}); len(data) != 0 || err == nil || !strings.Contains(err.Error(), "原行号或分组无法确认") {
+				t.Fatalf("unverifiable field metadata returned a candidate: %v", err)
+			}
+		})
 	}
 }
 

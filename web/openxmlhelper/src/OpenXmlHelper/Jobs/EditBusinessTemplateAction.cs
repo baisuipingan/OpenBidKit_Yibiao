@@ -166,15 +166,16 @@ static class EditBusinessTemplateAction
                 throw new InvalidOperationException("商务底稿调整引用了受保护或越界的正文块");
             if (protectedRanges.Contains(block))
                 throw new InvalidOperationException($"商务底稿第 {block} 块包含字段、书签或其他特殊内容");
-            if (edit.TablePath is not null && (edit.Op != "replace_cell" || edit.TablePath.Count == 0))
-                throw new InvalidOperationException("非空内表路径仅用于修改单元格");
+            if (edit.TablePath is not null &&
+                (edit.Op is not ("replace_cell" or "insert_row_after" or "delete_row") || edit.TablePath.Count == 0))
+                throw new InvalidOperationException("内表路径须为非空，且仅用于调整单元格或表格行");
             if (!operations.TryGetValue(block, out var blockEdits))
                 operations.Add(block, blockEdits = []);
             if (blockEdits.Count > 0 && (edit.Op != "replace_cell" || blockEdits[0].CellText is null))
                 throw new InvalidOperationException("同一正文块的段落或表格行操作只能单独提交");
             if (edit.Op is "insert_row_after" or "delete_row")
             {
-                blockEdits.Add(new(edit, Row: RequireEditableRow(blocks[block], edit)));
+                blockEdits.Add(new(edit, Row: RequireEditableRow(ResolveTable(blocks[block], edit.TablePath), edit)));
                 continue;
             }
             if (edit.Op != "delete" && (string.IsNullOrWhiteSpace(edit.Text) || !ValidStaticText(edit.Text)))
@@ -215,10 +216,10 @@ static class EditBusinessTemplateAction
         text is not null && text.Length <= 2000 && !text.Any(char.IsControl) &&
         !text.Contains("{{YBPAGE", StringComparison.OrdinalIgnoreCase);
 
-    static Wp.Text RequireEditableCell(OpenXmlElement block, BusinessParagraphEdit edit)
+    static OpenXmlElement ResolveTable(OpenXmlElement block, List<NestedTablePathStep?>? tablePath)
     {
         var table = block;
-        foreach (var step in edit.TablePath ?? [])
+        foreach (var step in tablePath ?? [])
         {
             if (step is null || step.Table is not int index || index < 0)
                 throw new InvalidOperationException("内表路径需要有效的子表序号");
@@ -234,7 +235,12 @@ static class EditBusinessTemplateAction
                 throw new InvalidOperationException("该内表处于字段或书签范围内");
             table = nested;
         }
+        return table;
+    }
 
+    static Wp.Text RequireEditableCell(OpenXmlElement block, BusinessParagraphEdit edit)
+    {
+        var table = ResolveTable(block, edit.TablePath);
         var text = RequireStaticCellText(FindEditableCell(table, edit.Row, edit.Column));
         if (!string.Equals(text.Text, edit.Expected, StringComparison.Ordinal))
             throw new InvalidOperationException("单元格内容与 expected 不符，请读取当前表格后重试");

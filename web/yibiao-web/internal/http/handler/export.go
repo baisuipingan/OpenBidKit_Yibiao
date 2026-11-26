@@ -78,15 +78,17 @@ type exportRequest struct {
 
 // wordExportResponse 对齐桌面 WordExportResult，并附带 Web 下载字段。
 type wordExportResponse struct {
-	Success             bool     `json:"success"`
-	Path                string   `json:"path"`
-	Message             string   `json:"message"`
-	Warnings            []string `json:"warnings,omitempty"`
-	AdjustmentFailureID string   `json:"adjustment_failure_id,omitempty"`
-	AssetID             string   `json:"assetId,omitempty"`
-	FileName            string   `json:"fileName,omitempty"`
-	SizeBytes           int64    `json:"sizeBytes,omitempty"`
-	DownloadURL         string   `json:"downloadUrl,omitempty"`
+	Success             bool                      `json:"success"`
+	Path                string                    `json:"path"`
+	Message             string                    `json:"message"`
+	Warnings            []string                  `json:"warnings,omitempty"`
+	AdjustmentFailureID string                    `json:"adjustment_failure_id,omitempty"`
+	SectionIssues       []export.SectionBodyIssue `json:"sectionIssues,omitempty"`
+	AutoRepairError     string                    `json:"autoRepairError,omitempty"`
+	AssetID             string                    `json:"assetId,omitempty"`
+	FileName            string                    `json:"fileName,omitempty"`
+	SizeBytes           int64                     `json:"sizeBytes,omitempty"`
+	DownloadURL         string                    `json:"downloadUrl,omitempty"`
 }
 
 // ExportWord 导出技术方案为 Word。
@@ -172,16 +174,21 @@ func (h *Export) ExportWord(c echo.Context) error {
 			failure, captureErr := h.planSvc.CaptureDocumentExportFailure(c.Request().Context(), tenantID, projectID, plan, snapshot)
 			if captureErr == nil {
 				message := err.Error()
+				var autoRepairError string
 				if plan.DocumentAdjustmentEnabled && release != nil {
 					repair := documentAdjustmentRequest{Requirement: documentExportRepairRequirement}
 					if _, repairErr := h.tasks.startDocumentAdjustment(c.Request().Context(), scope, userID, plan, repair, failure, release); repairErr == nil {
 						release = nil
 						return httpx.OK(c, wordExportResponse{Success: false, Message: "已开始诊断并修复投标文件，请在 AI 调整结束后下载修复后的 Word。"})
 					} else {
-						message += "\n无法自动修复：" + repairErr.Error()
+						autoRepairError = "无法自动修复：" + repairErr.Error()
+						message += "\n" + autoRepairError
 					}
 				}
-				return httpx.OK(c, wordExportResponse{Success: false, Message: message, AdjustmentFailureID: failure.ID})
+				return httpx.OK(c, wordExportResponse{
+					Success: false, Message: message, AdjustmentFailureID: failure.ID, SectionIssues: snapshot.SectionIssues,
+					AutoRepairError: autoRepairError,
+				})
 			}
 		}
 		var invalidBody *export.InvalidSectionBodyError
