@@ -38,6 +38,10 @@ static class TemplateFieldScanner
         @"(?<label>[\p{L}\p{N}（）()《》/·\-]{2,30})[：:](?<gap>[ 　]*)(?<hint>[（(][^（）()\r\n]{1,12}[）)])[ 　。.]*$",
         PatternOptions);
     static readonly Regex DateGapPattern = new(@"(?<y>[ 　]+)年(?<m>[ 　]+)月(?<d>[ 　]+)日", PatternOptions);
+    const string DatePlaceholder = @"(?:[_＿]+|[ \u3000\u00a0]+)";
+    static readonly Regex FullDatePlaceholderPattern = new(
+        $@"(?<![0-9０-９_＿ \u3000\u00a0]){DatePlaceholder}年{DatePlaceholder}月{DatePlaceholder}日",
+        PatternOptions);
     internal static readonly Regex CheckboxOptionPattern = new(@"[□☐](?<option>[^□☐]*)", PatternOptions);
     static readonly Regex AttachmentNotePattern = new(
         @"(?:后附|附后|另附|附[：:])(?<material>[^。；;]{0,60}(?:复印件|扫描件|证书|执照|证明|证件|资料))",
@@ -679,7 +683,7 @@ static class TemplateFieldScanner
             return;
         }
 
-        foreach (var hit in FindParagraphCandidates(text, ReadUnderlineMap(paragraph, text.Length)))
+        foreach (var hit in FindParagraphCandidates(text, ReadUnderlineMap(paragraph, text.Length), ReadBreakOffsets(paragraph)))
         {
             AddCandidate(
                 candidates,
@@ -747,7 +751,7 @@ static class TemplateFieldScanner
     }
 
     /// <summary>按优先级识别段落内候选，后识别的类型不与已识别范围重叠。</summary>
-    static List<ParagraphHit> FindParagraphCandidates(string text, bool[] underlined)
+    static List<ParagraphHit> FindParagraphCandidates(string text, bool[] underlined, List<int> breaks)
     {
         var hits = new List<ParagraphHit>();
         bool Overlaps(int start, int length) => hits.Any(hit => RangesOverlap(hit.Start, hit.Length, start, length));
@@ -759,6 +763,18 @@ static class TemplateFieldScanner
             // 空括号保留左右括号，字段只占括号内部；名称和填写方式仍按整个括号前后的文字判断。
             if (keepBrackets) (start, length) = (start + 1, length - 2);
             hits.Add(new ParagraphHit(kind, start, length, suggestedName, SuggestFillBy(label, hint)));
+        }
+
+        // 完整日期作为一项，其余单独的年月日空位继续按原有规则扫描。
+        foreach (Match date in FullDatePlaceholderPattern.Matches(text))
+        {
+            var start = date.Index;
+            var end = start + date.Length;
+            if (!breaks.Any(at => at > start && at < end))
+            {
+                var name = SuggestBlankName(text, start, date.Length);
+                AddBlank(TemplateFieldKinds.TextPlaceholder, start, date.Length, name.Length > 0 ? name : "日期");
+            }
         }
 
         foreach (Match match in PlaceholderPattern.Matches(text))
