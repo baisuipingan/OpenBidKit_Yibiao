@@ -5,17 +5,24 @@ import {
   getAccessToken,
   getProjectId,
   loadAgentMonitor,
+  loadAgentMonitorTask,
   PROJECT_KEY,
   subscribeAgentMonitor,
+  type AgentMonitorTaskDetail,
   type AgentMonitorTimelineEvent,
   type WebAgentMonitorSnapshot,
 } from '../../../shared/bridge/web';
-import { EmptyState, InlineSpinner } from '../../../shared/ui';
+import { AppDialog, EmptyState, InlineSpinner } from '../../../shared/ui';
 
 const taskLabels: Record<string, string> = {
   'bid-analysis': '招标文件分析',
   'outline-generation': '目录生成',
+  'outline-adjustment': '目录调整',
+  'global-facts-generation': '全局事实生成',
+  'global-facts-adjustment': '全局事实调整',
   'content-generation': '正文生成',
+  'section-adjustment': '小节正文调整',
+  'bid-document-adjustment': '整本投标文件调整',
   'credential-analysis': '资信材料分析',
   'knowledge-extract': '知识库文档解析',
   'rejection-check': '废标检查',
@@ -29,6 +36,17 @@ const statusLabels: Record<string, string> = {
   paused: '已暂停',
   interrupted: '已中断',
 };
+
+const outputLabels: Record<string, string> = {
+  'bid-items': '招标分析',
+  outline: '目录',
+  'global-facts': '全局事实',
+  content: '正文',
+  image: '配图',
+  knowledge: '知识库文档',
+};
+
+const byteFormat = new Intl.NumberFormat('zh-CN');
 
 const timelineLabels: Record<string, string> = {
   stage_start: '阶段开始',
@@ -66,23 +84,25 @@ function mergeTimeline(previous: AgentMonitorTimelineEvent[], incoming: AgentMon
   return [...events.values()].sort((first, second) => second.id.localeCompare(first.id)).slice(0, timelineLimit);
 }
 
-function Timeline({ items }: { items: AgentMonitorTimelineEvent[] }) {
+function Timeline({ items, singleTask = false }: { items: AgentMonitorTimelineEvent[]; singleTask?: boolean }) {
+  const heading = singleTask ? '任务执行时间线' : '执行时间线';
+  const headingId = singleTask ? 'monitor-task-timeline' : 'monitor-timeline';
   return (
-    <section className="panel web-agent-monitor-section" aria-labelledby="monitor-timeline">
-      <h2 id="monitor-timeline">执行时间线</h2>
+    <section className={singleTask ? undefined : 'panel web-agent-monitor-section'} aria-labelledby={headingId}>
+      <h2 id={headingId}>{heading}</h2>
       {items.length === 0 ? (
-        <p className="web-agent-monitor-feedback">开始执行任务后，这里会显示阶段、模型轮次和工具调用。</p>
+        <p className="web-agent-monitor-feedback">{singleTask ? '暂无该任务的执行记录。' : '开始执行任务后，这里会显示阶段、模型轮次和工具调用。'}</p>
       ) : (
         <div className="web-agent-monitor-table">
-          <table aria-labelledby="monitor-timeline">
+          <table aria-labelledby={headingId}>
             <thead>
-              <tr><th scope="col">时间</th><th scope="col">任务</th><th scope="col">事件</th><th scope="col">阶段与工具</th></tr>
+              <tr><th scope="col">时间</th>{!singleTask && <th scope="col">任务</th>}<th scope="col">事件</th><th scope="col">阶段与工具</th></tr>
             </thead>
             <tbody>
               {items.map((item) => (
                 <tr key={item.id}>
                   <td>{monitorDateTime(item.at)}</td>
-                  <td>{taskLabels[item.kind] ?? item.kind}</td>
+                  {!singleTask && <td>{taskLabels[item.kind] ?? item.kind}</td>}
                   <td>
                     {timelineLabels[item.type]}
                     {item.status ? `（${timelineStatusLabels[item.status]}）` : ''}
@@ -96,6 +116,78 @@ function Timeline({ items }: { items: AgentMonitorTimelineEvent[] }) {
         </div>
       )}
     </section>
+  );
+}
+
+function MonitorTaskDialog({ projectId, taskId, checkedAt, items, onClose }: {
+  projectId: string;
+  taskId: string;
+  checkedAt: string;
+  items: AgentMonitorTimelineEvent[];
+  onClose: () => void;
+}) {
+  const [detail, setDetail] = useState<AgentMonitorTaskDetail>();
+  const [timeline, setTimeline] = useState<AgentMonitorTimelineEvent[]>([]);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadAgentMonitorTask(projectId, taskId, controller.signal).then((result) => {
+      if (controller.signal.aborted || getProjectId() !== projectId) return;
+      setDetail(result);
+      setTimeline((previous) => mergeTimeline(previous, result.timeline));
+      setError('');
+    }, (reason: unknown) => {
+      if (controller.signal.aborted || getProjectId() !== projectId) return;
+      setDetail(undefined);
+      setTimeline([]);
+      setError(reason instanceof BridgeError ? reason.message : '无法读取任务详情。');
+    });
+    return () => controller.abort();
+  }, [projectId, taskId, checkedAt]);
+
+  return (
+    <AppDialog
+      open
+      onOpenChange={(open) => { if (!open) onClose(); }}
+      title={detail ? `${taskLabels[detail.task.kind] ?? detail.task.kind} · 任务详情` : '任务详情'}
+      cardClassName="web-agent-monitor-task-dialog"
+      actions={<button type="button" className="secondary-action" onClick={onClose}>关闭</button>}
+    >
+      {error && <p role="alert">{error}</p>}
+      {!error && !detail && <p role="status"><InlineSpinner /> 正在读取任务详情…</p>}
+      {detail && (
+        <div className="web-agent-monitor-task-details">
+          <dl className="web-agent-monitor-task-meta">
+            <div><dt>任务 ID</dt><dd><code>{detail.task.taskId}</code></dd></div>
+            <div><dt>状态</dt><dd>{detail.active && detail.task.status !== 'running' ? '正在收尾' : (statusLabels[detail.task.status] ?? detail.task.status)}</dd></div>
+            <div><dt>开始时间</dt><dd>{monitorDateTime(detail.task.startedAt)}</dd></div>
+            {detail.task.finishedAt && <div><dt>结束时间</dt><dd>{monitorDateTime(detail.task.finishedAt)}</dd></div>}
+          </dl>
+
+          <section aria-labelledby="monitor-task-outputs">
+            <h2 id="monitor-task-outputs">已登记产物</h2>
+            {detail.outputs.length === 0 ? <p className="web-agent-monitor-feedback">暂无已登记产物。</p> : (
+              <div className="web-agent-monitor-table">
+                <table aria-labelledby="monitor-task-outputs">
+                  <thead><tr><th scope="col">文件</th><th scope="col">类别</th><th scope="col">版本</th><th scope="col">字节</th><th scope="col">登记时间</th></tr></thead>
+                  <tbody>
+                    {detail.outputs.map((file) => (
+                      <tr key={file.id}>
+                        <td>{file.name}</td><td>{outputLabels[file.kind] ?? file.kind}</td><td>{file.version}</td><td>{byteFormat.format(file.sizeBytes)}</td><td>{monitorDateTime(file.createdAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {detail.hasMoreOutputs && <p className="web-agent-monitor-feedback">已显示最近登记的 200 项产物。</p>}
+          </section>
+
+          <Timeline items={mergeTimeline(timeline, items.filter((item) => item.taskId === taskId))} singleTask />
+        </div>
+      )}
+    </AppDialog>
   );
 }
 
@@ -131,6 +223,7 @@ function MonitorProject({ projectId }: { projectId: string }) {
   const [timeline, setTimeline] = useState<AgentMonitorTimelineEvent[]>([]);
   const [error, setError] = useState('');
   const [refreshCount, setRefreshCount] = useState(0);
+  const [selectedTaskId, setSelectedTaskId] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -234,7 +327,7 @@ function MonitorProject({ projectId }: { projectId: string }) {
           <ul className="web-agent-monitor-active">
             {snapshot.activeSessions.map((session) => (
               <li key={session.taskId}>
-                <strong>{taskLabels[session.kind] ?? session.kind}</strong>
+                <button type="button" className="text-button" onClick={() => setSelectedTaskId(session.taskId)}>{taskLabels[session.kind] ?? session.kind}</button>
                 <span>开始于 {monitorDateTime(session.startedAt)}</span>
               </li>
             ))}
@@ -257,7 +350,7 @@ function MonitorProject({ projectId }: { projectId: string }) {
               <tbody>
                 {snapshot.recentTasks.map((task) => (
                   <tr key={task.taskId}>
-                    <td>{taskLabels[task.kind] ?? task.kind}</td>
+                    <td><button type="button" className="text-button" onClick={() => setSelectedTaskId(task.taskId)}>{taskLabels[task.kind] ?? task.kind}</button></td>
                     <td><span className={'web-agent-monitor-status is-' + task.status}>{statusLabels[task.status] ?? task.status}</span></td>
                     <td>{monitorDateTime(task.startedAt)}</td>
                     <td>{task.finishedAt ? monitorDateTime(task.finishedAt) : '—'}</td>
@@ -268,6 +361,17 @@ function MonitorProject({ projectId }: { projectId: string }) {
           </div>
         )}
       </section>
+
+      {selectedTaskId && (
+        <MonitorTaskDialog
+          key={selectedTaskId}
+          projectId={projectId}
+          taskId={selectedTaskId}
+          checkedAt={snapshot.checkedAt}
+          items={timeline}
+          onClose={() => setSelectedTaskId(undefined)}
+        />
+      )}
     </>
   );
 }

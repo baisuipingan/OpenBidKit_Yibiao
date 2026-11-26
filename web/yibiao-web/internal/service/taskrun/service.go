@@ -326,6 +326,17 @@ LIMIT 20
 	return tasks, rows.Err()
 }
 
+// GetMonitorTask returns a task summary for its project and operator.
+func (s *Service) GetMonitorTask(ctx context.Context, tenantID, projectID, ownerID, taskID uuid.UUID) (MonitorTask, error) {
+	var task MonitorTask
+	err := s.pool.QueryRow(ctx, `
+SELECT task_id, kind, status, started_at, finished_at
+FROM task_runs
+WHERE task_id = $1 AND tenant_id = $2 AND project_id = $3 AND owner_id = $4
+`, taskID, tenantID, projectID, ownerID).Scan(&task.TaskID, &task.Kind, &task.Status, &task.StartedAt, &task.FinishedAt)
+	return task, err
+}
+
 // Get 查单个任务。
 func (s *Service) Get(ctx context.Context, taskID string) (*View, error) {
 	return s.get(ctx, taskID, uuid.Nil, uuid.Nil)

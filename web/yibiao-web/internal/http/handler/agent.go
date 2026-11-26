@@ -15,6 +15,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/agent"
+	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/settings"
 	"github.com/patrick/yibiao-web/internal/service/taskrun"
 	"github.com/patrick/yibiao-web/internal/store"
@@ -27,6 +28,7 @@ type Agent struct {
 	settings *settings.Service
 	projects *store.Queries
 	taskRuns *taskrun.Service
+	assets   *artifact.Service
 	// toolDecls 可用的业务工具声明，由路由装配时注入
 	toolDecls []any
 }
@@ -37,8 +39,8 @@ func (h *Agent) SetTools(decls []any) {
 }
 
 // NewAgent 创建 handler。
-func NewAgent(svc *agent.Service, metrics *service.UsageRecorder, settingsSvc *settings.Service, projects *store.Queries, taskRuns *taskrun.Service) *Agent {
-	return &Agent{svc: svc, metrics: metrics, settings: settingsSvc, projects: projects, taskRuns: taskRuns}
+func NewAgent(svc *agent.Service, metrics *service.UsageRecorder, settingsSvc *settings.Service, projects *store.Queries, taskRuns *taskrun.Service, assets *artifact.Service) *Agent {
+	return &Agent{svc: svc, metrics: metrics, settings: settingsSvc, projects: projects, taskRuns: taskRuns, assets: assets}
 }
 
 // Register 注册路由。已登录。
@@ -47,6 +49,7 @@ func (h *Agent) Register(g *echo.Group) {
 	g.POST("/agent/health", h.Health)
 	g.POST("/agent/get-status", h.Status)
 	g.POST("/agent/monitor", h.Monitor)
+	g.POST("/agent/monitor-task", h.MonitorTask)
 	g.POST("/developer-token-stats/get", h.TokenStats)
 	g.POST("/developer-token-stats/reset", h.ResetTokenStats)
 

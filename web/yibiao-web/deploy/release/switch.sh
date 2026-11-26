@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=/opt/openbidkit-web-migration
-release="$root/releases/0.1.27-web"
+release="$root/releases/0.1.28-web"
 site=/opt/1panel/www/openbidkit-web-migration
 api=openbidkit-migration-api
 agent=openbidkit-migration-agent
@@ -33,10 +33,10 @@ case "${1:-}" in
     test -s "$release/render/src/index.mjs"
     rollback() { bash "$0" rollback; }
     trap rollback ERR
-    docker rename "$api" "$api-pre0270"
-    docker rename "$agent" "$agent-pre0270"
-    docker rename "$render" "$render-pre0270"
-    docker stop "$api-pre0270" "$agent-pre0270" "$render-pre0270" >/dev/null
+    docker rename "$api" "$api-pre0280"
+    docker rename "$agent" "$agent-pre0280"
+    docker rename "$render" "$render-pre0280"
+    docker stop "$api-pre0280" "$agent-pre0280" "$render-pre0280" >/dev/null
     docker run -d --name "$render" --network openbidkit-migration --network-alias render \
       --restart unless-stopped --log-driver json-file --log-opt max-size=20m --log-opt max-file=4 --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
       --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --init \
@@ -75,16 +75,16 @@ case "${1:-}" in
   publish)
     curl -fsS http://127.0.0.1:18453/health/ready >/dev/null
     docker exec "$api" curl -fsS --max-time 3 http://agent:7070/health >/dev/null
-    install -m 644 "$release/dist/index.html" "$site/.index-0270.html"
-    mv "$site/.index-0270.html" "$site/index.html"
+    install -m 644 "$release/dist/index.html" "$site/.index-0280.html"
+    mv "$site/.index-0280.html" "$site/index.html"
     ;;
   rollback)
     for service in "$render" "$agent" "$api"; do
-      if docker container inspect "$service-pre0270" >/dev/null 2>&1; then
+      if docker container inspect "$service-pre0280" >/dev/null 2>&1; then
         if docker container inspect "$service" >/dev/null 2>&1; then
           docker rm -f "$service" >/dev/null
         fi
-        docker rename "$service-pre0270" "$service"
+        docker rename "$service-pre0280" "$service"
         docker start "$service" >/dev/null
       fi
     done

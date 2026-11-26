@@ -141,6 +141,15 @@ func TestMonitorTimelineBoundsReplayByTenantUserAndProject(t *testing.T) {
 			t.Fatalf("unexpected replay for scope %+v: %+v", other, got)
 		}
 	}
+	selected := expected[len(expected)-1]
+	if got := service.MonitorTaskTimeline(scope, selected.TaskID); !slices.Equal(got, []MonitorTimelineEvent{selected}) {
+		t.Fatalf("unexpected task timeline for %s: %+v", selected.TaskID, got)
+	}
+	for _, other := range otherScopes {
+		if got := service.MonitorTaskTimeline(other, selected.TaskID); len(got) != 0 {
+			t.Fatalf("unexpected task timeline for scope %+v: %+v", other, got)
+		}
+	}
 }
 
 type timelineFixtureEvent struct {

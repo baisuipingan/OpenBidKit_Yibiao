@@ -491,7 +491,7 @@ export interface WebAgentMonitorSnapshot {
   message: string;
   checkedAt: string;
   activeSessions: AgentMonitorSession[];
-  recentTasks: Array<AgentMonitorSession & { status: string; finishedAt?: string }>;
+  recentTasks: AgentMonitorTask[];
   timeline?: AgentMonitorTimelineEvent[];
 }
 
@@ -509,6 +509,23 @@ export interface AgentMonitorTimelineEvent {
   tool?: string;
   attempt?: number;
   status?: 'success' | 'error' | 'canceled';
+}
+
+export interface AgentMonitorTask extends AgentMonitorSession {
+  status: string;
+  finishedAt?: string;
+}
+
+export interface AgentMonitorTaskDetail {
+  task: AgentMonitorTask;
+  active: boolean;
+  timeline: AgentMonitorTimelineEvent[];
+  outputs: Array<{ id: string; name: string; kind: string; version: number; sizeBytes: number; createdAt: string }>;
+  hasMoreOutputs: boolean;
+}
+
+export function loadAgentMonitorTask(projectId: string, taskId: string, signal: AbortSignal) {
+  return request<AgentMonitorTaskDetail>('/agent/monitor-task', { taskId }, { projectId, signal });
 }
 
 export function subscribeAgentMonitor(

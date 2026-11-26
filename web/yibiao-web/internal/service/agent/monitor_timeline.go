@@ -59,14 +59,22 @@ func (h *monitorHistory) record(scope EventScope, event MonitorTimelineEvent) (M
 
 // MonitorTimeline returns the most recent process-local events for this project and owner.
 func (s *Service) MonitorTimeline(scope EventScope) []MonitorTimelineEvent {
-	h := &s.monitorHistory
+	return s.monitorHistory.recent(scope, "")
+}
+
+// MonitorTaskTimeline returns the recent events belonging to one task in this scope.
+func (s *Service) MonitorTaskTimeline(scope EventScope, taskID string) []MonitorTimelineEvent {
+	return s.monitorHistory.recent(scope, taskID)
+}
+
+func (h *monitorHistory) recent(scope EventScope, taskID string) []MonitorTimelineEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	items := make([]MonitorTimelineEvent, 0)
 	for offset := 1; offset <= len(h.items) && len(items) < monitorTimelineLimit; offset++ {
 		entry := h.items[(h.next+monitorHistoryCapacity-offset)%monitorHistoryCapacity]
-		if entry.scope == scope {
+		if entry.scope == scope && (taskID == "" || entry.event.TaskID == taskID) {
 			items = append(items, entry.event)
 		}
 	}

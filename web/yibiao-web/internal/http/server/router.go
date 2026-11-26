@@ -432,7 +432,7 @@ func New(d Deps) *echo.Echo {
 	healthH := handler.NewHealth(d.Pool, d.Bus, storageBackend, d.Version)
 	rootH := handler.NewRoot(d.Version, d.Config.HTTP.SourceArchive)
 	publicH := handler.NewPublic(d.Pool, demoIdentity != nil)
-	agentH := handler.NewAgent(agentSvc, usageRec, settingsSvc, store.New(d.Pool), taskRunSvc)
+	agentH := handler.NewAgent(agentSvc, usageRec, settingsSvc, store.New(d.Pool), taskRunSvc, artifactSvc)
 	eventH := handler.NewEvent(d.Bus, agentH)
 	bidH := handler.NewBidAnalysis(bidRunner, usageRec, tpSvc)
 	assetH := handler.NewAsset(artifactSvc)

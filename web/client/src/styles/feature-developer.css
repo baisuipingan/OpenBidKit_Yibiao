@@ -1697,3 +1697,37 @@ body.agent-monitor-root #root {
 .web-agent-monitor-table tr:last-child td {
   border-bottom: 0;
 }
+
+.web-agent-monitor-task-dialog.app-dialog-card {
+  width: min(900px, calc(100vw - 32px));
+  max-height: min(85dvh, 850px);
+}
+
+.web-agent-monitor-task-details {
+  display: grid;
+  gap: 18px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.web-agent-monitor-task-details h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.web-agent-monitor-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 22px;
+  margin: 0;
+}
+
+.web-agent-monitor-task-meta dt {
+  color: var(--yb-text-soft);
+  font-size: 13px;
+}
+
+.web-agent-monitor-task-meta dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}

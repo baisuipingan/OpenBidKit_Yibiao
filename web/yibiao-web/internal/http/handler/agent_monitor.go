@@ -10,6 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/store"
 )
@@ -86,5 +87,54 @@ func (h *Agent) Monitor(c echo.Context) error {
 		"activeSessions": active,
 		"recentTasks":    recent,
 		"timeline":       timeline,
+	})
+}
+
+func (h *Agent) MonitorTask(c echo.Context) error {
+	tenantID, userID := identity(c)
+	ownerID, err := uuid.Parse(userID)
+	if err != nil {
+		return httpx.Unauthorized("登录身份无效")
+	}
+	var req struct {
+		ProjectID string `json:"projectId"`
+		TaskID    string `json:"taskId"`
+	}
+	if err := c.Bind(&req); err != nil {
+		return httpx.BadRequest("请求体格式错误")
+	}
+	pid, _ := c.Get(middleware.CtxProject).(string)
+	if pid == "" {
+		pid = req.ProjectID
+	}
+	ctx := c.Request().Context()
+	project, err := h.monitorProject(ctx, tenantID, pid)
+	if err != nil {
+		return err
+	}
+	taskID, err := uuid.Parse(req.TaskID)
+	if err != nil {
+		return httpx.BadRequest("任务标识非法")
+	}
+
+	task, err := h.taskRuns.GetMonitorTask(ctx, project.TenantID, project.ID, ownerID, taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return httpx.NotFound("任务不存在或无法访问")
+	}
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	outputs, hasMore, err := h.assets.ListAgentOutputs(ctx, project.TenantID, project.ID, ownerID, taskID)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	scope := agent.EventScope{TenantID: project.TenantID.String(), ProjectID: project.ID.String(), UserID: ownerID.String()}
+	timeline := h.svc.MonitorTaskTimeline(scope, taskID.String())
+	session, active := h.svc.LookupTask(taskID.String())
+	active = active && session.TenantID == scope.TenantID && session.ProjectID == scope.ProjectID && session.UserID == scope.UserID
+
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return httpx.OK(c, map[string]any{
+		"task": task, "active": active, "timeline": timeline, "outputs": outputs, "hasMoreOutputs": hasMore,
 	})
 }
