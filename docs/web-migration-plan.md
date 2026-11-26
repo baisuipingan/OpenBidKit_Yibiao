@@ -70,6 +70,7 @@ flowchart LR
 - 确认真实 MinerU-Agent 轻量解析可处理合成 DOCX。LibreOffice 核对整本演示、商务规则表和可研 Word 的分页及目录链接。精准 MinerU 服务和 Microsoft Word 桌面版的打印布局与域更新仍待实测。[Word 与 MinerU 验收记录](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/Word分页与MinerU验收/验收记录.md)
 - `0.1.35-web` 修复全新工作区并发创建多个默认项目，16 个并发请求共用同一项目。Chrome 核对创建、改名、刷新、取消删除、确认删除和保留最后一个项目。模板从服务器读取实际安装的字体，浏览器验证保存、重新打开及下载 Word 中的字体。整本 Word 转换失败后向修复会话提供转换动作、选项和结果摘要，用真实 OpenXmlHelper 触发重复目录错误后已验证修复通过。重试再次失败产生的诊断更新待补。[项目管理](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/项目管理) · [服务器字体](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/服务器字体验收) · [Word 转换诊断](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/Word转换诊断)
 - `0.1.35-web` 首次启动因归档权限自动回滚到 `0.1.34-web`。部署脚本修正了 Agent 脚本和源码归档权限。重新发布后 Chrome 通过登录、章节 Word 预览、整本下载、市场、存储、更新日志、源码和退出，源码下载 SHA-256 为 `ff58a9a482fb78fea7ba142a70c7d02aca308a2933432936ed386b9f8f2ca845`。原有服务端口 `5180/8090` 仍监听。[公网验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.35公网)
+- `0.1.35-web` 公网 Chrome 再次通过技术标、商务标和整本投标三个演示的章节预览及 DOCX 下载。从本次切换前备份在无网容器恢复 14 个活动项目、检查 192 条文件记录并解包 Agent 工作区。[演示及恢复日志](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.35公网)
 
 ### 试用步骤
 
