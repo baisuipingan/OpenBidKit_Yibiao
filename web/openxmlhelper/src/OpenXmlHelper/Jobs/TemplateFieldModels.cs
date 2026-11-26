@@ -16,6 +16,9 @@ sealed class TemplateFieldCandidateFile
     [JsonPropertyName("rule_table_positions")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<TemplateRuleTablePosition>? RuleTablePositions { get; set; }
+    [JsonPropertyName("format_text_candidates")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<TemplateFormatTextCandidate>? FormatTextCandidates { get; set; }
     /// <summary>扫描遍历到的全部段落，供生成模版正文和解析 Agent 补充的位置，不写入候选文件。</summary>
     [JsonIgnore]
     public List<TemplateParagraphEntry> Paragraphs { get; set; } = [];
@@ -30,6 +33,8 @@ sealed record TemplateRuleTablePosition(
     string Text,
     bool Heading,
     [property: JsonPropertyName("candidate_ids")] List<string> CandidateIds);
+
+sealed record TemplateFormatTextCandidate(string At, string Text, string Line);
 
 /// <summary>扫描遍历到的一个段落；定位号由内部位置路径压缩而来，同一份源模版每次扫描都相同。</summary>
 sealed class TemplateParagraphEntry
@@ -324,6 +329,8 @@ sealed class ScanTemplateFieldsRequest
     public string Input { get; set; } = "";
     [JsonPropertyName("rule_table_positions")]
     public bool RuleTablePositions { get; set; }
+    [JsonPropertyName("format_text_candidates")]
+    public bool FormatTextCandidates { get; set; }
 }
 
 /// <summary>回填一个字段：文字字段给 value，勾选项给 selected，择一给 option，附件给 image（工作区相对路径），逐行清单表未使用的单元格给 blank。</summary>

@@ -234,6 +234,7 @@ func PrepareWithRulePositions(ctx context.Context, client *openxml.Client, templ
 		}
 	}
 	if propose != nil {
+		scanRequest["format_text_candidates"] = true
 		if len(ruleChapters) > 0 {
 			scanRequest["rule_table_positions"] = true
 		}
@@ -251,7 +252,8 @@ func PrepareWithRulePositions(ctx context.Context, client *openxml.Client, templ
 			ID           string `json:"context_id"`
 			ColumnHeader string `json:"column_header"`
 		} `json:"contexts"`
-		Positions []ruleTablePosition `json:"rule_table_positions"`
+		Positions  []ruleTablePosition   `json:"rule_table_positions"`
+		FormatText []formatTextCandidate `json:"format_text_candidates"`
 	}
 	if err := readJSON(candidatesPath, &scan); err != nil {
 		return nil, FieldSet{}, fmt.Errorf("读取商务模版字段候选失败: %w", err)
@@ -288,7 +290,7 @@ func PrepareWithRulePositions(ctx context.Context, client *openxml.Client, templ
 	}
 	fields, ignored := classifyCandidatesForChapters(scan.Candidates, ruleChapters)
 	positions, fields, ignored := applyRuleTablePositions(choices, scan.Positions, fields, ignored)
-	alternatives := chooseSelectPositions(ctx, propose, templateSource, chapters)
+	alternatives, removals := classifyTemplateText(ctx, propose, templateSource, chapters, scan.FormatText)
 	repeats := suggestRepeats(ctx, propose, templateSource, chapters)
 	selectedPositions, selectedFields := addSelectPositions(alternatives, slices.Clone(positions), slices.Clone(fields))
 
@@ -300,10 +302,17 @@ func PrepareWithRulePositions(ctx context.Context, client *openxml.Client, templ
 		"action": "apply-template-fields", "input": input, "output": output,
 		"fields_output": fieldsOutput, "fields": selectedFields, "ignored_candidate_ids": ignored, "positions": selectedPositions, "repeats": repeats,
 	}
+	if len(removals) > 0 {
+		request["removals"] = removals
+	}
 	options := openxml.ExecuteOptions{
 		Files: files, CollectBack: map[string]string{output: docxPath, fieldsOutput: fieldsPath},
 	}
 	err = workspace.execute(ctx, client, request, options)
+	if err != nil && len(removals) > 0 && ctx.Err() == nil {
+		delete(request, "removals")
+		err = workspace.execute(ctx, client, request, options)
+	}
 	if err != nil && len(repeats) > 0 && ctx.Err() == nil {
 		delete(request, "repeats")
 		err = workspace.execute(ctx, client, request, options)
