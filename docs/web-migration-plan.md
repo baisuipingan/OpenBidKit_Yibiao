@@ -114,6 +114,7 @@ flowchart LR
 - `0.1.48-web` 将 Word 批量转换队列和产物链接写入 PostgreSQL。隔离 Chrome 结合实际 LibreOffice 与 pikepdf 验证服务重启后队列和选项恢复，原 PDF 和图片 ZIP 逐字节一致，待转换项沿用同一上传。Go 竞态测试覆盖文件保存失败、事务回滚及提交响应丢失后重读。旧版内存列表没有恢复记录，待转换源文件继续遵循临时上传保留期。[批量转换重启验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/批量转换验收/服务重启恢复/验收记录.md>)
 - `0.1.48-web` 公网 Chrome 验证 Word、PDF 目录跳转和下载、浏览器打印、版本、源码和退出。在隔离环境验证 `0.1.47-web` 可在迁移后的 schema 31 启动。切换前备份恢复了 39 个项目和 221 份资产文件，215 条有效引用与文件大小和哈希匹配。原服务的两个端口均在监听。[公网验收和回滚演练](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.48公网>)
 - 使用 `0.1.47-web` 隔离运行真实 Pi 和 MiloRouter `deepseek-v4.1-flash`。技术正文采用所选知识库原文独有的两项事实，Word 保留这两项事实，未选资料的标记未进入产物。空选择时旧章节关联不生成知识文件。知识条目索引属性由合成夹具预置。[技术标知识真实模型验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/技术标知识真实模型/验收记录.md>)
+- 隔离环境上传含格式要求的招标 DOCX 和技术原方案，执行「完整投标文件」与「AI 基于原方案补充」。真实 Pi 与模拟模型生成并确认目录，技术章节复用原方案主题，C# 助手提取商务模版和保留两张原图，商务字段复核后合并导出。三页 PDF 显示目录、技术和商务顺序，规则表引用技术正文第 2 页。[整本投标原方案补充验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/整本投标原方案补充/验收记录.md>)
 
 ### 试用步骤
 
