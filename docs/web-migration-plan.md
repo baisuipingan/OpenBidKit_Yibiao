@@ -84,6 +84,7 @@ flowchart LR
 - `0.1.39-web` 用真实 MiloRouter 和合成材料复测商务字段预填，确认两行人员分别匹配、人工项保留、确认后回填、资信图片与原始字节一致。该次验收使用预设目录及原件定位。[真实模型预填](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/商务模版AI预填/真实模型>)
 - `0.1.40-web` 用真实 MiloRouter 在同一隔离项目识别两个标段，依次选择并完成招标解析、两份同名 Word 的目录定位、商务字段预填及导出。两个样本都保留当前标段的两份原文和联动字段，均无另一标段内容。验收从两份合成原件开始，过程中确认模型结果。[跨标段真实模型验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/真实模型/跨标段>)
 - 可研的 `0.1.40-web` 前端使用隔离的 `0.1.37-web` 后端验收新下载入口。Chrome 完成整本 Word 导出、预览及下载，含封面、说明、正文和附表的四页 A4 PDF 与浏览器预览字节一致。[可研 PDF 下载验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/可研排版验收/0.1.40 PDF下载>)
+- 从 `0.1.40-web` 切换前的备份，在无网 PostgreSQL 容器恢复了 39 个项目和 205 条资产记录，并在独立目录展开 211 个资产文件和 Agent 工作区。[恢复演练](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.40公网/恢复演练.log>)
 
 ### 试用步骤
 
