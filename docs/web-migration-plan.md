@@ -99,6 +99,8 @@ flowchart LR
 - `0.1.44-web` 原方案导入保留多层嵌套表格的文字和原图位置，并支持重新导入 Web 导出的含图 Word。合成样本比较桌面解析、修复前后 Web 结果、图片校验值及原 Word 块位置，普通表格继续沿用既有 Markdown 格式。[原方案导入复测](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/原方案嵌套表导入/验收记录.md>)
 - 隔离环境用真实 Pi、模拟模型和 C# 助手验证嵌套原方案的导入、范围还原、正文保存、Word 导出和分页 PDF。三张原图在 Word 中保留内外表位置和字节，PDF 两页 A4 的文字及原图像素一致。样本预置正文目标，模型按原位输出表格。[嵌套原方案端到端](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/嵌套原方案导入导出/验收记录.md>)
 - `0.1.44-web` 公网 Chrome 通过整本 Word、目录跳转、PDF 下载、更新日志、源码下载和退出。使用同一 PDF 复测本地 Chrome 打印，三页 A4 文字和渲染像素一致。下载源码 SHA-256 为 `bd01f37b460b97fd0dcd5852f9e1683aab75e6a1d2dfa24ae11eb54a0d46175a`。独立入口发布前备份完成，原服务两个端口仍监听。[公网回归与打印样本](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.44公网>)
+- `0.1.45-web` 导出整本时清除商务模版中的未填签章占位。合成样本从导入到 Word、PDF，通过真实助手核对签章留白、原样式和已录入签章、普通字段占位以及待填项数量，商务章节预览前后一致。[签章留白验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/商务签章导出/验收记录.md>)
+- `0.1.45-web` 汇总整本 Word 预检的无效正文。错误提示显示问题章节数和前几条原因，修复任务读取完整有序清单。隔离 API 和 PostgreSQL 验证整本和仅技术内容两种模板范围，并在手动修复入口保留第一个问题小节的定位。
 
 ### 试用步骤
 

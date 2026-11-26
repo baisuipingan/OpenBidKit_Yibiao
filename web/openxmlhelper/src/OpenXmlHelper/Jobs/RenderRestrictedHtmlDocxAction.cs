@@ -46,6 +46,8 @@ sealed class BusinessTemplateRequest
 {
     public string Input { get; set; } = "";
     public List<TemplateChapterRange> Chapters { get; set; } = [];
+    [JsonPropertyName("signature_field_ids")]
+    public List<string> SignatureFieldIds { get; set; } = [];
 }
 
 /// <summary>把受限 HTML 按导出模板配置生成一份新的 Word 文档。</summary>
@@ -107,7 +109,8 @@ static class RenderRestrictedHtmlDocxAction
                 chrome,
                 request.WholeDocument,
                 request.AssetTypes,
-                businessTemplatePath is null ? null : new BusinessTemplateSource(businessTemplatePath, request.BusinessTemplate!.Chapters),
+                businessTemplatePath is null ? null : new BusinessTemplateSource(
+                    businessTemplatePath, request.BusinessTemplate!.Chapters, request.BusinessTemplate.SignatureFieldIds),
                 request.FeasibilityReport);
             var result = JobResult.Success(Name, outputName, rendered.BlockCount);
             result.ParagraphRoles = rendered.ParagraphRoles;

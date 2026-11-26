@@ -153,7 +153,7 @@ func normalizeBodyAttributes(node *html.Node) error {
 			switch attr.Val {
 			case "plain", "headerRow", "headerColumn", "headerRowAndColumn", "imageText", "threeImages", "fourImages", "twoImages":
 			default:
-				return fmt.Errorf("正文表格样式不受支持：%s", attr.Val)
+				return errors.New("正文表格样式不受支持")
 			}
 		case (node.DataAtom == atom.Th || node.DataAtom == atom.Td) && (attr.Key == "colspan" || attr.Key == "rowspan"):
 			span, err := strconv.Atoi(attr.Val)

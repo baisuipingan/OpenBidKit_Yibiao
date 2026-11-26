@@ -186,7 +186,9 @@ func (h *Export) ExportWord(c echo.Context) error {
 		}
 		var invalidBody *export.InvalidSectionBodyError
 		if errors.As(err, &invalidBody) {
-			return httpx.FailWithDetail(c, "INVALID_SECTION_BODY", invalidBody.Error(), map[string]string{"sectionId": invalidBody.SectionID})
+			return httpx.FailWithDetail(c, "INVALID_SECTION_BODY", invalidBody.Error(), map[string]any{
+				"sectionId": invalidBody.Issues[0].SectionID, "sectionIssues": invalidBody.Issues,
+			})
 		}
 		return httpx.Fail(c, "EXPORT_FAILED", err.Error())
 	}

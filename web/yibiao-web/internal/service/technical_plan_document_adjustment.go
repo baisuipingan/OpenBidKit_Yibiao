@@ -24,6 +24,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/agent/outline"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
+	"github.com/patrick/yibiao-web/internal/service/export"
 	"github.com/patrick/yibiao-web/internal/service/image"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/service/storage"
@@ -33,16 +34,17 @@ import (
 var ErrDocumentAdjustmentStale = errors.New("投标文件已经变化，请重新提交调整或重新导出")
 
 type DocumentExportFailure struct {
-	ID         string               `json:"id"`
-	SourceHash string               `json:"sourceHash"`
-	Message    string               `json:"message"`
-	SectionID  string               `json:"sectionId,omitempty"`
-	Format     json.RawMessage      `json:"format"`
-	Scope      string               `json:"scope"`
-	Time       time.Time            `json:"time"`
-	Phase      string               `json:"phase,omitempty"`
-	Helper     *ExportHelperFailure `json:"helper,omitempty"`
-	Markup     string               `json:"-"`
+	ID            string                    `json:"id"`
+	SourceHash    string                    `json:"sourceHash"`
+	Message       string                    `json:"message"`
+	SectionID     string                    `json:"sectionId,omitempty"`
+	SectionIssues []export.SectionBodyIssue `json:"sectionIssues,omitempty"`
+	Format        json.RawMessage           `json:"format"`
+	Scope         string                    `json:"scope"`
+	Time          time.Time                 `json:"time"`
+	Phase         string                    `json:"phase,omitempty"`
+	Helper        *ExportHelperFailure      `json:"helper,omitempty"`
+	Markup        string                    `json:"-"`
 }
 
 type ExportHelperFailure struct {

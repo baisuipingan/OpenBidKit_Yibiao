@@ -12,6 +12,7 @@ type BusinessTemplateExport struct {
 	AssetID            string
 	Chapters           []businesstemplate.Chapter
 	RulePageReferences map[string]bool
+	SignatureFieldIDs  []string
 }
 
 // BusinessTemplateForExport returns the current document and the chapter ranges
@@ -43,7 +44,14 @@ func businessTemplateForDocument(snapshot *businessTemplateSnapshot, data []byte
 	for id := range snapshot.AppendixReferences {
 		references[id] = true
 	}
+	var signatureFieldIDs []string
+	for _, field := range snapshot.Fields.Fields {
+		if field.Signature {
+			signatureFieldIDs = append(signatureFieldIDs, field.ID)
+		}
+	}
 	return &BusinessTemplateExport{
 		Document: data, AssetID: snapshot.CurrentID, Chapters: snapshot.Fields.Chapters, RulePageReferences: references,
+		SignatureFieldIDs: signatureFieldIDs,
 	}
 }

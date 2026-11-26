@@ -23,7 +23,8 @@ func documentExportFailure(err error, format json.RawMessage, scope string) serv
 	snapshot := service.DocumentExportFailure{Message: err.Error(), Scope: scope, Format: format, Phase: "prepare"}
 	var invalidBody *export.InvalidSectionBodyError
 	if errors.As(err, &invalidBody) {
-		snapshot.SectionID = invalidBody.SectionID
+		snapshot.SectionID = invalidBody.Issues[0].SectionID
+		snapshot.SectionIssues = invalidBody.Issues
 	}
 	var exportFailure *export.Failure
 	if errors.As(err, &exportFailure) {

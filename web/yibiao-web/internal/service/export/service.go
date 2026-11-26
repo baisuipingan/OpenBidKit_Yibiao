@@ -252,14 +252,33 @@ type HTMLStats struct {
 
 var ErrInvalidSectionBody = errors.New("正文格式无效")
 
+type SectionBodyIssue struct {
+	SectionID string `json:"sectionId"`
+	Number    string `json:"number,omitempty"`
+	Title     string `json:"title"`
+	Problem   string `json:"problem"`
+}
+
 type InvalidSectionBodyError struct {
-	SectionID string
-	Title     string
-	Cause     error
+	Issues []SectionBodyIssue
 }
 
 func (e *InvalidSectionBodyError) Error() string {
-	return fmt.Sprintf("小节 %q 的正文格式无效：%v", e.Title, e.Cause)
+	if len(e.Issues) == 1 {
+		issue := e.Issues[0]
+		return fmt.Sprintf("小节 %q 的正文格式无效：%s", issue.Title, issue.Problem)
+	}
+	const displayed = 3
+	labels := make([]string, 0, min(len(e.Issues), displayed))
+	for _, issue := range e.Issues[:min(len(e.Issues), displayed)] {
+		label := strings.TrimSpace(issue.Number + " " + issue.Title)
+		labels = append(labels, fmt.Sprintf("%s（%s）", label, issue.Problem))
+	}
+	message := fmt.Sprintf("导出前发现 %d 个正文格式无效的小节。%s", len(e.Issues), strings.Join(labels, "、"))
+	if remaining := len(e.Issues) - displayed; remaining > 0 {
+		message += fmt.Sprintf("，另有 %d 个小节", remaining)
+	}
+	return message
 }
 
 func (*InvalidSectionBodyError) Unwrap() error { return ErrInvalidSectionBody }
@@ -272,6 +291,7 @@ func (s *Service) buildHTML(sections []Section) (string, HTMLStats, error) {
 func (s *Service) buildSectionHTML(sections []Section, layout *layoutSources) (string, HTMLStats, error) {
 	var sb strings.Builder
 	var stats HTMLStats
+	var issues []SectionBodyIssue
 
 	// 文档开头加一个空的块，确保有内容
 	sb.WriteString("<!-- yibiao:block -->\n")
@@ -305,7 +325,8 @@ func (s *Service) buildSectionHTML(sections []Section, layout *layoutSources) (s
 			if title == "" {
 				title = sec.NodeID
 			}
-			return "", HTMLStats{}, &InvalidSectionBodyError{SectionID: sec.NodeID, Title: title, Cause: err}
+			issues = append(issues, SectionBodyIssue{SectionID: sec.NodeID, Number: sec.Number, Title: title, Problem: err.Error()})
+			continue
 		}
 		if marked {
 			if layout == nil {
@@ -339,6 +360,9 @@ func (s *Service) buildSectionHTML(sections []Section, layout *layoutSources) (s
 		}
 	}
 
+	if len(issues) != 0 {
+		return "", HTMLStats{}, &InvalidSectionBodyError{Issues: issues}
+	}
 	return sb.String(), stats, nil
 }
 

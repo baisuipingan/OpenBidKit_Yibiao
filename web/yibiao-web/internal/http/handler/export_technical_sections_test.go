@@ -68,6 +68,101 @@ func TestWholeTechnicalSectionsTracksTOCAndUnfilledLeaves(t *testing.T) {
 	}
 }
 
+func TestBusinessWordExportLeavesSignaturesBlank(t *testing.T) {
+	binary := os.Getenv("OPENXML_BINARY")
+	if binary == "" {
+		t.Skip("requires C# OpenXmlHelper")
+	}
+	ctx := t.Context()
+	word, err := openxml.NewClient(ctx, openxml.Config{Binary: binary, PoolSize: 1}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer word.Close()
+	const chapterID = "contract"
+	exports := export.NewService(word, nil, t.TempDir(), slog.Default())
+	source, err := exports.PreviewTemplate(ctx, `<h1>签章承诺书</h1><p>项目名称：________</p><p>授权代表签字：<strong><u>________</u></strong></p><p>已登记签章：________</p>`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(t.TempDir(), "signature.docx")
+	if err := os.WriteFile(sourcePath, source.Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base, chapters, err := businesstemplate.Extract(ctx, word, sourcePath, []businesstemplate.Chapter{{ID: chapterID, Title: "签章承诺书"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, fields, err := businesstemplate.Prepare(ctx, word, base, chapters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signatures []string
+	var ordinaryID string
+	for _, field := range fields.Fields {
+		if field.Signature {
+			signatures = append(signatures, field.ID)
+		} else if field.Name == "项目名称" {
+			ordinaryID = field.ID
+		}
+	}
+	if len(signatures) != 2 || ordinaryID == "" {
+		t.Fatalf("unexpected signatures and ordinary field: %+v", fields.Fields)
+	}
+	// A legacy document can already contain a value at a signature position.
+	// Build one using the common fill engine before restoring the stored signature classification.
+	for index := range fields.Fields {
+		if fields.Fields[index].Name == "已登记签章" {
+			fields.Fields[index].Signature = false
+			base, err = businesstemplate.Fill(ctx, word, base, fields, map[string]string{fields.Fields[index].ID: "已登记签章原文"})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	before := technicalExportBodyXML(t, base)
+	if !strings.Contains(before, "【待填写：授权代表签字】") || !strings.Contains(before, "【待填写：项目名称】") || !strings.Contains(before, "已登记签章原文") {
+		t.Fatalf("fixture is missing the expected placeholders or prior signature: %s", before)
+	}
+	template, ids := selectBusinessExportChapters([]flatEntry{{NodeID: chapterID, Leaf: true, Mode: "manual-fill"}},
+		&service.BusinessTemplateExport{Document: base, Chapters: fields.Chapters, SignatureFieldIDs: signatures})
+	if !ids[chapterID] {
+		t.Fatal("business chapter was excluded")
+	}
+	const input, output = "business.docx", "whole.docx"
+	outputPath := filepath.Join(t.TempDir(), output)
+	if err := os.WriteFile(sourcePath, template.Document, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := word.ExecuteWithFiles(ctx, map[string]any{
+		"action": "render-restricted-html-docx", "export_format": map[string]any{}, "whole_document": true, "output": output,
+		"html":              `<section data-yb-business-chapter="contract" data-yb-business-level="1" data-yb-business-title="签章承诺书" data-yb-export-page-template="business"></section>`,
+		"business_template": map[string]any{"input": input, "chapters": template.Chapters, "signature_field_ids": template.SignatureFieldIDs},
+	}, openxml.ExecuteOptions{Files: map[string]string{input: sourcePath}, CollectJobFiles: map[string]string{output: outputPath}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := technicalExportBodyXML(t, data)
+	var diagnostic struct {
+		PendingMarkCount int `json:"pendingMarkCount"`
+	}
+	if err := json.Unmarshal(result.Raw, &diagnostic); err != nil {
+		t.Fatal(err)
+	}
+	if diagnostic.PendingMarkCount != 1 || strings.Contains(body, "【待填写：授权代表签字】") || !strings.Contains(body, "授权代表签字：") ||
+		!strings.Contains(body, `<w:u w:val="single"`) || !strings.Contains(body, "<w:b") || !strings.Contains(body, "【待填写：项目名称】") ||
+		!strings.Contains(body, "已登记签章原文") {
+		t.Fatalf("expected only the unset signature to be blank with formatting intact: %s", body)
+	}
+	if after := technicalExportBodyXML(t, template.Document); after != before {
+		t.Fatal("signature export changed the shared Word template")
+	}
+}
+
 func TestTechnicalWordUsesOutlinePlaceholdersAndSelectedPreviewTemplate(t *testing.T) {
 	ctx := t.Context()
 	dsn, binary := os.Getenv("YIBIAO_CONTENT_TEST_DATABASE_URL"), os.Getenv("OPENXML_BINARY")

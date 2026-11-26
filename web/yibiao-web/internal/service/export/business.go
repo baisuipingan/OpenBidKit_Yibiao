@@ -2,6 +2,7 @@ package export
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"os"
@@ -17,9 +18,10 @@ import (
 )
 
 type BusinessTemplate struct {
-	AssetID  string
-	Document []byte
-	Chapters []businesstemplate.Chapter
+	AssetID           string
+	Document          []byte
+	Chapters          []businesstemplate.Chapter
+	SignatureFieldIDs []string
 }
 
 func (s *Service) buildBusinessHTML(sections []Section, chapters []businesstemplate.Chapter) (string, HTMLStats, error) {
@@ -54,6 +56,7 @@ func (s *Service) buildBusinessSections(sections []Section, chapters []businesst
 
 	var document strings.Builder
 	var totals HTMLStats
+	var issues []SectionBodyIssue
 	for i := 0; i < len(sections); {
 		section := sections[i]
 		end := i + 1
@@ -75,6 +78,12 @@ func (s *Service) buildBusinessSections(sections []Section, chapters []businesst
 		var stats HTMLStats
 		if !section.Business {
 			body, sectionStats, err := s.buildSectionHTML(group, layout)
+			var invalid *InvalidSectionBodyError
+			if errors.As(err, &invalid) {
+				issues = append(issues, invalid.Issues...)
+				i = end
+				continue
+			}
 			if err != nil {
 				return "", totals, err
 			}
@@ -99,6 +108,9 @@ func (s *Service) buildBusinessSections(sections []Section, chapters []businesst
 		totals.AssetRefs = append(totals.AssetRefs, stats.AssetRefs...)
 		i = end
 	}
+	if len(issues) != 0 {
+		return "", HTMLStats{}, &InvalidSectionBodyError{Issues: issues}
+	}
 	return document.String(), totals, nil
 }
 
@@ -116,8 +128,9 @@ func writeBusinessRange(document *strings.Builder, page string, section Section,
 }
 
 type businessRenderInput struct {
-	Input    string                     `json:"input"`
-	Chapters []businesstemplate.Chapter `json:"chapters"`
+	Input             string                     `json:"input"`
+	Chapters          []businesstemplate.Chapter `json:"chapters"`
+	SignatureFieldIDs []string                   `json:"signature_field_ids,omitempty"`
 }
 
 // stageBusinessDocument stages a project-owned filled template in an isolated
@@ -146,5 +159,7 @@ func (s *Service) stageBusinessDocument(ctx context.Context, req Request, folder
 	remote := subdir + "/template.docx"
 	opts.WorkspaceSubdir = subdir
 	opts.Files = map[string]string{remote: local}
-	return businessRenderInput{Input: remote, Chapters: req.BusinessTemplate.Chapters}, nil
+	return businessRenderInput{
+		Input: remote, Chapters: req.BusinessTemplate.Chapters, SignatureFieldIDs: req.BusinessTemplate.SignatureFieldIDs,
+	}, nil
 }

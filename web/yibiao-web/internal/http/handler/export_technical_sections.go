@@ -109,7 +109,9 @@ func selectBusinessExportChapters(flat []flatEntry, business *service.BusinessTe
 		}
 	}
 
-	valid := &export.BusinessTemplate{AssetID: business.AssetID, Document: business.Document}
+	valid := &export.BusinessTemplate{
+		AssetID: business.AssetID, Document: business.Document, SignatureFieldIDs: business.SignatureFieldIDs,
+	}
 	for _, chapter := range business.Chapters {
 		if chapter.Generated == nil {
 			if businessIDs[chapter.ID] {

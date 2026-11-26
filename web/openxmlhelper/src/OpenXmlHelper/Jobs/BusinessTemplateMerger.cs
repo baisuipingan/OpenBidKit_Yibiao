@@ -8,12 +8,12 @@ using Wp = DocumentFormat.OpenXml.Wordprocessing;
 namespace Yibiao.OpenXmlHelper.Jobs;
 
 /// <summary>整本导出并入的已填商务模版：模版路径与字段清单中各章节的顶层块范围。</summary>
-sealed record BusinessTemplateSource(string Path, IReadOnlyList<TemplateChapterRange> Chapters);
+sealed record BusinessTemplateSource(string Path, IReadOnlyList<TemplateChapterRange> Chapters, IReadOnlyList<string> SignatureFieldIds);
 
 /// <summary>
 /// 把已填写商务模版的章节按原样并入整本导出文档。
 /// 模版样式以新 ID 复制进来，不映射到导出文档的同名样式，表单的字体、行距和表格保持模版原样；
-/// 字段内容控件只保留内容，签章与未填占位由回填阶段决定。
+/// 字段内容控件只保留内容，签章位置在导出副本中留白。
 /// 例外是分页和标题段：附在小节后的商务生成模板、生成模板之后的章节、开启一级标题另起页时的一级章节，章首加段前分页；
 /// 章节标题段（大纲标题）按导出模板对应级别的标题样式排版，不改缩进和段落样式。
 /// </summary>
@@ -34,6 +34,7 @@ sealed class BusinessTemplateMerger : IDisposable
     readonly MainDocumentPart _destPart;
     readonly List<OpenXmlElement> _blocks;
     readonly Dictionary<string, TemplateChapterRange> _chapters;
+    readonly HashSet<string> _signatureFieldIds;
     readonly Wp.SectionProperties? _section;
     readonly A.FontScheme? _fontScheme;
     readonly string _eastAsiaScript;
@@ -56,6 +57,7 @@ sealed class BusinessTemplateMerger : IDisposable
             .Where(item => !string.IsNullOrWhiteSpace(item.Id))
             .GroupBy(item => item.Id!, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        _signatureFieldIds = new HashSet<string>(template.SignatureFieldIds, StringComparer.Ordinal);
         _fontScheme = _sourcePart.ThemePart?.Theme?.ThemeElements?.FontScheme;
         _eastAsiaScript = EastAsiaScript(_sourcePart.DocumentSettingsPart?.Settings?.GetFirstChild<Wp.ThemeFontLanguages>()?.EastAsia?.Value);
 
@@ -262,6 +264,15 @@ sealed class BusinessTemplateMerger : IDisposable
         // 倒序先处理内层控件，外层去壳时内容已是普通元素。
         var controls = container.Descendants<Wp.SdtElement>().ToList();
         controls.Reverse();
+        if (_signatureFieldIds.Count != 0)
+        {
+            // 兼容文本框按同名控件的出现顺序定位，去壳前完成签章留白。
+            foreach (var control in controls)
+            {
+                if (TemplateLayoutReader.FieldIdOf(control) is { } id && _signatureFieldIds.Contains(id))
+                    TemplateFieldSdtWriter.ClearPlaceholder(control, id);
+            }
+        }
         var fieldIds = new List<string>();
         foreach (var control in controls)
         {

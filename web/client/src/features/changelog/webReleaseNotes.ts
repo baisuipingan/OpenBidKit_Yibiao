@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.45-web',
+    changes: [
+      '整本导出时为未填写的签字盖章字段留白，便于线下签署。',
+      'Word 导出预检一次汇总有格式问题的小节，整本修复可读取完整清单。',
+    ],
+  },
+  {
     version: '0.1.44-web',
     changes: [
       '可研正文可引用所选知识库条目的完整内容。章节缺少有效引用时会匹配相关条目。',

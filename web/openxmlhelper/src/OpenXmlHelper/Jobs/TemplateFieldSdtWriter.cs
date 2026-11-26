@@ -125,10 +125,25 @@ static class TemplateFieldSdtWriter
             return written;
         }
 
-        var blank = value.Blank == true;
+        FillText(control, value.Id, name, value.Value, value.Blank == true, written);
+        return written;
+    }
+
+    internal static void ClearPlaceholder(Wp.SdtElement control, string fieldId)
+    {
+        if (control is not (Wp.SdtRun or Wp.SdtBlock)) return;
+        var name = control.SdtProperties?.GetFirstChild<Wp.SdtAlias>()?.Val?.Value ?? fieldId;
+        // 只处理程序生成的纯占位，签章或印章已经存在时保留底稿内容。
+        if (control.InnerText != PlaceholderText(name) || control.Descendants<Wp.Drawing>().Any()) return;
+        if (control.SdtProperties is { } properties) WordStructure.RemoveChildren<Wp.ShowingPlaceholder>(properties);
+        FillText(control, fieldId, name, null, true, []);
+    }
+
+    static void FillText(Wp.SdtElement control, string id, string name, string? value, bool blank, List<OpenXmlElement> written)
+    {
         // 留空只清除待填写占位；勾选项等原有内容保持原样。
-        if (blank && !control.InnerText.Contains(PlaceholderText(name), StringComparison.Ordinal)) return written;
-        IReadOnlyList<string> lines = blank ? [""] : (value.Value ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        if (blank && !control.InnerText.Contains(PlaceholderText(name), StringComparison.Ordinal)) return;
+        IReadOnlyList<string> lines = blank ? [""] : (value ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
         switch (control)
         {
             case Wp.SdtRun run:
@@ -162,10 +177,9 @@ static class TemplateFieldSdtWriter
                 break;
             }
             default:
-                throw new InvalidOperationException($"模版字段 {value.Id} 的控件类型不支持填写");
+                throw new InvalidOperationException($"模版字段 {id} 的控件类型不支持填写");
         }
         FillFallback(control, name, lines);
-        return written;
     }
 
     /// <summary>勾选项只把选中项前的方框改为已勾选，选项文字和格式保持原样。</summary>
