@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.51-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.52-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -123,7 +123,9 @@ flowchart LR
 - `0.1.51-web` 的废标项检查支持追加和单独移除招标来源。隔离 Chrome 使用发布前端及同一提交构建的 API，验证同名异文、逐份正文、刷新后 ID 保留和按份移除。技术方案复用及写入失败回滚通过 PostgreSQL 路由测试。历史版本已合并保存的正文按一个来源保留。[废标来源浏览器验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.51废标招标来源/验收记录.md>)
 - `0.1.51-web` 商务模版将完整年月日占位归为一个字段，并允许按原位置省略已确认的格式编号。发布构建的 Linux OpenXmlHelper 验证硬分页、填写值、保护控件及原件保留。公网 Chrome 验证 Word、PDF 目录跳转、下载、版本、源码与退出。发布前恢复 39 个项目及 224 份资产文件，218 条有效引用通过核对。旧版在升级后的 schema 32 启动通过。[发布验收与恢复](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.51公网>)
 - `0.1.51-web` 的公网预览 PDF 用 Chrome 打印后，三页 A4 的中文文本和渲染像素一致。[打印验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.51公网/browser-print.log>)
-- 目录小节数偏离目标时的调整流程已在隔离副本通过 API 与 Pi 验证，待并入发布分支并联验浏览器。待答或已答复阶段可恢复同一任务。已完成的调整稿及复核稿可校验后沿用，尚未生成完整产物时可能重试该次模型请求。[待联验补丁与重启结果](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/目录字数调整恢复待联验>)
+- `0.1.52-web` 发布目录字数调整。隔离 Chrome 用合成招标文件和本地模型替身，验证刷新、重启 Go、提交自定义要求后同一任务增加技术小节并能进入全局事实。过期问题保留原目录，及时提交的答复在重启后仍有效。PostgreSQL 故障注入确认落库失败后保留已验证成稿，重启提交同一任务且没有追加模型调用。尚未生成完整产物时可能重试该次模型请求。[浏览器验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.52目录调整重启浏览器/验收记录.md>) · [重启提交记录](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.52公网/outline-commit-replay.json>)
+- `0.1.52-web` 废标检查 Excel 固定四个页签，列出三类检查状态、失败原因及实际投标文件。隔离 Chrome 下载并读回未执行、已完成、失败三种状态和错别字明细。工作簿回归确认失效检查保留状态，明细留空。检查使用合成文件和本地模拟模型。[Excel 样本和核对记录](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.52废标检查Excel>)
+- `0.1.52-web` 公网 Chrome 验证 Word 下载、三页 A4 PDF 预览和目录跳转、版本、源码及退出。发布前独立恢复 39 个项目与 225 份文件，逐项核对 219 条有效引用。原服务端口 `5180/8090` 仍在监听。[公网验收与备份恢复](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.52公网>)
 
 ### 试用步骤
 
