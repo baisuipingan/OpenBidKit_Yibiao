@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { trackPageView } from '../../../shared/analytics/analytics';
 import { AppDialog, AppSwitch, FloatingToolbar, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, ToolbarSparkleIcon, useToast } from '../../../shared/ui';
 import type { FloatingToolbarGroup } from '../../../shared/ui';
+import WordExportPreview from '../../../shared/ui/WordExportPreview';
 import type { OutlineItem } from '../../../shared/types';
 import type { ExportFormatConfig, ExportTemplateRecord } from '../../../shared/types/exportFormat';
 import { ExportTemplateEditorDialog, TemplatePreview } from '../../export-format/pages/ExportFormatPage';
@@ -33,6 +34,8 @@ const initialExportProgress = {
   message: '',
   warnings: [] as string[],
   filePath: '',
+  assetId: '',
+  showPreview: false,
   error: '',
 };
 
@@ -474,6 +477,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
         message: result.message || 'Word 已导出，请打开文档核对封面、附表和正文。',
         warnings: result.warnings || prev.warnings,
         filePath: result.path || '',
+        assetId: result.assetId || '',
       }));
       showToast(result.message || 'Word 已导出', result.warnings?.length ? 'info' : 'success');
     } catch (error) {
@@ -961,17 +965,17 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
       >
         <Dialog.Portal>
           <Dialog.Overlay className="content-regenerate-modal" />
-          <Dialog.Content className="export-progress-card">
+          <Dialog.Content className={`export-progress-card${exportProgress.showPreview ? ' is-previewing' : ''}`}>
             <div className="content-regenerate-card-head">
               <span className="section-kicker">Word 导出</span>
-              <Dialog.Title>{exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : '导出完成'}</Dialog.Title>
-              <Dialog.Description>
+              <Dialog.Title>{exportProgress.showPreview ? '整本排版预览' : exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : '导出完成'}</Dialog.Title>
+              {!exportProgress.showPreview && <Dialog.Description>
                 {wrappingEnabled
                   ? '正在将正文、表格和图片写入 Word 文档，并按选项附加封面、编制说明和附表。'
                   : '正在将正文、表格和图片写入 Word 文档。'}
-              </Dialog.Description>
+              </Dialog.Description>}
             </div>
-            <div className="export-progress-body">
+            {exportProgress.showPreview && exportProgress.assetId ? <WordExportPreview assetId={exportProgress.assetId} /> : <div className="export-progress-body">
               <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />
               <p>{exportProgress.message || '正在处理导出任务，请稍候。'}</p>
               {exportProgress.warnings.length > 0 && (
@@ -981,10 +985,13 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
                   {exportProgress.warnings.length > 4 && <small>还有 {exportProgress.warnings.length - 4} 条图片提示，请打开导出的 Word 核对。</small>}
                 </div>
               )}
-            </div>
+            </div>}
             {!exportProgress.running && (
               <div className="content-regenerate-actions">
-                {!exportProgress.error && exportProgress.filePath ? <button className="primary-action" type="button" onClick={() => { void handleOpenExportedFile(); }}>打开文件</button> : null}
+                {!exportProgress.error && exportProgress.filePath ? <button className={isWebRuntime && exportProgress.assetId ? 'secondary-action' : 'primary-action'} type="button" onClick={() => { void handleOpenExportedFile(); }}>{isWebRuntime ? '下载 Word' : '打开文件'}</button> : null}
+                {isWebRuntime && !exportProgress.error && exportProgress.assetId && !exportProgress.showPreview && (
+                  <button className="primary-action" type="button" onClick={() => setExportProgress(prev => ({ ...prev, showPreview: true }))}>预览整本排版</button>
+                )}
                 <Dialog.Close className={exportProgress.filePath && !exportProgress.error ? 'secondary-action' : 'primary-action'} type="button">知道了</Dialog.Close>
               </div>
             )}

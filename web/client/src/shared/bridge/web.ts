@@ -286,7 +286,7 @@ async function request<T>(path: string, body?: unknown, opts?: {
   retry?: boolean;
   projectId?: string;
   signal?: AbortSignal;
-}): Promise<T> {
+}, read: (response: Response) => Promise<T> = readResponse<T>): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
   const token = getAccessToken();
@@ -335,14 +335,24 @@ async function request<T>(path: string, body?: unknown, opts?: {
 
     const refreshed = await tryRefresh();
     opts?.signal?.throwIfAborted();
-    if (refreshed) return request<T>(path, body, { ...opts, retry: false });
+    if (refreshed) return request<T>(path, body, { ...opts, retry: false }, read);
 
     clearTokens();
     onUnauthorized?.();
     throw new BridgeError('UNAUTHORIZED', '登录已过期，请重新登录');
   }
 
-  return readResponse<T>(res);
+  return read(res);
+}
+
+export function loadWordExportPdf(assetId: string, signal: AbortSignal): Promise<Blob> {
+  return request('/export/preview-word-pdf', { assetId }, { signal }, async response => {
+    if (response.ok && response.headers.get('Content-Type')?.startsWith('application/pdf')) {
+      return response.blob();
+    }
+    await readResponse(response);
+    throw new Error('服务器未返回分页预览');
+  });
 }
 
 export function getWebSourceStatus(signal: AbortSignal) {

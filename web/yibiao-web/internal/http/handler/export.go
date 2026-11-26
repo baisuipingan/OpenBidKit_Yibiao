@@ -49,6 +49,7 @@ func (h *Export) SetEventBus(bus *events.Bus) {
 func (h *Export) Register(g *echo.Group) {
 	g.POST("/export/word", h.ExportWord)
 	g.POST("/export/export-word", h.ExportWord)
+	g.POST("/export/preview-word-pdf", h.PreviewWordPDF)
 	g.POST("/technical-plan/preview-content-word", h.PreviewContentWord)
 }
 

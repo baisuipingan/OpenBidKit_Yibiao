@@ -6,6 +6,12 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.37-web',
+    changes: [
+      '投标文件和可研报告导出后，可在浏览器预览整本排版、翻页并点击目录跳转。',
+    ],
+  },
+  {
     version: '0.1.36-web',
     changes: [
       'Word 样张、章节预览和整本导出应用模板的装饰页眉页脚。',

@@ -196,7 +196,7 @@ func measurePDF(ctx context.Context, root, source string) (string, error) {
 	}
 	profile := (&url.URL{Scheme: "file", Path: filepath.Join(root, "profile")}).String()
 	args := []string{"-env:UserInstallation=" + profile, "--headless", "--norestore",
-		"--convert-to", `pdf:writer_pdf_Export:{"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}`,
+		"--convert-to", `pdf:writer_pdf_Export:{"ExportBookmarks":{"type":"boolean","value":"true"},"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}`,
 		"--outdir", root, source}
 	if err := exec.CommandContext(ctx, office, args...).Run(); err != nil {
 		return "", fmt.Errorf("LibreOffice 排版失败: %w", err)

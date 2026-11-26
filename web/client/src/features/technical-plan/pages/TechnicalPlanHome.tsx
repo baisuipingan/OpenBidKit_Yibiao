@@ -14,6 +14,7 @@ import { getLeafContentStatus } from '../services/contentProgress';
 import { trackPageView } from '../../../shared/analytics/analytics';
 import { BridgeError } from '../../../shared/bridge/web';
 import ProcessStepBar from '../../../shared/ui/ProcessStepBar';
+import WordExportPreview from '../../../shared/ui/WordExportPreview';
 import { AppDialog, FloatingToolbar, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, ToolbarSparkleIcon, useToast } from '../../../shared/ui';
 import type { BackgroundTaskState, BidAnalysisTasks, BidTemplateInspection, BusinessFillReviewSubmission, ContentGenerationOptions, GlobalFactGroupState, GlobalFactsMode, SaveOutlineRequest, SaveOutlineSelectionRequest, SectionAdjustmentTask, TechnicalPlanState, TechnicalPlanStep } from '../types';
 import type { TechnicalPlanOutlineData as OutlineData, TechnicalPlanOutlineItem as OutlineItem, OutlineMode, OutlineWordControlOptions, WordExportProgressEvent } from '../../../shared/types';
@@ -108,6 +109,8 @@ interface ExportProgressState {
   message: string;
   warnings: string[];
   filePath?: string;
+  assetId?: string;
+  showPreview?: boolean;
   error?: string;
   invalidSectionId?: string;
   adjustmentFailureId?: string;
@@ -1054,6 +1057,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         message: result?.message || 'Word 已导出，请打开文档核对图片、表格和版式。',
         warnings: result?.warnings || prev.warnings,
         filePath: result?.path,
+        assetId: result?.assetId,
       }));
       showToast(result?.message || 'Word 已导出', result?.warnings?.length ? 'info' : 'success');
     } catch (error) {
@@ -1866,12 +1870,12 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="content-regenerate-modal" />
-          <Dialog.Content className="export-progress-card" aria-describedby={undefined}>
+          <Dialog.Content className={`export-progress-card${exportProgress.showPreview ? ' is-previewing' : ''}`} aria-describedby={undefined}>
             <div className="content-regenerate-card-head">
               <span className="section-kicker">Word 导出</span>
-              <Dialog.Title>{exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : exportProgress.filePath ? '导出完成' : '本次未导出'}</Dialog.Title>
+              <Dialog.Title>{exportProgress.showPreview ? '整本排版预览' : exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : exportProgress.filePath ? '导出完成' : '本次未导出'}</Dialog.Title>
             </div>
-            <div className="export-progress-body">
+            {exportProgress.showPreview && exportProgress.assetId ? <WordExportPreview assetId={exportProgress.assetId} /> : <div className="export-progress-body">
               <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />
               {/* 导出完成且有提示时，汇总消息与“需要核对”重复，只保留后者。 */}
               {(exportProgress.running || exportProgress.error || !exportProgress.warnings.length) && <p>{exportProgress.message || '正在处理导出任务，请稍候。'}</p>}
@@ -1882,10 +1886,13 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
                   {exportProgress.warnings.length > 4 && <small>还有 {exportProgress.warnings.length - 4} 条提示，请打开导出的 Word 核对。</small>}
                 </div>
               )}
-            </div>
+            </div>}
             {!exportProgress.running && (
               <div className="content-regenerate-actions">
-                {!exportProgress.error && exportProgress.filePath && <button className="primary-action" type="button" onClick={() => { void handleOpenExportedFile(); }}>打开文件</button>}
+                {!exportProgress.error && exportProgress.filePath && <button className={isWebRuntime && exportProgress.assetId ? 'secondary-action' : 'primary-action'} type="button" onClick={() => { void handleOpenExportedFile(); }}>{isWebRuntime ? '下载 Word' : '打开文件'}</button>}
+                {isWebRuntime && !exportProgress.error && exportProgress.assetId && !exportProgress.showPreview && (
+                  <button className="primary-action" type="button" onClick={() => setExportProgress(prev => ({ ...prev, showPreview: true }))}>预览整本排版</button>
+                )}
                 {exportProgress.adjustmentFailureId && (
                   <button className="primary-action" type="button" onClick={() => {
                     setDocumentAdjustmentDialog({ failureId: exportProgress.adjustmentFailureId });

@@ -38,6 +38,7 @@ type Service struct {
 	artifacts      *artifact.Service
 	log            *slog.Logger
 	chromeRenderer *render.Client
+	previewSlots   chan struct{}
 	// templatesDir 存放导出模板（.docx）
 	templatesDir string
 }
@@ -53,6 +54,7 @@ func NewService(client *openxml.Client, artifacts *artifact.Service, templatesDi
 		artifacts:    artifacts,
 		templatesDir: templatesDir,
 		log:          log,
+		previewSlots: make(chan struct{}, 2),
 	}
 }
 
@@ -183,7 +185,7 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 		OwnerID:  req.OwnerID,
 		Name:     fileName,
 		Kind:     artifact.KindExport,
-		MimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		MimeType: wordDocumentMIME,
 		Content:  bytes.NewReader(data),
 		Size:     int64(len(data)),
 		Source:   "export",

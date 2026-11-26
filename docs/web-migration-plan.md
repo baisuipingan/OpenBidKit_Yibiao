@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.36-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.37-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -72,6 +72,7 @@ flowchart LR
 - `0.1.35-web` 首次启动因归档权限自动回滚到 `0.1.34-web`。部署脚本修正了 Agent 脚本和源码归档权限。重新发布后 Chrome 通过登录、章节 Word 预览、整本下载、市场、存储、更新日志、源码和退出，源码下载 SHA-256 为 `ff58a9a482fb78fea7ba142a70c7d02aca308a2933432936ed386b9f8f2ca845`。原有服务端口 `5180/8090` 仍监听。[公网验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.35公网)
 - `0.1.35-web` 公网 Chrome 再次通过技术标、商务标和整本投标三个演示的章节预览及 DOCX 下载。从本次切换前备份在无网容器恢复 14 个活动项目、检查 192 条文件记录并解包 Agent 工作区。[演示及恢复日志](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.35公网)
 - `0.1.36-web` 发布 Word 装饰页眉页脚和整本独立首页。真实 Chromium 和 OpenXmlHelper 验证模板样张、整本及仅技术内容套用模板。LibreOffice 核对整本和仅技术模式的实际页码及目录链接。连续两次真实转换失败后，Pi 读取最新诊断，第三次按原模板成功导出。公网 Chrome 通过登录、预览、下载、源码和退出。[模板及首页验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/模板范围与首页验收/验收记录.md) · [转换重试](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/Word转换诊断/retry-integration.log) · [公网验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.36公网)
+- `0.1.37-web` 发布投标和可研的整本排版预览。LibreOffice 读取本次导出的 DOCX 文件，浏览器直接查看 PDF。公网 Chrome 确认合成投标的三页预览、中文正文、表格和六个目录目标，实际点击「技术部分」跳到第 3 页。隔离测试验证另一项目无法请求该预览，且源 DOCX 字节一致。公网 Chrome 复测了源码与退出，源码 SHA-256 为 `3efd9314785bace259f8b9beb551abcc8d2ee3fd2f6f4bedcbc0c2c09b130367`。[公网预览及样本](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.37公网)
 
 ### 试用步骤
 
@@ -100,7 +101,7 @@ Go 路径使用同源 `/api` 前缀。下表的「公网」指浏览器在独立
 | 技术正文、进度、暂停续写 | 正文，`/content/generate`、`/tasks/pause-content-generation`、`/content/resume` | 隔离验证原任务续接、断网重连、原图、受限 HTML 与格式自检。技术标和整本投标均完成真实模型正文及浏览器下载。 |
 | 商务模板、字段确认、规则表 | 正文商务复核，`/technical-plan/get-business-fill-review`、`/tasks/confirm-business-fill-review`、`/tasks/start-rule-page-compile` | 纯商务和混合标通过真实模型字段复核及规则表编制。独立样本验证资信附件、规则表增行、报价留给投标人、暂停续跑和失败单独重试。 |
 | 整本、单节 AI 调整及导出修复 | 正文「整本 AI 调整」，`/technical-plan/enable-document-adjustment`、`/tasks/start-bid-document-adjustment` | 隔离浏览器验证多章改动和保留未选章节，以及持续对话、刷新恢复和项目隔离。隔离 API 验证同配置重试、商务字段和目录改动后重编规则。`0.1.27-web` 增加普通商务段落和三种配图。 |
-| 单节 Word 预览与整本导出 | 正文「查看 Word」及「导出 Word」，`/technical-plan/preview-content-word`、`/export/word` | 公网三类演示的章节预览和浏览器下载均通过。隔离 DOCX 样本核对商务与技术顺序、插图、附表、目录域及指定页码。待接入整本分页预览，在浏览器直接核对同一份导出文档的最终页序和目录跳转。 |
+| 单节 Word 预览与整本导出 | 正文「查看 Word」「导出 Word」和导出完成后的「预览整本排版」，`/technical-plan/preview-content-word`、`/export/word`、`/export/preview-word-pdf` | 公网三类演示的章节预览和浏览器下载均通过，整本样本的服务端分页、中文正文与目录跳转已在浏览器通过。隔离 DOCX 样本核对插图、附表、目录域及指定页码。继续核验复杂底稿组合。 |
 | 可研报告 | 内容生成 → 可行性研究报告，`/feasibility-report/load-state`、`/tasks/start-feasibility-content` | 隔离浏览器覆盖导入、目录、参数、审校、续写、编辑和 Word 下载。继续用真实模型完成可研样本。 |
 | 模板设置 | 模板设置，`/templates/list`、`/templates/duplicate`、`/templates/render-preview` | 隔离验证内置复制、编辑、设默认、删除、真实服务器字体、样张和导出。全文和仅技术内容套用模板已核对首个适用分节、页眉页脚和目录缓存。 |
 | 文档知识库、资信库 | 知识库和资信库，`/knowledge-base/upload-documents`、`/knowledge-base/search`、`/credential-library/load` | 隔离 Chrome 验证文件夹新建、改名、拖拽排序、刷新、删除，以及文档解析、移动和中文搜索。所选资料在生成上下文只出现一次，未选资料未进入上下文，使用模拟模型。资信附件原图写入商务 Word，暗标检查命中资信库中的公司名。真实模型引用待验。[知识与资信验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/知识与资信验收) |

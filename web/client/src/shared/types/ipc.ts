@@ -69,6 +69,7 @@ export interface WordExportProgressEvent {
 
 export interface WordExportResult {
   adjustment_failure_id?: string;
+  assetId?: string;
   success: boolean;
   canceled?: boolean;
   path?: string;
