@@ -6,6 +6,14 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.46-web',
+    changes: [
+      '商务清单预览保留全部可填写行，整本导出时整理未使用的行。',
+      '可研正文任务在服务重启后可继续生成或审校，保留已保存进度。',
+      '技术正文只引用已选知识库文档，继续生成时沿用原任务保存的资料。',
+    ],
+  },
+  {
     version: '0.1.45-web',
     changes: [
       '整本导出时为未填写的签字盖章字段留白，便于线下签署。',

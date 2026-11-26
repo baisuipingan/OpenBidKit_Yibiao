@@ -62,6 +62,7 @@ type KnowledgeRef struct {
 	Content string `json:"content"`
 	// Source 来源文件名（让 Agent 知道出处）
 	Source string `json:"source,omitempty"`
+	File   string `json:"file,omitempty"`
 }
 
 // Manifest 是生成清单。
@@ -116,6 +117,8 @@ type StartOptions struct {
 	ToolDecls          []any
 	// Sections 待生成的小节列表（来自目录树的叶子节点）
 	Sections []Section
+	// KnowledgeFiles holds the original sources and catalog chosen for this run.
+	KnowledgeFiles map[string][]byte
 	// RestorationSections covers all technical outline leaves for the original plan.
 	RestorationSections []Section
 	// GlobalFacts 全局事实（人员、金额、型号等，保证全文一致）
@@ -189,6 +192,10 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		format = opts.Resume.BodyFormat
 		sectionFiles = opts.Resume.SectionFiles
 	}
+	knowledge, err := prepareKnowledgeSnapshot(opts, pending)
+	if err != nil {
+		return nil, err
+	}
 	var originalHash string
 	var originalRanges string
 	var outlineHash string
@@ -209,6 +216,7 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		HasOriginalPlan:   len(opts.OriginalPlan) > 0,
 		HasOriginalRanges: originalRanges != "",
 		HasOriginalImages: hasOriginalImages,
+		HasKnowledge:      knowledge.FileHashes[KnowledgeCatalogFile] != "",
 		Sections:          pending,
 		GlobalFacts:       opts.GlobalFacts,
 		MinWords:          opts.MinWords,
@@ -242,6 +250,17 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 	}
 	manifestJSON, _ := json.MarshalIndent(manifest, "", "  ")
 	prepareContent := map[string][]byte{ManifestFile: manifestJSON}
+	if opts.Resume == nil {
+		for name, data := range opts.KnowledgeFiles {
+			prepareContent[name] = data
+		}
+		if len(knowledge.FileHashes) > 0 || len(knowledge.Chapters) > 0 {
+			prepareContent[knowledgeSnapshotFile], err = json.Marshal(knowledge)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	stages := make([]agent.Stage, 0, 2)
 	validators := map[string]agent.StageValidator{}
 	var restoration atomic.Pointer[validatedOriginalRestoration]

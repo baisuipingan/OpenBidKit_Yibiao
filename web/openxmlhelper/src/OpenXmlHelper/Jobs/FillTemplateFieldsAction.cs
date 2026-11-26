@@ -71,7 +71,7 @@ static class FillTemplateFieldsAction
                 {
                     writtenElements.AddRange(RuleTableWriter.Fill(wordDocument.Body!, controls, table));
                 }
-                ListRowRemover.Remove(controls, request.RemoveRowFieldIds ?? []);
+                ListRowRemover.Remove(wordDocument.Body!, request.RemoveRowFieldIds ?? []);
                 // 未使用的条目只标为待删，块数不变，章节块号仍与字段清单一致；并入章节和截章时删除。
                 TemplateRepeats.MarkIdle(wordDocument.Body!, request.RemoveRowFieldIds ?? []);
 

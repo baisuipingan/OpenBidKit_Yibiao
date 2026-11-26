@@ -13,6 +13,7 @@ type BusinessTemplateExport struct {
 	Chapters           []businesstemplate.Chapter
 	RulePageReferences map[string]bool
 	SignatureFieldIDs  []string
+	IdleListFieldIDs   []string
 }
 
 // BusinessTemplateForExport returns the current document and the chapter ranges
@@ -52,6 +53,10 @@ func businessTemplateForDocument(snapshot *businessTemplateSnapshot, data []byte
 	}
 	return &BusinessTemplateExport{
 		Document: data, AssetID: snapshot.CurrentID, Chapters: snapshot.Fields.Chapters, RulePageReferences: references,
-		SignatureFieldIDs: signatureFieldIDs,
+		SignatureFieldIDs: signatureFieldIDs, IdleListFieldIDs: snapshot.idleListFieldIDs(),
 	}
+}
+
+func (snapshot *businessTemplateSnapshot) idleListFieldIDs() []string {
+	return businesstemplate.IdleListFields(snapshot.Fields.Fields, snapshot.Values, snapshot.Selections, snapshot.Attachments)
 }

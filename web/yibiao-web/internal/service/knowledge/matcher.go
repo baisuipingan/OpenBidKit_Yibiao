@@ -1,270 +1,199 @@
 package knowledge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log/slog"
+	"io"
+	"math"
 	"sort"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
+	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/store"
 )
 
-// Matcher 为目录章节匹配知识库素材。
-//
-// 两种来源：
-//  1. **手动关联**：用户在目录里给节点挂了 knowledge_item_ids（最准，优先用）
-//  2. **自动匹配**：按章节标题+描述检索知识库（兜底，覆盖没手动挂的章节）
-//
-// 为什么需要自动匹配：一个 60 节的标书，让用户逐节挂知识点不现实。
-// 自动匹配能命中 60-70%，剩下的用户再补 —— 体验比全手动好得多。
+// Matcher loads the project's selected documents and matches their entries to chapters.
 type Matcher struct {
-	q   *store.Queries
-	log *slog.Logger
+	q         *store.Queries
+	artifacts *artifact.Service
 }
 
-// NewMatcher 创建匹配器。
-func NewMatcher(q *store.Queries, log *slog.Logger) *Matcher {
-	if log == nil {
-		log = slog.Default()
-	}
-	return &Matcher{q: q, log: log}
+func NewMatcher(q *store.Queries, artifacts *artifact.Service) *Matcher {
+	return &Matcher{q: q, artifacts: artifacts}
 }
 
-// MatchOptions 是匹配参数。
 type MatchOptions struct {
-	TenantID string
-	// MaxPerSection 每节最多给几条参考（太多会淹没 Prompt）
 	MaxPerSection int
-	// MinScore 最低匹配分（低于这个不采用，避免硬塞无关内容）
-	MinScore float64
-	// ManualOnly 只用用户手动关联的，不做自动匹配
-	ManualOnly bool
-	// DocumentIDs 限定检索范围（用户在设置页勾选的参考文档）。
-	//
-	// 为空表示不限（搜全部）。
-	// 为什么需要这个：用户可能只想用某几份高质量材料，
-	// 不想让旧文档里的过时信息混进来。
-	DocumentIDs []string
+	ManualOnly    bool
+	DocumentIDs   []string
 }
 
-// FillSections 给章节列表填充知识参考。
-//
-// 就地修改 sections 的 KnowledgeRefs 字段。
-func (m *Matcher) FillSections(ctx context.Context, tenantID, projectID string, sections []content.Section, opts MatchOptions) error {
-	tid, err := uuid.Parse(tenantID)
+// PrepareReferences returns the selected source files and fills the chapter hints.
+// Only selected, successfully processed documents participate in either match path.
+func (m *Matcher) PrepareReferences(ctx context.Context, tenantID, projectID string, sections []content.Section, opts MatchOptions) (map[string][]byte, error) {
+	if len(opts.DocumentIDs) == 0 {
+		return nil, nil
+	}
+	tenant, err := uuid.Parse(tenantID)
 	if err != nil {
-		return fmt.Errorf("租户标识非法")
+		return nil, err
 	}
-
-	// 没显式指定范围时，读项目配置里的参考文档（设置页勾选的）
-	if len(opts.DocumentIDs) == 0 && projectID != "" {
-		if pid, perr := uuid.Parse(projectID); perr == nil {
-			if docs, qerr := m.q.GetReferenceKnowledgeDocs(ctx, store.GetReferenceKnowledgeDocsParams{
-				ProjectID: pid, TenantID: tid,
-			}); qerr == nil {
-				opts.DocumentIDs = docs
-			}
-		}
-	}
-
-	if opts.MaxPerSection <= 0 {
-		opts.MaxPerSection = 3
-	}
-	if opts.MinScore <= 0 {
-		opts.MinScore = 0.1
-	}
-
-	// 1. 先尝试手动关联
-	manual, err := m.loadManualRefs(ctx, tid)
-	if err != nil {
-		m.log.Warn("读取手动关联失败，只用自动匹配", slog.String("error", err.Error()))
-		manual = nil
-	}
-
-	// 2. 逐节填充
-	filled := 0
-	for i := range sections {
-		sec := &sections[i]
-
-		// 优先用手动关联
-		if refs, ok := manual[sec.NodeID]; ok && len(refs) > 0 {
-			sec.KnowledgeRefs = refs
-			filled++
-			continue
-		}
-
-		if opts.ManualOnly {
-			continue
-		}
-
-		// 自动匹配
-		refs, matchErr := m.autoMatch(ctx, tid, sec, opts)
-		if matchErr != nil {
-			continue
-		}
-		if len(refs) > 0 {
-			sec.KnowledgeRefs = refs
-			filled++
-		}
-	}
-
-	m.log.Info("知识库素材匹配完成",
-		slog.Int("sections", len(sections)),
-		slog.Int("with_refs", filled),
-	)
-
-	return nil
-}
-
-// loadManualRefs 读用户手动关联的知识条目。
-//
-// 返回 map[nodeID][]KnowledgeRef。
-func (m *Matcher) loadManualRefs(ctx context.Context, tenantID uuid.UUID) (map[string][]content.KnowledgeRef, error) {
-	// 取所有挂了 knowledge_item_ids 的节点
-	nodes, err := m.q.ListNodesWithKnowledge(ctx, tenantID)
+	project, err := uuid.Parse(projectID)
 	if err != nil {
 		return nil, err
 	}
 
-	out := make(map[string][]content.KnowledgeRef, len(nodes))
-
-	for _, n := range nodes {
-		var itemIDs []string
-		if err := jsonUnmarshal(n.KnowledgeItemIds, &itemIDs); err != nil || len(itemIDs) == 0 {
-			continue
-		}
-
-		// 按 item_id 批量取知识条目
-		items, err := m.q.ListItemsByIds(ctx, store.ListItemsByIdsParams{
-			TenantID: tenantID,
-			Column2:  itemIDs,
-		})
+	files := make(map[string][]byte)
+	var catalog []content.KnowledgeSource
+	var refs []content.KnowledgeRef
+	seen := make(map[uuid.UUID]bool, len(opts.DocumentIDs))
+	for _, id := range opts.DocumentIDs {
+		docID, err := uuid.Parse(strings.TrimSpace(id))
 		if err != nil {
+			return nil, errors.New("所选知识库文档不可用，请检查后重新选择")
+		}
+		if seen[docID] {
 			continue
 		}
-
-		refs := make([]content.KnowledgeRef, 0, len(items))
+		seen[docID] = true
+		doc, err := m.q.GetKnowledgeDocument(ctx, store.GetKnowledgeDocumentParams{DocumentID: docID, TenantID: tenant})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && doc.ProjectID != nil && *doc.ProjectID != project) {
+			return nil, errors.New("所选知识库文档不可用，请检查后重新选择")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if doc.Status != StatusReady || doc.MarkdownAssetID == nil {
+			return nil, fmt.Errorf("所选知识库文档 %q 缺少可用正文，请检查处理状态", doc.FileName)
+		}
+		items, err := m.q.ListKnowledgeItems(ctx, store.ListKnowledgeItemsParams{TenantID: tenant, DocumentID: &docID, Lim: math.MaxInt32})
+		if err != nil {
+			return nil, err
+		}
+		source := content.KnowledgeSource{ID: docID.String(), Name: doc.FileName}
+		if !opts.ManualOnly {
+			reader, _, err := m.artifacts.GetByID(ctx, tenantID, doc.MarkdownAssetID.String())
+			if err != nil {
+				return nil, fmt.Errorf("无法读取所选知识库文档 %q，请检查后重新选择", doc.FileName)
+			}
+			data, err := io.ReadAll(reader)
+			_ = reader.Close()
+			if err != nil {
+				return nil, fmt.Errorf("无法读取所选知识库文档 %q，请检查后重新选择", doc.FileName)
+			}
+			if len(bytes.TrimSpace(data)) == 0 {
+				return nil, fmt.Errorf("所选知识库文档 %q 正文为空，请检查后重新选择", doc.FileName)
+			}
+			source.File = "knowledge/" + source.ID + ".md"
+			files[source.File] = data
+		}
 		for _, item := range items {
-			refs = append(refs, content.KnowledgeRef{
-				ID:      item.ItemID,
-				Title:   item.Title,
-				Resume:  item.Resume,
-				Content: item.Content,
-			})
+			if item.ReviewStatus == "rejected" {
+				continue
+			}
+			ref := content.KnowledgeRef{ID: source.ID + "::" + item.ItemID, Title: item.Title, Resume: item.Resume,
+				Content: item.Content, Source: doc.FileName, File: source.File}
+			refs = append(refs, ref)
+			source.Items = append(source.Items, content.KnowledgeItemSummary{ID: ref.ID, Title: ref.Title, Summary: ref.Resume})
 		}
-		if len(refs) > 0 {
-			out[n.NodeID.String()] = refs
+		if source.File != "" || len(source.Items) > 0 {
+			catalog = append(catalog, source)
 		}
 	}
-
-	return out, nil
-}
-
-// autoMatch 按章节标题自动检索知识库。
-func (m *Matcher) autoMatch(
-	ctx context.Context,
-	tenantID uuid.UUID,
-	sec *content.Section,
-	opts MatchOptions,
-) ([]content.KnowledgeRef, error) {
-	// 用「标题 + 描述」拼检索词。
-	// 只用标题太短（"项目背景"可能命中一堆不相关的），
-	// 加上描述能显著提升精度。
-	query := strings.TrimSpace(sec.Title)
-	if sec.Description != "" {
-		query += " " + truncateRunes(sec.Description, 60)
-	}
-
-	keywords := extractKeywords(query)
-	if len(keywords) == 0 {
+	if len(catalog) == 0 {
 		return nil, nil
 	}
 
-	// 逐个关键词检索，累计打分
-	scores := make(map[string]float64)
-	items := make(map[string]store.KnowledgeItem)
-
-	for _, kw := range keywords {
-		rows, err := m.q.SearchKnowledgeByLike(ctx, store.SearchKnowledgeByLikeParams{
-			Keyword:   pgText(kw),
-			TenantID:  tenantID,
-			ProjectID: nil,
-			Lim:       int32(opts.MaxPerSection * 4),
-			Off:       0,
-		})
-		if err != nil {
-			continue
+	manual, err := m.q.ListNodesWithKnowledge(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	byNode := make(map[string][]string, len(manual))
+	for _, node := range manual {
+		var ids []string
+		if err := json.Unmarshal(node.KnowledgeItemIds, &ids); err == nil {
+			byNode[node.NodeID.String()] = ids
 		}
+	}
+	fillReferenceHints(sections, refs, byNode, opts)
+	if opts.ManualOnly {
+		return nil, nil
+	}
+	files[content.KnowledgeCatalogFile], err = json.MarshalIndent(catalog, "", "  ")
+	return files, err
+}
 
-		for _, row := range rows {
-			// 限定文档范围（用户在设置页勾选的）
-			if len(opts.DocumentIDs) > 0 {
-				allowed := false
-				for _, id := range opts.DocumentIDs {
-					if row.DocumentID.String() == id {
-						allowed = true
-						break
-					}
-				}
-				if !allowed {
-					continue
-				}
+func fillReferenceHints(sections []content.Section, refs []content.KnowledgeRef, manual map[string][]string, opts MatchOptions) {
+	byID := make(map[string]content.KnowledgeRef, len(refs))
+	legacy := make(map[string]string, len(refs))
+	for _, ref := range refs {
+		byID[ref.ID] = ref
+		_, itemID, _ := strings.Cut(ref.ID, "::")
+		if _, exists := legacy[itemID]; exists {
+			legacy[itemID] = "" // A legacy ID shared by multiple documents is ambiguous.
+		} else {
+			legacy[itemID] = ref.ID
+		}
+	}
+	limit := opts.MaxPerSection
+	if limit <= 0 {
+		limit = 3
+	}
+	for i := range sections {
+		section := &sections[i]
+		seen := make(map[string]bool)
+		for _, id := range manual[section.NodeID] {
+			if legacy[id] != "" {
+				id = legacy[id]
 			}
-
-			score := scoreMatch(kw, row.Title, row.Resume, row.Content)
-			scores[row.ItemID] += score
-
-			if _, exists := items[row.ItemID]; !exists {
-				items[row.ItemID] = store.KnowledgeItem{
-					ID:         row.ID,
-					ItemID:     row.ItemID,
-					Title:      row.Title,
-					Resume:     row.Resume,
-					Content:    row.Content,
-					DocumentID: row.DocumentID,
-					TenantID:   tenantID,
-				}
+			if ref, ok := byID[id]; ok && !seen[id] {
+				section.KnowledgeRefs = append(section.KnowledgeRefs, ref)
+				seen[id] = true
+			}
+		}
+		if len(section.KnowledgeRefs) == 0 && !opts.ManualOnly {
+			section.KnowledgeRefs = rankedReferences(*section, refs, limit)
+		}
+		for j := range section.KnowledgeRefs {
+			if section.KnowledgeRefs[j].File != "" {
+				section.KnowledgeRefs[j].Content = ""
 			}
 		}
 	}
+}
 
-	// 排序取前 N 条
-	type scored struct {
-		id    string
+func rankedReferences(section content.Section, refs []content.KnowledgeRef, limit int) []content.KnowledgeRef {
+	keywords := extractKeywords(section.Title + " " + truncateRunes(section.Description, 60))
+	if len(keywords) == 0 {
+		return nil
+	}
+	type match struct {
+		ref   content.KnowledgeRef
 		score float64
 	}
-	ranked := make([]scored, 0, len(scores))
-	for id, sc := range scores {
-		if sc >= opts.MinScore {
-			ranked = append(ranked, scored{id: id, score: sc})
+	var matches []match
+	for _, ref := range refs {
+		var score float64
+		for _, keyword := range keywords {
+			score += scoreMatch(keyword, ref.Title, ref.Resume, ref.Content)
+		}
+		if score > 0 {
+			matches = append(matches, match{ref: ref, score: score})
 		}
 	}
-
-	sort.Slice(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
-
-	limit := opts.MaxPerSection
-	if len(ranked) < limit {
-		limit = len(ranked)
+	sort.SliceStable(matches, func(i, j int) bool { return matches[i].score > matches[j].score })
+	var selected []content.KnowledgeRef
+	for _, candidate := range matches[:min(limit, len(matches))] {
+		selected = append(selected, candidate.ref)
 	}
-
-	refs := make([]content.KnowledgeRef, 0, limit)
-	for i := 0; i < limit; i++ {
-		item := items[ranked[i].id]
-		refs = append(refs, content.KnowledgeRef{
-			ID:      item.ItemID,
-			Title:   item.Title,
-			Resume:  item.Resume,
-			Content: item.Content,
-		})
-	}
-
-	return refs, nil
+	return selected
 }
 
 // scoreMatch 计算匹配分。
@@ -405,17 +334,4 @@ func truncateRunes(s string, n int) string {
 		return s
 	}
 	return string(runes[:n])
-}
-
-// pgText 构造非空 pgtype.Text。
-func pgText(s string) pgtype.Text {
-	return pgtype.Text{String: s, Valid: s != ""}
-}
-
-// jsonUnmarshal 解析 JSON，失败返回错误。
-func jsonUnmarshal(data []byte, v any) error {
-	if len(data) == 0 {
-		return fmt.Errorf("空数据")
-	}
-	return json.Unmarshal(data, v)
 }

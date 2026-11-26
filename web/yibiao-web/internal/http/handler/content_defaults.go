@@ -30,7 +30,7 @@ func applyContentPlanDefaults(req *generateRequest, state *service.PlanState) st
 			mapInt(state.OutlineWordControlOptions, "sectionWords"),
 		)
 	}
-	if len(req.KnowledgeDocumentIDs) == 0 {
+	if req.KnowledgeDocumentIDs == nil {
 		req.KnowledgeDocumentIDs = append([]string(nil), state.ReferenceKnowledgeIDs...)
 	}
 	if req.TableRequirement == "" {

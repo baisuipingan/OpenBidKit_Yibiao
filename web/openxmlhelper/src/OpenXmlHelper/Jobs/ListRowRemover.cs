@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DocumentFormat.OpenXml;
 using Yibiao.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
@@ -13,12 +14,13 @@ static class ListRowRemover
     // 字段以外允许的文字：预印的序号、标点和空白。
     static readonly Regex SerialOnly = new(@"^[\s\d\p{P}]*$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    public static int Remove(IReadOnlyDictionary<string, List<Wp.SdtElement>> controls, IReadOnlyCollection<string> fieldIds)
+    public static int Remove(OpenXmlElement container, IReadOnlyCollection<string> fieldIds)
     {
+        if (fieldIds.Count == 0) return 0;
         var ids = fieldIds.ToHashSet(StringComparer.Ordinal);
-        var rows = ids
-            .Where(controls.ContainsKey)
-            .SelectMany(id => controls[id])
+        var rows = container.Descendants<Wp.SdtElement>()
+            .Where(control => !control.Ancestors<AlternateContentFallback>().Any()
+                && TemplateLayoutReader.FieldIdOf(control) is { } id && ids.Contains(id))
             .Select(control => control.Ancestors<Wp.TableRow>().FirstOrDefault())
             .OfType<Wp.TableRow>()
             .Where(row => row.Parent is not null)
@@ -28,15 +30,17 @@ static class ListRowRemover
         foreach (var row in rows)
         {
             // 外层承载行是子表格布局的一部分，只在子表格内清理未使用的行。
-            if (row.Descendants<Wp.Table>().Any() || row.Elements<Wp.TableCell>().Any(HasMergedCell)) continue;
-            var fields = row.Descendants<Wp.SdtElement>().Where(control => FieldId(control) is not null).ToList();
-            if (fields.Any(control => !ids.Contains(FieldId(control)!))) continue;
+            if (row.Descendants().Any(node => node is Wp.Table or Wp.Drawing or Wp.FieldChar or Wp.SimpleField)
+                || row.Elements<Wp.TableCell>().Any(HasMergedCell)) continue;
+            if (row.Descendants<Wp.SdtElement>().Any(control =>
+                TemplateLayoutReader.FieldIdOf(control) is { } id && !ids.Contains(id))) continue;
             // Keep the same top-level table block when chapter ranges still refer to it.
             if (row.Ancestors<Wp.Table>().FirstOrDefault() is not { } table
                 || !table.Descendants<Wp.TableRow>().Any(other => !ReferenceEquals(other, row)
                     && ReferenceEquals(other.Ancestors<Wp.Table>().FirstOrDefault(), table))) continue;
             var outside = string.Concat(row.Descendants<Wp.Text>()
-                .Where(text => !text.Ancestors<Wp.SdtElement>().Any(control => FieldId(control) is not null))
+                .Where(text => !text.Ancestors<Wp.SdtElement>().Any(control =>
+                    TemplateLayoutReader.FieldIdOf(control) is not null && control.Ancestors<Wp.TableRow>().FirstOrDefault() == row))
                 .Select(text => text.Text));
             if (!SerialOnly.IsMatch(outside)) continue;
             WordStructure.Remove(row);
@@ -47,10 +51,4 @@ static class ListRowRemover
 
     static bool HasMergedCell(Wp.TableCell cell) => cell.TableCellProperties is { } properties &&
         (properties.GridSpan?.Val?.Value > 1 || properties.HorizontalMerge is not null || properties.VerticalMerge is not null);
-
-    static string? FieldId(Wp.SdtElement control)
-    {
-        var tag = control.GetFirstChild<Wp.SdtProperties>()?.GetFirstChild<Wp.Tag>()?.Val?.Value ?? "";
-        return tag.StartsWith(TemplateFieldSdtWriter.TagPrefix, StringComparison.Ordinal) ? tag[TemplateFieldSdtWriter.TagPrefix.Length..] : null;
-    }
 }

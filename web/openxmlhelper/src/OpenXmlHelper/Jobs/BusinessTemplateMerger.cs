@@ -8,7 +8,8 @@ using Wp = DocumentFormat.OpenXml.Wordprocessing;
 namespace Yibiao.OpenXmlHelper.Jobs;
 
 /// <summary>整本导出并入的已填商务模版：模版路径与字段清单中各章节的顶层块范围。</summary>
-sealed record BusinessTemplateSource(string Path, IReadOnlyList<TemplateChapterRange> Chapters, IReadOnlyList<string> SignatureFieldIds);
+sealed record BusinessTemplateSource(
+    string Path, IReadOnlyList<TemplateChapterRange> Chapters, IReadOnlyList<string> SignatureFieldIds, IReadOnlyList<string> IdleListFieldIds);
 
 /// <summary>
 /// 把已填写商务模版的章节按原样并入整本导出文档。
@@ -34,7 +35,8 @@ sealed class BusinessTemplateMerger : IDisposable
     readonly MainDocumentPart _destPart;
     readonly List<OpenXmlElement> _blocks;
     readonly Dictionary<string, TemplateChapterRange> _chapters;
-    readonly HashSet<string> _signatureFieldIds;
+    readonly HashSet<string> _blankFieldIds;
+    readonly IReadOnlyList<string> _idleListFieldIds;
     readonly Wp.SectionProperties? _section;
     readonly A.FontScheme? _fontScheme;
     readonly string _eastAsiaScript;
@@ -57,7 +59,8 @@ sealed class BusinessTemplateMerger : IDisposable
             .Where(item => !string.IsNullOrWhiteSpace(item.Id))
             .GroupBy(item => item.Id!, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-        _signatureFieldIds = new HashSet<string>(template.SignatureFieldIds, StringComparer.Ordinal);
+        _idleListFieldIds = template.IdleListFieldIds;
+        _blankFieldIds = new HashSet<string>(template.SignatureFieldIds.Concat(_idleListFieldIds), StringComparer.Ordinal);
         _fontScheme = _sourcePart.ThemePart?.Theme?.ThemeElements?.FontScheme;
         _eastAsiaScript = EastAsiaScript(_sourcePart.DocumentSettingsPart?.Settings?.GetFirstChild<Wp.ThemeFontLanguages>()?.EastAsia?.Value);
 
@@ -129,6 +132,11 @@ sealed class BusinessTemplateMerger : IDisposable
             .Skip(chapter.StartBlock)
             .Take(chapter.EndBlock - chapter.StartBlock)
             .Select(block => block.CloneNode(true)));
+        if (_idleListFieldIds.Count != 0)
+        {
+            ListRowRemover.Remove(container, _idleListFieldIds);
+            TemplateRepeats.MarkIdle(container, _idleListFieldIds);
+        }
         RemoveFormatText(container);
         TemplateRepeats.RemoveIdle(container);
         var heading = TakeHeading(container, chapter.Heading, title);
@@ -264,12 +272,12 @@ sealed class BusinessTemplateMerger : IDisposable
         // 倒序先处理内层控件，外层去壳时内容已是普通元素。
         var controls = container.Descendants<Wp.SdtElement>().ToList();
         controls.Reverse();
-        if (_signatureFieldIds.Count != 0)
+        if (_blankFieldIds.Count != 0)
         {
-            // 兼容文本框按同名控件的出现顺序定位，去壳前完成签章留白。
+            // 兼容文本框按同名控件的出现顺序定位，去壳前清除需留白的占位。
             foreach (var control in controls)
             {
-                if (TemplateLayoutReader.FieldIdOf(control) is { } id && _signatureFieldIds.Contains(id))
+                if (TemplateLayoutReader.FieldIdOf(control) is { } id && _blankFieldIds.Contains(id))
                     TemplateFieldSdtWriter.ClearPlaceholder(control, id);
             }
         }

@@ -35,6 +35,20 @@ type feasibilityContentStats struct {
 	Adjustment      *feasibilityAdjustmentStats `json:"adjustment,omitempty"`
 }
 
+// RecoverContentOnStartup makes saved drafts and review checkpoints resumable.
+// Content workers run in the API process and cannot survive its restart.
+func (h *Feasibility) RecoverContentOnStartup(ctx context.Context) error {
+	const message = "上次正文生成因服务重启而暂停，可点击继续恢复。"
+	_, err := h.pool.Exec(ctx, `UPDATE feasibility_reports
+SET tasks = jsonb_set(tasks, '{contentTask}', (tasks->'contentTask') - 'error' || jsonb_build_object(
+    'status', 'paused', 'updated_at', now(),
+    'logs', (CASE WHEN jsonb_typeof(tasks #> '{contentTask,logs}') = 'array'
+                  THEN tasks #> '{contentTask,logs}' ELSE '[]'::jsonb END) || jsonb_build_array($1::text)
+)), updated_at = now()
+WHERE tasks #>> '{contentTask,status}' IN ('running', 'pausing')`, message)
+	return err
+}
+
 func (h *Feasibility) StartContent(c echo.Context) error {
 	tenantID, err := tenantUUID(c)
 	if err != nil {

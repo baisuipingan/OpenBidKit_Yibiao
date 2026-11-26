@@ -155,8 +155,7 @@ func (s *TechnicalPlanService) fillBusinessTemplateBase(ctx context.Context, cli
 			imagePaths[fieldID] = local
 		}
 	}
-	idle := businesstemplate.IdleListFields(snapshot.Fields.Fields, snapshot.Values, snapshot.Selections, imagePaths)
-	return businesstemplate.FillWithRules(ctx, client, base, snapshot.Fields, snapshot.Values, snapshot.Selections, imagePaths, tables, idle)
+	return businesstemplate.FillWithRules(ctx, client, base, snapshot.Fields, snapshot.Values, snapshot.Selections, imagePaths, tables, nil)
 }
 
 func (s *TechnicalPlanService) stageCredentialAttachment(ctx context.Context, tenantID, folder string, image businessCredentialImage) (string, error) {

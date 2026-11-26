@@ -46,6 +46,7 @@ type businessTemplateSnapshot struct {
 	Links              map[string]businesstemplate.FieldLink `json:"links,omitempty"`
 	Unresolved         map[string]string                     `json:"unresolved,omitempty"`
 	Confirmed          bool                                  `json:"confirmed,omitempty"`
+	ReviewKeepsAllRows bool                                  `json:"reviewKeepsAllRows,omitempty"`
 	Values             map[string]string                     `json:"values"`
 	Layout             json.RawMessage                       `json:"layout,omitempty"`
 	UpdatedAt          time.Time                             `json:"updatedAt"`
@@ -641,6 +642,7 @@ FOR UPDATE`, tid, pid, review.taskID, previous).Scan(&pending)
 				return err
 			}
 			snapshot.CurrentID = id
+			snapshot.ReviewKeepsAllRows = true
 		}
 		data, err := json.Marshal(snapshot)
 		if err != nil {
@@ -757,6 +759,9 @@ func (s *TechnicalPlanService) PreviewBusinessChapter(ctx context.Context, clien
 			var err error
 			if chapter.RulePage && len(snapshot.RuleTables) != 0 {
 				document, err = s.previewRulePageDocument(ctx, client, scope, snapshot)
+			} else if !snapshot.ReviewKeepsAllRows && snapshot.CurrentID != snapshot.BaseID && len(snapshot.idleListFieldIDs()) > 0 {
+				// Earlier releases removed unused rows when saving filled Word.
+				document, err = s.renderBusinessTemplate(ctx, client, scope, snapshot, snapshot.RuleTables)
 			} else {
 				document, err = s.readBusinessTemplateDoc(ctx, scope, snapshot.CurrentID)
 			}

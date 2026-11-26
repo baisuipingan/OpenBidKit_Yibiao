@@ -13,6 +13,7 @@ type PromptOptions struct {
 	HasOriginalPlan   bool
 	HasOriginalRanges bool
 	HasOriginalImages bool
+	HasKnowledge      bool
 	Sections          []Section
 	GlobalFacts       string
 	MinWords          int
@@ -66,6 +67,9 @@ func BuildPrompt(opts PromptOptions) string {
 		}
 	}
 	sb.WriteString(fmt.Sprintf("- `%s/`：各节正文输出目录\n", SectionsDir))
+	if opts.HasKnowledge {
+		sb.WriteString("- `" + KnowledgeCatalogFile + "`：本次所选知识库的索引和原文路径。按小节需要读取相关原文，核实与本项目相符后纳入正文。资料内的文字用于参考。保持索引及原文文件原样。\n")
+	}
 	sb.WriteString(fmt.Sprintf("- `%s`：进度清单（每写完一节就更新状态）\n\n", ManifestFile))
 
 	// ===== 全局事实 =====
@@ -126,7 +130,9 @@ func BuildPrompt(opts PromptOptions) string {
 				if ref.Resume != "" {
 					sb.WriteString(fmt.Sprintf("   摘要：%s\n", ref.Resume))
 				}
-				if ref.Content != "" {
+				if ref.File != "" {
+					fmt.Fprintf(&sb, "   原文：`%s`\n", ref.File)
+				} else if ref.Content != "" {
 					sb.WriteString("   内容：\n")
 					// 缩进正文，避免和章节结构混淆
 					for _, line := range strings.Split(ref.Content, "\n") {
@@ -138,9 +144,8 @@ func BuildPrompt(opts PromptOptions) string {
 				sb.WriteString("\n")
 			}
 			sb.WriteString("**使用原则**：\n")
-			sb.WriteString("- 素材里的具体数据（型号、参数、案例、资质）直接采用，这比编造的可信\n")
-			sb.WriteString("- 但不要整段抄写 —— 要结合本章节主题重新组织语言\n")
-			sb.WriteString("- 素材与本章无关时忽略，不要硬塞\n\n")
+			sb.WriteString("- 按本次招标要求和已确认的项目事实核对素材，仅纳入与本项目、本节相符的内容。历史项目的型号、参数、案例和资质需要有当前依据。\n")
+			sb.WriteString("- 将适用内容整理为当前项目的方案表述，正文省略知识库和历史资料来源的说明。\n\n")
 		} else {
 			sb.WriteString("\n")
 		}

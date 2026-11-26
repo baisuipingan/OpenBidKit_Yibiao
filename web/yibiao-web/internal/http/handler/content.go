@@ -162,7 +162,7 @@ type generateRequest struct {
 	KnowledgePerSection int `json:"knowledgePerSection"`
 	// ManualKnowledgeOnly 只用用户手动关联的知识点，不做自动匹配
 	ManualKnowledgeOnly bool `json:"manualKnowledgeOnly"`
-	// KnowledgeDocumentIDs 限定参考文档范围（空=全部）
+	// KnowledgeDocumentIDs 限定参考文档范围（省略时使用项目设置）。
 	KnowledgeDocumentIDs []string `json:"knowledgeDocumentIds"`
 
 	// Provider 可选：不传从配置读
@@ -352,20 +352,18 @@ func (h *Content) Generate(c echo.Context) error {
 		})
 	}
 
-	// 知识库素材匹配
-	//
-	// 为什么在配图之前做：如果匹配失败不该影响配图，
-	// 而且匹配是"增强"不是"必需"，失败就静默跳过。
+	var knowledgeFiles map[string][]byte
 	if h.matcher != nil && h.useKnowledge && !req.DisableKnowledge {
 		matchCtx, matchCancel := context.WithTimeout(c.Request().Context(), 30*time.Second)
-		if matchErr := h.matcher.FillSections(matchCtx, tenantID, projectID, sections, knowledge.MatchOptions{
+		knowledgeFiles, err = h.matcher.PrepareReferences(matchCtx, tenantID, projectID, sections, knowledge.MatchOptions{
 			MaxPerSection: req.KnowledgePerSection,
 			ManualOnly:    req.ManualKnowledgeOnly,
 			DocumentIDs:   req.KnowledgeDocumentIDs,
-		}); matchErr != nil {
-			c.Logger().Warnf("知识库匹配失败，本次不引用素材: %v", matchErr)
-		}
+		})
 		matchCancel()
+		if err != nil {
+			return httpx.Fail(c, "KNOWLEDGE_REFERENCE_UNAVAILABLE", err.Error())
+		}
 	}
 
 	// 配图编排：配图 0% / disableImages / totalImages≤0 时不自动估算。
@@ -412,6 +410,7 @@ func (h *Content) Generate(c echo.Context) error {
 		Model:               modelCfg,
 		ToolDecls:           h.toolDecls,
 		Sections:            sections,
+		KnowledgeFiles:      knowledgeFiles,
 		GlobalFacts:         globalFacts,
 		MinWords:            req.TotalWords,
 		ImagePlan:           imagePlanText,

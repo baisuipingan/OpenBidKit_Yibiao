@@ -1000,6 +1000,7 @@ WHERE tenant_id=$1 AND project_id=$2 AND node_id=$3`, tid, pid, id, parent, row.
 				return err
 			}
 			candidate.business.CurrentID = asset.ID
+			candidate.business.ReviewKeepsAllRows = true
 			patch["businessTemplate"] = candidate.business
 		}
 		if candidate.rulePageResult != nil {

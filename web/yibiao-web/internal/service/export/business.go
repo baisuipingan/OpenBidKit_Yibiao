@@ -22,6 +22,7 @@ type BusinessTemplate struct {
 	Document          []byte
 	Chapters          []businesstemplate.Chapter
 	SignatureFieldIDs []string
+	IdleListFieldIDs  []string
 }
 
 func (s *Service) buildBusinessHTML(sections []Section, chapters []businesstemplate.Chapter) (string, HTMLStats, error) {
@@ -131,6 +132,7 @@ type businessRenderInput struct {
 	Input             string                     `json:"input"`
 	Chapters          []businesstemplate.Chapter `json:"chapters"`
 	SignatureFieldIDs []string                   `json:"signature_field_ids,omitempty"`
+	IdleListFieldIDs  []string                   `json:"idle_list_field_ids,omitempty"`
 }
 
 // stageBusinessDocument stages a project-owned filled template in an isolated
@@ -160,6 +162,7 @@ func (s *Service) stageBusinessDocument(ctx context.Context, req Request, folder
 	opts.WorkspaceSubdir = subdir
 	opts.Files = map[string]string{remote: local}
 	return businessRenderInput{
-		Input: remote, Chapters: req.BusinessTemplate.Chapters, SignatureFieldIDs: req.BusinessTemplate.SignatureFieldIDs,
+		Input: remote, Chapters: req.BusinessTemplate.Chapters,
+		SignatureFieldIDs: req.BusinessTemplate.SignatureFieldIDs, IdleListFieldIDs: req.BusinessTemplate.IdleListFieldIDs,
 	}, nil
 }

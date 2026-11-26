@@ -579,7 +579,7 @@ func New(d Deps) (*echo.Echo, func()) {
 	contentH.SetActiveTracker(taskH)
 
 	// 知识库素材匹配：让正文生成能引用素材库里的真实内容
-	matcher := knowledge.NewMatcher(store.New(d.Pool), d.Logger)
+	matcher := knowledge.NewMatcher(store.New(d.Pool), artifactSvc)
 	contentH.SetKnowledge(matcher, d.Config.Knowledge.Enabled)
 	contentH.Register(api)
 	handler.RegisterWordConversion(api, wordconvert.NewService(uploadSvc, artifactSvc, d.Bus))
@@ -630,6 +630,9 @@ func New(d Deps) (*echo.Echo, func()) {
 	toolH.SetQuestionTimers(agentSvc)
 	toolH.RegisterClient(api)
 	if d.Context != nil {
+		if err := feasibilityH.RecoverContentOnStartup(d.Context); err != nil {
+			d.Logger.Error("恢复中断的可研正文任务失败", "error", err)
+		}
 		if err := tpSvc.InterruptDocumentAdjustments(d.Context); err != nil {
 			d.Logger.Error("恢复中断的投标文件调整任务失败", "error", err)
 		}
