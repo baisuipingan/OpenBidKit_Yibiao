@@ -538,6 +538,7 @@ export interface AgentMonitorTimelineEvent {
 
 export interface AgentMonitorTask extends AgentMonitorSession {
   status: string;
+  error?: string;
   finishedAt?: string;
 }
 

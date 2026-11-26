@@ -45,6 +45,7 @@ type DocumentExportFailure struct {
 	Phase         string                    `json:"phase,omitempty"`
 	Helper        *ExportHelperFailure      `json:"helper,omitempty"`
 	Markup        string                    `json:"-"`
+	MarkupAssetID string                    `json:"markupAssetId,omitempty"`
 }
 
 type ExportHelperFailure struct {
@@ -144,14 +145,21 @@ func (s *TechnicalPlanService) CaptureDocumentExportFailure(ctx context.Context,
 		return nil, err
 	}
 	failure.ID, failure.SourceHash, failure.Time = uuid.NewString(), DocumentAdjustmentSourceHash(state), time.Now().UTC()
+	if err := s.persistDocumentExportMarkup(ctx, tid, pid, &failure); err != nil {
+		return nil, err
+	}
 	raw, err := encodeDocumentExportFailure(&failure)
 	if err != nil {
+		s.deleteDocumentExportMarkup(ctx, tid, failure.MarkupAssetID)
 		return nil, err
 	}
 	_, err = s.pool.Exec(ctx, `
 UPDATE technical_plan_meta
 SET extra = jsonb_set(extra, '{documentExportFailure}', $3::jsonb, true)
 WHERE tenant_id = $1 AND project_id = $2`, tid, pid, raw)
+	if err != nil {
+		s.deleteDocumentExportMarkup(ctx, tid, failure.MarkupAssetID)
+	}
 	return &failure, err
 }
 
@@ -164,8 +172,12 @@ func (s *TechnicalPlanService) RefreshDocumentExportFailure(ctx context.Context,
 	}
 	failure.ID, failure.SourceHash, failure.Time = original.ID, original.SourceHash, time.Now().UTC()
 	failure.Format, failure.Scope = original.Format, original.Scope
+	if err := s.persistDocumentExportMarkup(ctx, tid, pid, &failure); err != nil {
+		return nil, err
+	}
 	raw, err := encodeDocumentExportFailure(&failure)
 	if err != nil {
+		s.deleteDocumentExportMarkup(ctx, tid, failure.MarkupAssetID)
 		return nil, err
 	}
 	tag, err := s.pool.Exec(ctx, `
@@ -176,23 +188,58 @@ WHERE tenant_id = $1 AND project_id = $2
   AND extra #>> '{bidDocumentAdjustmentTask,status}' = 'running'
   AND extra #>> '{documentExportFailure,id}' = $4`, tid, pid, taskID, original.ID, raw)
 	if err != nil {
+		s.deleteDocumentExportMarkup(ctx, tid, failure.MarkupAssetID)
 		return nil, err
 	}
 	if tag.RowsAffected() != 1 {
+		s.deleteDocumentExportMarkup(ctx, tid, failure.MarkupAssetID)
 		return nil, ErrDocumentAdjustmentStale
+	}
+	if original.MarkupAssetID != "" && original.MarkupAssetID != failure.MarkupAssetID {
+		s.deleteDocumentExportMarkup(ctx, tid, original.MarkupAssetID)
 	}
 	return &failure, nil
 }
 
+const DocumentExportInlineMarkupLimit = 1 << 20
+
+func (s *TechnicalPlanService) persistDocumentExportMarkup(ctx context.Context, tenant, project uuid.UUID, failure *DocumentExportFailure) error {
+	if len(failure.Markup) <= DocumentExportInlineMarkupLimit || s.artifacts == nil {
+		return nil
+	}
+	asset, err := s.artifacts.Put(ctx, artifact.PutRequest{
+		Scope: storage.Scope{TenantID: tenant.String(), ProjectID: project.String()},
+		Name:  "document-export-failures/" + failure.ID + "/assembled.html", Kind: artifact.KindExport,
+		MimeType: "text/html; charset=utf-8", Content: strings.NewReader(failure.Markup), Size: int64(len(failure.Markup)), Source: "export",
+	})
+	if err != nil {
+		return fmt.Errorf("保存整本 Word 导出现场失败: %w", err)
+	}
+	failure.MarkupAssetID = asset.ID
+	return nil
+}
+
+func (s *TechnicalPlanService) deleteDocumentExportMarkup(ctx context.Context, tenant uuid.UUID, assetID string) {
+	if assetID == "" || s.artifacts == nil {
+		return
+	}
+	if err := s.artifacts.Delete(ctx, tenant.String(), assetID); err != nil {
+		s.log.Warn("清理未引用的 Word 导出现场失败", "asset_id", assetID, "error", err)
+	}
+}
+
 func encodeDocumentExportFailure(failure *DocumentExportFailure) ([]byte, error) {
-	const maxMarkup = 1 << 20
-	if len(failure.Markup) > maxMarkup {
-		failure.Markup = ""
+	if len(failure.Markup) > DocumentExportInlineMarkupLimit && failure.MarkupAssetID == "" {
+		return nil, errors.New("整本 Word 导出现场尚未保存到资产库")
+	}
+	assembledHTML := failure.Markup
+	if failure.MarkupAssetID != "" {
+		assembledHTML = ""
 	}
 	return json.Marshal(struct {
 		DocumentExportFailure
 		AssembledHTML string `json:"assembledHtml,omitempty"`
-	}{*failure, failure.Markup})
+	}{*failure, assembledHTML})
 }
 
 func (s *TechnicalPlanService) DocumentExportFailure(ctx context.Context, tenant, project, failureID string, state *PlanState) (*DocumentExportFailure, error) {
@@ -215,6 +262,21 @@ func (s *TechnicalPlanService) DocumentExportFailure(ctx context.Context, tenant
 		return nil, ErrDocumentAdjustmentStale
 	}
 	value.Failure.Markup = value.Failure.AssembledHTML
+	if value.Failure.Markup == "" && value.Failure.MarkupAssetID != "" {
+		reader, _, err := s.artifacts.GetByID(ctx, tid.String(), value.Failure.MarkupAssetID)
+		if err != nil {
+			return nil, fmt.Errorf("读取整本 Word 导出现场失败: %w", err)
+		}
+		data, readErr := io.ReadAll(reader)
+		closeErr := reader.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("读取整本 Word 导出现场失败: %w", readErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("关闭整本 Word 导出现场失败: %w", closeErr)
+		}
+		value.Failure.Markup = string(data)
+	}
 	return &value.Failure.DocumentExportFailure, nil
 }
 

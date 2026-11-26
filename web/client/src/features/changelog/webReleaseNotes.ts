@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.53-web',
+    changes: [
+      '启用整本 AI 调整后，目录仍可排序，手动修改会提示通过 AI 调整完成。',
+      '执行监视器的失败任务详情显示失败原因。大型 Word 导出失败现场会保留完整组装正文，供修复任务续用。',
+    ],
+  },
+  {
     version: '0.1.52-web',
     changes: [
       '目录小节数量与字数目标不一致时，可以保留当前目录，让 AI 调整，或补充自己的要求。',

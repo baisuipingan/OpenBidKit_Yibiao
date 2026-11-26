@@ -89,10 +89,11 @@ func TestAgentMonitorTaskScopesPublishedOutputs(t *testing.T) {
 	for projectID, scope := range map[uuid.UUID]uuid.UUID{project: tenant, otherProject: tenant, tenantProject: otherTenant} {
 		exec("INSERT INTO projects (id, tenant_id, name) VALUES ($1, $2, 'monitor fixture')", projectID, scope)
 	}
-	task, otherTask := uuid.New(), uuid.New()
+	task, otherTask, successfulTask := uuid.New(), uuid.New(), uuid.New()
 	exec(`INSERT INTO task_runs (tenant_id, project_id, task_id, owner_id, kind, status, error, workspace_dir, progress, session_id)
-VALUES ($1,$2,$3,$4,'content-generation','success','sensitive-error','/sensitive-path','{"prompt":"sensitive-prompt"}','sensitive-session'),
-       ($1,$2,$5,$4,'content-generation','running','','','{}','')`, tenant, project, task, owner, otherTask)
+VALUES ($1,$2,$3,$4,'content-generation','error','模型没有返回有效的检查结果 JSON 数组','/sensitive-path','{"prompt":"sensitive-prompt"}','sensitive-session'),
+       ($1,$2,$5,$4,'content-generation','running','','','{}',''),
+       ($1,$2,$6,$4,'content-generation','success','stale-error','','{}','')`, tenant, project, task, owner, otherTask, successfulTask)
 	insertAsset := func(tenant, project, owner, task uuid.UUID, name, kind, source string, deleted bool) uuid.UUID {
 		t.Helper()
 		id := uuid.New()
@@ -150,7 +151,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'sensitive-storage-key',456,CASE WHEN $9 THEN no
 			if res.Code != test.status {
 				t.Fatalf("got %d want %d: %s", res.Code, test.status, res.Body)
 			}
-			if strings.Contains(res.Body.String(), "sensitive-") || strings.Contains(res.Body.String(), "excluded-") {
+			if strings.Contains(res.Body.String(), "sensitive-path") || strings.Contains(res.Body.String(), "sensitive-prompt") ||
+				strings.Contains(res.Body.String(), "sensitive-session") || strings.Contains(res.Body.String(), "excluded-") {
 				t.Fatalf("unexpected private data: %s", res.Body)
 			}
 			if res.Code != http.StatusOK {
@@ -167,10 +169,23 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'sensitive-storage-key',456,CASE WHEN $9 THEN no
 				t.Fatal(err)
 			}
 			data := result.Data
-			if data.Task.TaskID != task || data.Task.Status != "success" || data.Timeline == nil || len(data.Outputs) != 1 || data.Outputs[0].ID != output {
+			if data.Task.TaskID != task || data.Task.Status != "error" ||
+				data.Task.Error != "模型没有返回有效的检查结果 JSON 数组" ||
+				data.Timeline == nil || len(data.Outputs) != 1 || data.Outputs[0].ID != output {
 				t.Fatalf("unexpected response: %+v", data)
 			}
 		})
+	}
+	history, err := runs.ListMonitorHistory(ctx, tenant, project, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyErrors := make(map[uuid.UUID]string, len(history))
+	for _, item := range history {
+		historyErrors[item.TaskID] = item.Error
+	}
+	if historyErrors[task] != "模型没有返回有效的检查结果 JSON 数组" || historyErrors[successfulTask] != "" {
+		t.Fatalf("unexpected task history errors: %+v", historyErrors)
 	}
 	if err := settingsSvc.SaveDeveloperMode(ctx, tenant.String(), false); err != nil {
 		t.Fatal(err)

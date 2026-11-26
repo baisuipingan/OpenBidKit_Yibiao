@@ -148,6 +148,7 @@ func (h *TechnicalPlan) SaveOutlineState(c echo.Context) error {
 	if err := c.Bind(&payload); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	reason, _ := payload["reason"].(string)
 
 	tenantID, err := tenantUUID(c)
 	if err != nil {
@@ -167,7 +168,7 @@ func (h *TechnicalPlan) SaveOutlineState(c echo.Context) error {
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	if state.DocumentAdjustmentEnabled {
+	if state.DocumentAdjustmentEnabled && reason != "sort" {
 		return httpx.Conflict("DOCUMENT_ADJUSTMENT_ENABLED", "请通过整本 AI 调整修改目录，或重置正文阶段")
 	}
 
@@ -189,7 +190,6 @@ func (h *TechnicalPlan) SaveOutlineState(c echo.Context) error {
 		return httpx.BadRequest("缺少目录节点")
 	}
 
-	reason, _ := payload["reason"].(string)
 	edited := reason != "" && reason != "replace"
 	nodes := buildOutlineNodes(nodeList, edited)
 

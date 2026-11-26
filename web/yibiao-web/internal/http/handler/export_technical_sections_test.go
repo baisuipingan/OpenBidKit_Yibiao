@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -342,6 +343,62 @@ WHERE tenant_id=$1 AND project_id=$2`, tenant, project); err != nil {
 		!diagnostic.Request.MeasureTOC || diagnostic.Request.HTMLBytes != len(failure.Markup) || diagnostic.Result.OK ||
 		diagnostic.JobID == "" || diagnostic.Stage != "result" || !diagnostic.Result.Received || diagnostic.Request.ExpectedOutputs != 2 {
 		t.Fatalf("incorrect converter diagnostic: %+v", diagnostic)
+	}
+	largeMarkup := "<html><body>" + strings.Repeat("合成完整导出转换现场 ", 50000) + "WEB-LARGE-EXPORT-DIAGNOSTIC-END</body></html>"
+	if len(largeMarkup) <= service.DocumentExportInlineMarkupLimit {
+		t.Fatal("large export fixture did not exceed inline markup limit")
+	}
+	largeFailure, err := plan.CaptureDocumentExportFailure(ctx, tenant, project, state,
+		service.DocumentExportFailure{Message: "合成转换失败", Phase: "convert", Format: failure.Format, Scope: failure.Scope, Markup: largeMarkup})
+	if err != nil || largeFailure.MarkupAssetID == "" || largeFailure.Markup != largeMarkup {
+		t.Fatalf("large export failure was not archived: %+v, %v", largeFailure, err)
+	}
+	archived, err := plan.DocumentExportFailure(ctx, tenant, project, largeFailure.ID, state)
+	if err != nil || archived.Markup != largeMarkup {
+		t.Fatalf("large assembled HTML was not reloaded from its asset: %v", err)
+	}
+	failureAssetID := largeFailure.MarkupAssetID
+	retryID := uuid.New()
+	if _, err := pool.Exec(ctx, `
+INSERT INTO task_runs(tenant_id, project_id, task_id, kind, status, session_id, workspace_dir)
+VALUES($1,$2,$3,'outline-generation','running','fixture-session','fixture')`, tenant, project, retryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+UPDATE technical_plan_meta SET extra = extra || jsonb_build_object(
+  'bidDocumentAdjustmentTask', jsonb_build_object('task_id',$3::text,'status','running'))
+WHERE tenant_id=$1 AND project_id=$2`, tenant, project, retryID); err != nil {
+		t.Fatal(err)
+	}
+	refreshedMarkup := "<html><body>" + strings.Repeat("本轮仍失败 ", 70000) + "REFRESHED-DIAGNOSTIC-END</body></html>"
+	refreshed, err := plan.RefreshDocumentExportFailure(ctx, tenant, project, retryID.String(), *largeFailure,
+		service.DocumentExportFailure{Phase: "page-numbers", Format: json.RawMessage(`{"page":{"page_number_start":21}}`), Markup: refreshedMarkup})
+	if err != nil || refreshed.MarkupAssetID == "" || refreshed.MarkupAssetID == failureAssetID {
+		t.Fatalf("large refreshed export evidence not archived: %+v, %v", refreshed, err)
+	}
+	latest, err := plan.DocumentExportFailure(ctx, tenant, project, largeFailure.ID, state)
+	if err != nil || latest.Markup != refreshedMarkup || latest.Phase != "page-numbers" {
+		t.Fatalf("latest retry evidence is inconsistent: %+v, %v", latest, err)
+	}
+	refreshedFiles := make(map[string][]byte)
+	if err := addDocumentExportFailureFiles(refreshedFiles, *refreshed); err != nil ||
+		!bytes.Equal(refreshedFiles[exportFailureHTMLFile], []byte(refreshedMarkup)) {
+		t.Fatalf("retry workspace did not receive its latest assembled HTML: %v", err)
+	}
+	if _, _, err := assets.GetByID(ctx, tenant, failureAssetID); !errors.Is(err, artifact.ErrAssetNotFound) {
+		t.Fatalf("replaced diagnostic asset was not retired: %v", err)
+	}
+	staleMarkup := "<html>STALE-REFRESH</html>"
+	_, err = plan.RefreshDocumentExportFailure(ctx, tenant, project, uuid.NewString(), *refreshed,
+		service.DocumentExportFailure{Phase: "convert", Markup: staleMarkup})
+	if !errors.Is(err, service.ErrDocumentAdjustmentStale) {
+		t.Fatalf("expected stale repair rejection, got %v", err)
+	}
+	orphan, _, err := assets.Get(ctx, storage.Scope{TenantID: tenant, ProjectID: project},
+		"document-export-failures/"+failure.ID+"/assembled.html", 0)
+	if err == nil {
+		orphan.Close()
+		t.Fatal("rejected refresh left an unreferenced evidence asset")
 	}
 
 	// Use the same C# fixture rendering for an imported business cover and an

@@ -1661,6 +1661,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           task={state.outlineGenerationTask}
           contentTaskStatus={state.contentGenerationTask?.status}
           aiAdjustmentRunning={isOutlineAdjusting}
+          documentAdjustmentEnabled={Boolean(state.documentAdjustmentEnabled)}
           templateExtractionTask={state.bidTemplateExtractionTask}
           rulePageCompileTask={state.rulePageCompileTask}
           onOutlineSaved={saveOutline}

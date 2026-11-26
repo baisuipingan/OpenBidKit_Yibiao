@@ -164,6 +164,7 @@ function MonitorTaskDialog({ projectId, taskId, checkedAt, items, onClose }: {
             <div><dt>开始时间</dt><dd>{monitorDateTime(detail.task.startedAt)}</dd></div>
             {detail.task.finishedAt && <div><dt>结束时间</dt><dd>{monitorDateTime(detail.task.finishedAt)}</dd></div>}
           </dl>
+          {detail.task.error && <p className="web-agent-monitor-task-error" role="alert">{detail.task.error}</p>}
 
           <section aria-labelledby="monitor-task-outputs">
             <h2 id="monitor-task-outputs">已登记产物</h2>

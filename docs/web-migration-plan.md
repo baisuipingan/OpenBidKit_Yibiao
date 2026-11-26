@@ -126,6 +126,9 @@ flowchart LR
 - `0.1.52-web` 发布目录字数调整。隔离 Chrome 用合成招标文件和本地模型替身，验证刷新、重启 Go、提交自定义要求后同一任务增加技术小节并能进入全局事实。过期问题保留原目录，及时提交的答复在重启后仍有效。PostgreSQL 故障注入确认落库失败后保留已验证成稿，重启提交同一任务且没有追加模型调用。尚未生成完整产物时可能重试该次模型请求。[浏览器验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.52目录调整重启浏览器/验收记录.md>) · [重启提交记录](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.52公网/outline-commit-replay.json>)
 - `0.1.52-web` 废标检查 Excel 固定四个页签，列出三类检查状态、失败原因及实际投标文件。隔离 Chrome 下载并读回未执行、已完成、失败三种状态和错别字明细。工作簿回归确认失效检查保留状态，明细留空。检查使用合成文件和本地模拟模型。[Excel 样本和核对记录](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.52废标检查Excel>)
 - `0.1.52-web` 公网 Chrome 验证 Word 下载、三页 A4 PDF 预览和目录跳转、版本、源码及退出。发布前独立恢复 39 个项目与 225 份文件，逐项核对 219 条有效引用。原服务端口 `5180/8090` 仍在监听。[公网验收与备份恢复](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.52公网>)
+- `0.1.53-web` 修正启用整本 AI 调整后的目录操作：保留排序，阻止手动增删改，并在成功重新生成目录后清除旧调整锁。隔离 Chrome 和 PostgreSQL 验证按钮状态、排序保存、绕过页面的 HTTP 409 拒绝及重置后恢复编辑。
+- `0.1.53-web` Agent 监视器失败任务详情显示数据库保存的失败原因。隔离 Chrome 与 PostgreSQL 验证同项目同用户可读取，跨项目、用户和租户不可读取，成功任务不显示陈旧错误。
+- `0.1.53-web` Word 导出失败将超过 1 MiB 的完整组装 HTML 保存为服务器 LocalFS 项目资产。PostgreSQL 与 C# OpenXmlHelper 集成验证读取、重试更新、工作区复用和过期重试清理。[隔离验收记录](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.53目录监视器导出诊断>)
 
 ### 试用步骤
 

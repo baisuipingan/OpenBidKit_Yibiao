@@ -989,6 +989,17 @@ func (s *TechnicalPlanService) saveOutline(
 	if err != nil {
 		return 0, err
 	}
+	if applied.TaskID == "" {
+		var state struct {
+			DocumentAdjustmentEnabled bool `json:"documentAdjustmentEnabled"`
+		}
+		if err := json.Unmarshal(meta.Extra, &state); err != nil {
+			return 0, err
+		}
+		if state.DocumentAdjustmentEnabled {
+			return 0, httpx.Conflict("DOCUMENT_ADJUSTMENT_ENABLED", "请通过整本 AI 调整修改目录，或重置正文阶段")
+		}
+	}
 	if applied.TaskID != "" {
 		var runtime struct {
 			Task struct {
@@ -1143,8 +1154,9 @@ func (s *TechnicalPlanService) SaveEditedOutline(
 			return err
 		}
 		var runtime struct {
-			Content map[string]any `json:"contentGenerationTask"`
-			Rules   map[string]any `json:"rulePageCompileTask"`
+			Content                   map[string]any `json:"contentGenerationTask"`
+			Rules                     map[string]any `json:"rulePageCompileTask"`
+			DocumentAdjustmentEnabled bool           `json:"documentAdjustmentEnabled"`
 		}
 		if err := json.Unmarshal(meta.Extra, &runtime); err != nil {
 			return err
@@ -1154,6 +1166,9 @@ func (s *TechnicalPlanService) SaveEditedOutline(
 			case "running", "pausing", "paused":
 				return httpx.Conflict("TASK_RUNNING", "请先结束当前正文或规则和页码任务，再调整目录")
 			}
+		}
+		if runtime.DocumentAdjustmentEnabled && reason != "sort" {
+			return httpx.Conflict("DOCUMENT_ADJUSTMENT_ENABLED", "请通过整本 AI 调整修改目录，或重置正文阶段")
 		}
 		oldRows, err := q.ListOutlineNodes(ctx, store.ListOutlineNodesParams{TenantID: tid, ProjectID: pid})
 		if err != nil {

@@ -298,13 +298,15 @@ type MonitorTask struct {
 	TaskID     uuid.UUID  `json:"taskId"`
 	Kind       string     `json:"kind"`
 	Status     string     `json:"status"`
+	Error      string     `json:"error,omitempty"`
 	StartedAt  time.Time  `json:"startedAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
 func (s *Service) ListMonitorHistory(ctx context.Context, tenantID, projectID, ownerID uuid.UUID) ([]MonitorTask, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT task_id, kind, status, started_at, finished_at
+SELECT task_id, kind, status, CASE WHEN status = 'error' THEN error ELSE '' END,
+       started_at, finished_at
 FROM task_runs
 WHERE tenant_id = $1 AND project_id = $2 AND owner_id = $3
 ORDER BY started_at DESC, task_id DESC
@@ -318,7 +320,7 @@ LIMIT 20
 	tasks := make([]MonitorTask, 0)
 	for rows.Next() {
 		var task MonitorTask
-		if err := rows.Scan(&task.TaskID, &task.Kind, &task.Status, &task.StartedAt, &task.FinishedAt); err != nil {
+		if err := rows.Scan(&task.TaskID, &task.Kind, &task.Status, &task.Error, &task.StartedAt, &task.FinishedAt); err != nil {
 			return nil, err
 		}
 		tasks = append(tasks, task)
@@ -330,10 +332,11 @@ LIMIT 20
 func (s *Service) GetMonitorTask(ctx context.Context, tenantID, projectID, ownerID, taskID uuid.UUID) (MonitorTask, error) {
 	var task MonitorTask
 	err := s.pool.QueryRow(ctx, `
-SELECT task_id, kind, status, started_at, finished_at
+SELECT task_id, kind, status, CASE WHEN status = 'error' THEN error ELSE '' END,
+       started_at, finished_at
 FROM task_runs
 WHERE task_id = $1 AND tenant_id = $2 AND project_id = $3 AND owner_id = $4
-`, taskID, tenantID, projectID, ownerID).Scan(&task.TaskID, &task.Kind, &task.Status, &task.StartedAt, &task.FinishedAt)
+`, taskID, tenantID, projectID, ownerID).Scan(&task.TaskID, &task.Kind, &task.Status, &task.Error, &task.StartedAt, &task.FinishedAt)
 	return task, err
 }
 

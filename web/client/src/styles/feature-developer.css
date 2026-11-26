@@ -1731,3 +1731,11 @@ body.agent-monitor-root #root {
   margin: 4px 0 0;
   overflow-wrap: anywhere;
 }
+
+.web-agent-monitor-task-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--yb-danger, #b42318);
+  background: color-mix(in srgb, var(--yb-danger, #b42318) 8%, transparent);
+  overflow-wrap: anywhere;
+}

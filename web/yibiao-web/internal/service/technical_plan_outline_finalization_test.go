@@ -53,6 +53,8 @@ func TestGeneratedOutlineFinalizationRollsBackAndCanReplay(t *testing.T) {
 	if err := plan.PersistOutlineGenerationStart(ctx, tenant, project, task); err != nil {
 		t.Fatal(err)
 	}
+	exec(`UPDATE technical_plan_meta SET extra=extra || '{"documentAdjustmentEnabled":true}'::jsonb
+WHERE tenant_id=$1 AND project_id=$2`, tenant, project)
 	scope := storage.Scope{TenantID: tenant, ProjectID: project}
 	if _, err := assets.Put(ctx, artifact.PutRequest{Scope: scope, Kind: artifact.KindOutline, TaskID: task,
 		Name: "outline.json", Content: strings.NewReader(`{"outline":[{"title":"New outline","content_mode":"ai-generate"}]}`)}); err != nil {
@@ -119,6 +121,10 @@ WHERE m.tenant_id=$1 AND m.project_id=$2 AND r.task_id=$3`, tenant, project, tas
 		}
 	}
 	first := assertState("New outline", "success", "success", false, 200)
+	var adjustmentEnabled bool
+	if err := pool.QueryRow(ctx, "SELECT extra ? 'documentAdjustmentEnabled' FROM technical_plan_meta WHERE tenant_id=$1 AND project_id=$2", tenant, project).Scan(&adjustmentEnabled); err != nil || adjustmentEnabled {
+		t.Fatalf("successful directory regeneration retained the AI adjustment lock: enabled=%t err=%v", adjustmentEnabled, err)
+	}
 	if err := plan.MarkOutlineFailed(ctx, tenant, project, task, "late callback"); err != nil {
 		t.Fatal(err)
 	}

@@ -113,7 +113,9 @@ func completeGeneratedOutline(ctx context.Context, tx pgx.Tx, tenant, project uu
 	message := fmt.Sprintf("目录生成完成（%d 个节点）", nodeCount)
 	result, err := tx.Exec(ctx, `
 UPDATE technical_plan_meta m
-SET extra = jsonb_set(m.extra - 'outlineRecovery', '{outlineGenerationTask}',
+SET extra = jsonb_set(m.extra - 'outlineRecovery' - ARRAY[
+        'documentAdjustmentEnabled', 'bidDocumentAdjustmentTask', 'documentAdjustmentHistory',
+        'documentExportFailure', 'documentAdjustmentSession'], '{outlineGenerationTask}',
       jsonb_build_object('task_id', $3::text, 'type', 'outline-generation', 'status', 'success',
         'progress', 100, 'message', $4::text, 'logs', jsonb_build_array($4::text), 'completed_at', now())
       || CASE WHEN m.extra #> '{outlineGenerationTask,stats,outline}' IS NULL THEN '{}'::jsonb
