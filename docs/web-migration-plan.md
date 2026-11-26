@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.46-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.47-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -108,6 +108,8 @@ flowchart LR
 - `0.1.46-web` 技术正文按项目选择建立知识库全文及索引快照，继续原任务时校验原文件并恢复各章提示。独立 PostgreSQL 校验空选择、同名条目、指定资料、失败文档及项目范围。真实 Pi 和模拟模型验证切换项目资料后按原任务 ID 续写，仍读取原快照的全文。改动文件时返回提示，任务保留暂停。[技术标知识引用验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.46技术标知识引用/验收记录.md>)
 - `0.1.46-web` 公网 Chrome 核对章节预览、Word 下载、目录从第 1 页跳到第 3 页、同源 PDF、版本、源码和退出。用下载的同一 PDF 复测 Chrome 打印，三页 A4 中文文本和渲染像素一致。源码 SHA-256 为 `70464b34c606d6cdda0ba227437dec540d88b33847020c1bbb77d8548a7eebf0`。原入口两个端口保持监听。[公网验收与打印样本](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.46公网>)
 - 在无公网的临时 PostgreSQL 及独立目录恢复 `0.1.46-web` 发布前备份。恢复 39 个项目、219 个资产文件，213 条有效资产记录与文件大小和哈希匹配。Agent 目录归档可展开，该备份当时无 Agent 文件。[独立恢复日志](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.46公网/restore.log>)
+- `0.1.47-web` 的 Word 导出预检逐条列出异常小节。隔离 Chrome 在两种错误返回路径上核对问题顺序、逐节修正入口和整本修复入口。发布构建的 Linux OpenXmlHelper 验证了两层嵌套商务表格普通行增删及字段按原 ID 回填。相邻表格、书签和锁定控件保留。[导出与嵌套表格验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.47公网/验收记录.md>)
+- `0.1.47-web` 公网 Chrome 验证 Word 下载、PDF 目录跳转、预览与下载一致、版本、源码及退出。三个 A4 页面用浏览器打印后文字和渲染像素一致。发布前快照已在无公网的临时 PostgreSQL 恢复，39 个项目和 214 条有效资产引用均通过核对。原入口的两个端口仍在监听。[公网打印与备份恢复](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.47公网>)
 
 ### 试用步骤
 
