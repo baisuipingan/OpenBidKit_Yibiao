@@ -58,6 +58,7 @@ flowchart LR
 
 - `0.1.29-web` 发布投标工作台断线后自动读取后台状态、普通商务表格数据行增删、导出失败阶段与组装正文记录及 Web 更新日志。隔离 Chrome 验证了后台离线完成后恢复同一任务，三种投标模式在暂停后刷新仍可用原任务 ID 续接，以及切换标段后读取对应招标材料。真实 OpenXmlHelper 验证了普通行增删、保护原表单和书签及按原排版重放。[断线验收记录](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/断线与续接/fixed-offline.log) · [商务表格 Word 样本](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/普通商务表格增删行.docx)
 - 公网 Chrome 再次通过技术标、商务标、整本投标的章节预览及 Word 下载，验证了版本、更新日志、隐私声明、退出和源码下载。服务器 `/opt/openbidkit-web-migration/releases/0.1.29-web` 留存切换前数据库、LocalFS 和 Agent 备份及回滚文件。浏览器下载的源码 SHA-256 为 `41b010f0b32f7df17b388ab0227fb504e4c5f0bdfa1c10e17da5751ede692520`，与发布归档一致。[整本投标截图](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.29公网/full.png) · [整本投标 DOCX](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.29公网/full.docx)
+- 从 `0.1.29-web` 切换前备份在独立、无公网网络的 PostgreSQL 容器完成恢复。恢复了 14 个在用项目，其中 3 个是新合成演示。已登记的 141 个独立 LocalFS 文件全部通过大小及 SHA-256 校验，Agent 工作区目录同时解包。
 
 ### 试用步骤
 
