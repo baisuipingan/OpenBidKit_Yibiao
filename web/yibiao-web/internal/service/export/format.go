@@ -30,7 +30,7 @@ func (s *Service) PreviewWithFigures(ctx context.Context, html string, format js
 	for ref, source := range figures {
 		files[ref] = source
 	}
-	data, result, err := s.renderDocx(ctx, html, format, false, openxml.ExecuteOptions{JobFiles: files}, nil, "")
+	data, result, err := s.renderDocx(ctx, html, format, false, openxml.ExecuteOptions{JobFiles: files}, documentRenderInput{})
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,13 @@ func (s *Service) sampleAssets() map[string]string {
 	return files
 }
 
-func (s *Service) renderDocx(ctx context.Context, html string, format json.RawMessage, wholeDocument bool, opts openxml.ExecuteOptions, business *businessRenderInput, tocPath string) ([]byte, *openxml.Result, error) {
+type documentRenderInput struct {
+	business    *businessRenderInput
+	feasibility *FeasibilityReport
+	tocPath     string
+}
+
+func (s *Service) renderDocx(ctx context.Context, html string, format json.RawMessage, wholeDocument bool, opts openxml.ExecuteOptions, input documentRenderInput) ([]byte, *openxml.Result, error) {
 	if len(format) == 0 {
 		format = json.RawMessage("{}")
 	}
@@ -83,13 +89,16 @@ func (s *Service) renderDocx(ctx context.Context, html string, format json.RawMe
 		"whole_document": wholeDocument,
 		"output":         output,
 	}
-	if business != nil {
-		request["business_template"] = business
+	if input.business != nil {
+		request["business_template"] = input.business
+	}
+	if input.feasibility != nil {
+		request["feasibility_report"] = input.feasibility
 	}
 	opts.CollectJobFiles = map[string]string{output: path}
-	if tocPath != "" {
+	if input.tocPath != "" {
 		request["toc_measure"] = true
-		opts.CollectJobFiles[tocOnlyFilename] = tocPath
+		opts.CollectJobFiles[tocOnlyFilename] = input.tocPath
 	}
 	result, err := s.openxml.ExecuteWithFiles(ctx, request, opts)
 	if err != nil {
@@ -125,7 +134,7 @@ func (s *Service) exportFormatted(ctx context.Context, req Request, html string,
 			break
 		}
 	}
-	data, result, err := s.renderDocx(ctx, html, req.Format, true, opts, business, tocPath)
+	data, result, err := s.renderDocx(ctx, html, req.Format, true, opts, documentRenderInput{business: business, feasibility: req.Feasibility, tocPath: tocPath})
 	if err != nil {
 		return nil, nil, nil, &Failure{Phase: "convert", HTML: html, Cause: err}
 	}

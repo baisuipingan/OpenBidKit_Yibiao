@@ -50,6 +50,7 @@ static class EditBusinessTemplateAction
                 return JobResult.Fail("商务底稿调整需提供独立输出路径和 1 至 50 个操作");
 
             WordWorkspace.CopyToWritable(input, output);
+            List<FieldRowChange> fieldRows;
             using (var document = WordprocessingDocument.Open(output, true))
             {
                 var part = document.MainDocumentPart ?? throw new InvalidOperationException("商务底稿缺少主文档");
@@ -61,6 +62,7 @@ static class EditBusinessTemplateAction
                     .Where(block => block.Heading == true && block.Index.HasValue)
                     .Select(block => block.Index!.Value).ToHashSet();
                 var operations = ValidateOperations(request.Edits, chapters, blocks, headings, ProtectedRanges(blocks));
+                var shiftedFields = CaptureShiftedFields(body, operations.Values);
                 foreach (var (block, operation) in operations)
                 {
                     var edit = operation.Edit;
@@ -99,6 +101,7 @@ static class EditBusinessTemplateAction
                     chapter.StartBlock = start;
                     chapter.EndBlock = end;
                 }
+                fieldRows = VerifyShiftedFields(shiftedFields);
                 main.Save();
             }
 
@@ -107,7 +110,7 @@ static class EditBusinessTemplateAction
             if (check.NewErrors.Count > 0)
                 return JobResult.Fail($"商务底稿调整引入 Word 格式错误：{string.Join("；", check.NewErrors.Take(3))}");
             File.WriteAllText(Path.Combine(job, ResultFile),
-                JsonSerializer.Serialize(new { chapters = request.Chapters }, JsonOptions.Signal));
+                JsonSerializer.Serialize(new { chapters = request.Chapters, field_rows = fieldRows }, JsonOptions.Signal));
             return JobResult.Success(Name, ResultFile, request.Edits.Count);
         }
         catch (Exception error)
@@ -227,8 +230,6 @@ static class EditBusinessTemplateAction
         if (row.Row.Descendants().Any(node => node.LocalName.EndsWith("Change", StringComparison.Ordinal) ||
             node.LocalName is "ins" or "del" or "cellMerge" or "cellIns" or "cellDel" or "numPr"))
             throw new InvalidOperationException("该行包含修订或自动编号");
-        if (rows.Skip(rowIndex + 1).Any(item => item.Row.Descendants<Wp.SdtElement>().Any()))
-            throw new InvalidOperationException("该操作会改变后续表单字段的行号");
         // A continuation below this boundary could join a different vertical merge after deletion.
         if (rows.ElementAtOrDefault(rowIndex + 1)?.Cells.Any(cell =>
             cell.Cell.TableCellProperties?.VerticalMerge is { } merge && merge.Val?.Value != Wp.MergedCellValues.Restart) == true)
@@ -244,6 +245,65 @@ static class EditBusinessTemplateAction
         if (edit.Op == "insert_row_after" && (edit.Cells is null || edit.Cells.Count != grid || edit.Cells.Any(cell => !ValidStaticText(cell))))
             throw new InvalidOperationException("新增行需按网格顺序提供每个单元格的单段文字");
         return row.Row;
+    }
+
+    sealed record ShiftedField(string Id, Wp.SdtRun Control, Wp.TableCell Cell, Wp.TableRow Row, int From, int To);
+    sealed record TableRowShift(Wp.Table Table, List<ShiftedField> Fields);
+    sealed record FieldRowChange(string Id, int From, int To);
+
+    static List<TableRowShift> CaptureShiftedFields(Wp.Body body, IEnumerable<ValidatedEdit> operations)
+    {
+        var shifts = new List<TableRowShift>();
+        foreach (var operation in operations)
+        {
+            if (operation.Row is not { Parent: Wp.Table table } || operation.Edit.Row is not int rowIndex) continue;
+            var fields = new List<ShiftedField>();
+            var delta = operation.Edit.Op == "delete_row" ? -1 : 1;
+            foreach (var row in TemplateFieldScanner.BuildTableRows(table).Skip(rowIndex + 1))
+            {
+                foreach (var cell in row.Cells)
+                {
+                    foreach (var control in cell.Cell.Descendants<Wp.SdtElement>())
+                    {
+                        var id = TemplateLayoutReader.FieldIdOf(control);
+                        if (control is not Wp.SdtRun run || string.IsNullOrEmpty(id) || IsMerged(cell) ||
+                            run.Parent is not Wp.Paragraph paragraph || paragraph.Parent != cell.Cell)
+                            throw new InvalidOperationException("后续行的表单控件位于嵌套或合并结构中，无法安全更新行号");
+                        var from = row.RowIndex + 1;
+                        fields.Add(new(id, run, cell.Cell, row.Row, from, from + delta));
+                    }
+                }
+            }
+            if (fields.Count > 0) shifts.Add(new(table, fields));
+        }
+
+        if (shifts.Count > 0)
+        {
+            var fieldCounts = body.Descendants<Wp.SdtElement>()
+                .Select(TemplateLayoutReader.FieldIdOf).OfType<string>()
+                .GroupBy(id => id, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+            if (shifts.SelectMany(shift => shift.Fields).Any(field => fieldCounts[field.Id] != 1))
+                throw new InvalidOperationException("后续行的表单字段编号重复，无法安全更新行号");
+        }
+        return shifts;
+    }
+
+    static List<FieldRowChange> VerifyShiftedFields(List<TableRowShift> shifts)
+    {
+        var changes = new List<FieldRowChange>();
+        foreach (var (table, fields) in shifts)
+        {
+            var rows = TemplateFieldScanner.BuildTableRows(table);
+            foreach (var field in fields)
+            {
+                var row = rows.ElementAtOrDefault(field.To - 1);
+                if (row is null || row.Row != field.Row || field.Cell.Parent != field.Row ||
+                    field.Control.Parent?.Parent != field.Cell || TemplateLayoutReader.FieldIdOf(field.Control) != field.Id)
+                    throw new InvalidOperationException("表单字段在候选商务底稿中的位置与预期不符");
+                changes.Add(new(field.Id, field.From, field.To));
+            }
+        }
+        return changes;
     }
 
     static Wp.Paragraph RequirePlainCellParagraph(Wp.TableCell cell)

@@ -104,11 +104,12 @@ static class RestrictedHtmlDocumentRenderer
         ChromeAssets? chrome = null,
         bool wholeDocument = false,
         IReadOnlyDictionary<string, string>? assetTypes = null,
-        BusinessTemplateSource? businessTemplate = null)
+        BusinessTemplateSource? businessTemplate = null,
+        FeasibilityReportMatter? feasibility = null)
     {
         chrome ??= ChromeAssets.Empty;
         var assets = new FigureAssets(assetTypes);
-        if (wholeDocument) return RenderWholeDocument(assetRoot, outputPath, html, exportFormat, chrome, assets, businessTemplate);
+        if (wholeDocument) return RenderWholeDocument(assetRoot, outputPath, html, exportFormat, chrome, assets, businessTemplate, feasibility);
         var format = new FormatReader(exportFormat);
         var prepared = PrepareHtml(html, format);
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
@@ -134,7 +135,7 @@ static class RestrictedHtmlDocumentRenderer
     /// 在同一 Word 包内转换各样式范围，共享图片关系；仅在页面范围切换时分节。
     /// 商务模版章节以空的 business 范围标记，按模版原样并入，单独成页面组并使用模版的页面设置。
     /// </summary>
-    static RenderResult RenderWholeDocument(string assetRoot, string outputPath, string html, JsonElement exportFormat, ChromeAssets chrome, FigureAssets assets, BusinessTemplateSource? businessTemplate)
+    static RenderResult RenderWholeDocument(string assetRoot, string outputPath, string html, JsonElement exportFormat, ChromeAssets chrome, FigureAssets assets, BusinessTemplateSource? businessTemplate, FeasibilityReportMatter? feasibility)
     {
         var format = new FormatReader(exportFormat);
         // 纸张、方向、双栏、页边距、一级标题另起页和各级标题样式（首行缩进除外）始终全文生效，样式范围外的段落也按这些设置排版。
@@ -180,8 +181,9 @@ static class RestrictedHtmlDocumentRenderer
                     .Any(item => item.GetAttribute("data-yb-export-template") == "true")
                 : pageKind == "true";
             var pageFormat = pageTemplate ? format : basic;
-            // 首页不同为封面预留；整本导出尚未接入封面，暂不应用该设置。
-            var section = CreateSectionProperties(mainPart, pageFormat, pageTemplate ? chrome : ChromeAssets.Empty, firstPageDifferent: false);
+            var firstPageDifferent = result.Count == 0 && feasibility?.IncludeCover == true
+                && format.Bool(page, "first_page_different", false);
+            var section = CreateSectionProperties(mainPart, pageFormat, pageTemplate ? chrome : ChromeAssets.Empty, firstPageDifferent);
             if (businessPage)
             {
                 (merger ?? throw new InvalidOperationException("整本导出缺少商务模版")).ApplyPageSettings(section, pageTemplate && chrome.HasLayout);
@@ -255,6 +257,16 @@ static class RestrictedHtmlDocumentRenderer
                 }
             }
             while (index < ranges.Count && (ranges[index].GetAttribute("data-yb-export-page-template") ?? "false") == pageKind);
+
+            if (feasibility is not null && result.Count == 0)
+            {
+                if ((feasibility.IncludeCover || feasibility.IncludePreparationNotes) && pageElements.FirstOrDefault() is Wp.Paragraph firstParagraph)
+                {
+                    EnsureParagraphProperties(firstParagraph).PageBreakBefore = new Wp.PageBreakBefore();
+                }
+                pageElements.InsertRange(0, feasibility.FrontMatter());
+            }
+            if (feasibility?.IncludeAppendixTables == true && index == ranges.Count) pageElements.AddRange(feasibility.Appendix());
 
             WordStructure.ClearContent(body);
             body.Append(pageElements);
@@ -1599,7 +1611,7 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     /// <summary>建立一个带指定字体属性的普通文本运行。</summary>
-    static Wp.Run CreateRun(
+    internal static Wp.Run CreateRun(
         string text,
         string font,
         int halfPoints,

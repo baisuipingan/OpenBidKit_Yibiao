@@ -3,7 +3,7 @@ set -eu
 umask 077
 
 if [ "$#" -lt 3 ]; then
-  printf '%s\n' 'Usage: run.sh WEB_SOURCE_ROOT APPROVED_ENV_TEST OUTPUT_DIR [technical|business|full|all] [--parse-only]' >&2
+  printf '%s\n' 'Usage: run.sh WEB_SOURCE_ROOT TEST_CONFIG OUTPUT_DIR [technical|business|full|all] [--parse-only]' >&2
   exit 2
 fi
 source_root=$(cd "$1" && pwd)

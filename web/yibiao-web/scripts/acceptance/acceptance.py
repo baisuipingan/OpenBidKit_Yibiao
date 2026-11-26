@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Bounded acceptance runner for a disposable Web deployment.
 
-A normal run uses only TEXT_API_KEY/TEXT_BASE_URL/TEXT_MODEL_NAME from the
-explicit .env.test passed on the command line. It requires the approved
-jlaudeapi.com/v1 + deepseek-flash identity and a loopback HTTP deployment.
+A normal run reads TEXT_API_KEY/TEXT_BASE_URL/TEXT_MODEL_NAME from the
+explicit test config and connects to a loopback Web deployment.
 --parse-only skips model calls and validates only the upload/parser path.
 """
 import argparse
@@ -48,20 +47,21 @@ def check(value, reason):
 
 
 def load_model(path):
-    check(path.is_file(), "approved .env.test is missing")
+    check(path.is_file(), "model test config is missing")
     values = {}
     for line in path.read_text().splitlines():
         match = re.match(r"\s*(TEXT_API_KEY|TEXT_BASE_URL|TEXT_MODEL_NAME)\s*=(.*)$", line)
         if match:
             values[match[1]] = match[2].strip().strip("'\"")
     check(values.get("TEXT_API_KEY"), "TEXT_API_KEY is missing")
-    check(values.get("TEXT_BASE_URL", "").rstrip("/") == "https://jlaudeapi.com/v1",
-          "TEXT_BASE_URL does not match approved jlaudeapi endpoint")
-    check(values.get("TEXT_MODEL_NAME") == "deepseek-flash",
-          "TEXT_MODEL_NAME does not match approved deepseek-flash model")
+    base_url = values.get("TEXT_BASE_URL", "").rstrip("/")
+    parsed = urlsplit(base_url)
+    check(parsed.scheme == "https" and parsed.hostname and parsed.username is None
+          and not parsed.query and not parsed.fragment, "TEXT_BASE_URL must be an HTTPS API base URL")
+    check(values.get("TEXT_MODEL_NAME"), "TEXT_MODEL_NAME is missing")
     return {
         "provider": "custom",
-        "base_url": values["TEXT_BASE_URL"],
+        "base_url": base_url,
         "api_key": values["TEXT_API_KEY"],
         "model": values["TEXT_MODEL_NAME"],
         "output_token_limit": 8192,

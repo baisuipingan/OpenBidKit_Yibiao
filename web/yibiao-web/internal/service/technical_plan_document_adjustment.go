@@ -183,7 +183,112 @@ func (s *TechnicalPlanService) DocumentExportFailure(ctx context.Context, tenant
 	return &value.Failure.DocumentExportFailure, nil
 }
 
-func (s *TechnicalPlanService) SetDocumentAdjustmentState(ctx context.Context, tenant, project, expectedTask string, enable bool, task map[string]any, session *DocumentAdjustmentSession) error {
+const documentAdjustmentHistoryLimit = 20
+
+type DocumentAdjustmentRecord struct {
+	TaskID      string `json:"taskId"`
+	Requirement string `json:"requirement"`
+	Status      string `json:"status"`
+	Summary     string `json:"summary"`
+	Timestamp   string `json:"timestamp,omitempty"`
+}
+
+func includeDocumentAdjustment(history []DocumentAdjustmentRecord, task map[string]any) []DocumentAdjustmentRecord {
+	id, _ := task["task_id"].(string)
+	if id == "" {
+		return history[:min(len(history), documentAdjustmentHistoryLimit)]
+	}
+	stats, _ := task["stats"].(map[string]any)
+	adjustment, _ := stats["adjustment"].(map[string]any)
+	requirement, _ := adjustment["requirement"].(string)
+	if adjustment["origin"] == "export" {
+		requirement = "修复整本 Word 导出"
+	}
+
+	record := DocumentAdjustmentRecord{TaskID: id, Requirement: requirement}
+	record.Status, _ = task["status"].(string)
+	switch record.Status {
+	case "running":
+		record.Summary = "正在调整投标文件"
+	case "success":
+		record.Summary, _ = adjustment["summary"].(string)
+		if strings.TrimSpace(record.Summary) == "" {
+			record.Summary = "投标文件调整完成"
+		} else if summary := []rune(record.Summary); len(summary) > 1000 {
+			record.Summary = string(summary[:1000]) + "…"
+		}
+	case "error":
+		record.Summary = "调整失败，可以继续调整"
+	case "interrupted":
+		record.Summary = "调整已中断，可以继续调整"
+	default:
+		return history[:min(len(history), documentAdjustmentHistoryLimit)]
+	}
+
+	timestamp := task["finished_at"]
+	if timestamp == nil {
+		timestamp = task["started_at"]
+	}
+	switch value := timestamp.(type) {
+	case string:
+		record.Timestamp = value
+	case time.Time:
+		record.Timestamp = value.Format(time.RFC3339Nano)
+	}
+	return append([]DocumentAdjustmentRecord{record}, history[:min(len(history), documentAdjustmentHistoryLimit-1)]...)
+}
+
+func documentAdjustmentHistory(saved any, task map[string]any) []DocumentAdjustmentRecord {
+	history := []DocumentAdjustmentRecord{}
+	if saved != nil {
+		if raw, err := json.Marshal(saved); err == nil {
+			_ = json.Unmarshal(raw, &history)
+		}
+	}
+	return includeDocumentAdjustment(history, task)
+}
+
+// StartDocumentAdjustment archives the previous result under the lock that replaces the current task.
+func (s *TechnicalPlanService) StartDocumentAdjustment(ctx context.Context, tenant, project string, task map[string]any, session *DocumentAdjustmentSession) ([]DocumentAdjustmentRecord, error) {
+	tid, pid, err := s.resolve(tenant, project)
+	if err != nil {
+		return nil, err
+	}
+	var history []DocumentAdjustmentRecord
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var previous map[string]any
+		var archived []DocumentAdjustmentRecord
+		if err := tx.QueryRow(ctx, `
+SELECT extra->'bidDocumentAdjustmentTask', extra->'documentAdjustmentHistory'
+FROM technical_plan_meta WHERE tenant_id = $1 AND project_id = $2 FOR UPDATE`, tid, pid).Scan(&previous, &archived); err != nil {
+			return err
+		}
+		if previous["status"] == "running" {
+			return ErrDocumentAdjustmentStale
+		}
+		archived = includeDocumentAdjustment(archived, previous)
+		archived = archived[:min(len(archived), documentAdjustmentHistoryLimit-1)]
+		patch, err := json.Marshal(map[string]any{
+			"documentAdjustmentEnabled": true,
+			"bidDocumentAdjustmentTask": task,
+			"documentAdjustmentSession": session,
+			"documentAdjustmentHistory": archived,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+UPDATE technical_plan_meta SET extra = extra || $3::jsonb, updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2`, tid, pid, patch); err != nil {
+			return err
+		}
+		history = includeDocumentAdjustment(archived, task)
+		return nil
+	})
+	return history, err
+}
+
+func (s *TechnicalPlanService) SetDocumentAdjustmentState(ctx context.Context, tenant, project, expectedTask string, enable bool, task map[string]any) error {
 	tid, pid, err := s.resolve(tenant, project)
 	if err != nil {
 		return err
@@ -192,19 +297,14 @@ func (s *TechnicalPlanService) SetDocumentAdjustmentState(ctx context.Context, t
 	if err != nil {
 		return err
 	}
-	sessionRaw, err := json.Marshal(session)
-	if err != nil {
-		return err
-	}
 	tag, err := s.pool.Exec(ctx, `
 UPDATE technical_plan_meta
 SET extra = extra || CASE WHEN $4 THEN '{"documentAdjustmentEnabled":true}'::jsonb ELSE '{}'::jsonb END
-                  || CASE WHEN $5::jsonb = 'null'::jsonb THEN '{}'::jsonb ELSE jsonb_build_object('bidDocumentAdjustmentTask',$5::jsonb) END
-                  || CASE WHEN $6::jsonb = 'null'::jsonb THEN '{}'::jsonb ELSE jsonb_build_object('documentAdjustmentSession',$6::jsonb) END,
+                  || CASE WHEN $5::jsonb = 'null'::jsonb THEN '{}'::jsonb ELSE jsonb_build_object('bidDocumentAdjustmentTask',$5::jsonb) END,
     updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2
 AND ($3 = '' OR (extra #>> '{bidDocumentAdjustmentTask,task_id}' = $3
-    AND extra #>> '{bidDocumentAdjustmentTask,status}' = 'running'))`, tid, pid, expectedTask, enable, raw, sessionRaw)
+    AND extra #>> '{bidDocumentAdjustmentTask,status}' = 'running'))`, tid, pid, expectedTask, enable, raw)
 	if err == nil && tag.RowsAffected() != 1 {
 		return ErrDocumentAdjustmentStale
 	}
@@ -842,7 +942,7 @@ WHERE tenant_id=$1 AND project_id=$2 AND (content_mode IS NULL OR content_mode I
 		}
 		_, err := tx.Exec(ctx, `
 UPDATE technical_plan_meta SET content_generation_runtime=NULL,
-    extra=extra - ARRAY['documentAdjustmentEnabled','bidDocumentAdjustmentTask','documentExportFailure',
+    extra=extra - ARRAY['documentAdjustmentEnabled','bidDocumentAdjustmentTask','documentAdjustmentHistory','documentExportFailure',
     'documentAdjustmentSession','sectionAdjustmentTask','contentGenerationTask','contentGenerationSections',
     'contentGenerationPlans','contentGenerationRuntime','businessContentReview','businessFillReview',
     'rulePageCompileTask','businessTemplate'] ||

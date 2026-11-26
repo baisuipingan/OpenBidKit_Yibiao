@@ -28,10 +28,19 @@ func (t *Task) SetDocumentAdjustmentImages(images *image.Service) {
 	t.documentAdjustmentImages = images
 }
 
+const documentExportRepairRequirement = "修复整本 Word 导出失败并按原配置再次转换。请依据 export-failure.json 确认问题，保留无关内容、图片和表格。"
+
 type documentAdjustmentRequest struct {
 	Requirement string   `json:"requirement"`
 	SectionIDs  []string `json:"sectionIds"`
 	Resume      bool     `json:"resume"`
+}
+
+type documentAdjustmentStart struct {
+	Success                   bool                               `json:"success"`
+	TaskID                    string                             `json:"taskId"`
+	Task                      map[string]any                     `json:"task"`
+	DocumentAdjustmentHistory []service.DocumentAdjustmentRecord `json:"documentAdjustmentHistory"`
 }
 
 func (t *Task) EnableDocumentAdjustment(c echo.Context) error {
@@ -73,14 +82,15 @@ func (t *Task) EnableDocumentAdjustment(c echo.Context) error {
 		if err != nil {
 			return httpx.Internal(err)
 		}
-		req := documentAdjustmentRequest{Requirement: "修复整本 Word 导出失败并按原配置再次转换。请依据 export-failure.json 确认问题，保留无关内容、图片和表格。"}
-		task, err := t.startDocumentAdjustment(ctx, scope, owner, state, req, failure, release)
+		req := documentAdjustmentRequest{Requirement: documentExportRepairRequirement}
+		result, err := t.startDocumentAdjustment(ctx, scope, owner, state, req, failure, release)
 		if err != nil {
 			return err
 		}
 		release = nil
-		state.BidDocumentAdjustmentTask = task
-	} else if err := t.tpSvc.SetDocumentAdjustmentState(ctx, tenant, project, "", true, nil, nil); err != nil {
+		state.BidDocumentAdjustmentTask = result.Task
+		state.DocumentAdjustmentHistory = result.DocumentAdjustmentHistory
+	} else if err := t.tpSvc.SetDocumentAdjustmentState(ctx, tenant, project, "", true, nil); err != nil {
 		return httpx.Internal(err)
 	}
 	state.DocumentAdjustmentEnabled = true
@@ -150,12 +160,12 @@ func (t *Task) StartBidDocumentAdjustment(c echo.Context) error {
 	if req.Requirement == "" || utf8.RuneCountInString(req.Requirement) > 8000 {
 		return httpx.BadRequest("请输入 1 到 8000 字的调整要求")
 	}
-	task, err := t.startDocumentAdjustment(ctx, scope, owner, state, req, failure, release)
+	result, err := t.startDocumentAdjustment(ctx, scope, owner, state, req, failure, release)
 	if err != nil {
 		return err
 	}
 	release = nil
-	return httpx.OK(c, map[string]any{"success": true, "taskId": task["task_id"], "task": task})
+	return httpx.OK(c, result)
 }
 
 func releaseUnlessStarted(release *func()) {
@@ -164,7 +174,7 @@ func releaseUnlessStarted(release *func()) {
 	}
 }
 
-func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, owner string, state *service.PlanState, req documentAdjustmentRequest, failure *service.DocumentExportFailure, release func()) (map[string]any, error) {
+func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, owner string, state *service.PlanState, req documentAdjustmentRequest, failure *service.DocumentExportFailure, release func()) (*documentAdjustmentStart, error) {
 	if t.textAgent == nil || (failure != nil && (t.documentExport == nil || t.documentExport.svc == nil)) {
 		return nil, httpx.NewAPIError(200, "NOT_CONFIGURED", "AI 调整或 Word 导出助手尚未就绪")
 	}
@@ -269,8 +279,8 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 	tools := []string{"read", "write", "edit", "grep", "find", "ls"}
 	phase := func(phase string, progress int, message string) {
 		task := documentAdjustmentTask(taskID, "running", phase, progress, message, req, failure, nil, nil)
-		if err := t.tpSvc.SetDocumentAdjustmentState(context.Background(), tenant, project, taskID, false, task, nil); err == nil {
-			t.publishDocumentAdjustment(scope, owner, task, nil)
+		if err := t.tpSvc.SetDocumentAdjustmentState(context.Background(), tenant, project, taskID, false, task); err == nil {
+			t.publishDocumentAdjustment(scope, owner, task, nil, nil)
 		}
 	}
 	handle, err := t.textAgent.StartTask(ctx, agent.TaskSpec{
@@ -380,13 +390,17 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 					}
 				}
 				task = documentAdjustmentTask(id, "error", "adjusting", 100, err.Error(), req, failure, nil, nil)
-				if saveErr := t.tpSvc.SetDocumentAdjustmentState(runCtx, tenant, project, id, false, task, nil); saveErr != nil {
+				if saveErr := t.tpSvc.SetDocumentAdjustmentState(runCtx, tenant, project, id, false, task); saveErr != nil {
 					t.logger.Error("保存投标文件调整失败状态失败", "error", saveErr)
 				}
 			}
 			t.MarkDone(id, task["status"].(string))
 			latest, _ := t.tpSvc.LoadState(runCtx, tenant, project)
-			t.publishDocumentAdjustment(scope, owner, task, latest)
+			if latest == nil {
+				t.publishDocumentAdjustment(scope, owner, task, nil, nil)
+			} else if latest.BidDocumentAdjustmentTask["task_id"] == id {
+				t.publishDocumentAdjustment(scope, owner, task, latest, latest.DocumentAdjustmentHistory)
+			}
 			return err
 		},
 	}, nil)
@@ -396,20 +410,21 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 	taskID = handle.TaskID
 	task := documentAdjustmentTask(taskID, "running", "adjusting", 10, "正在调整投标文件", req, failure, nil, nil)
 	nextSession := &service.DocumentAdjustmentSession{ID: handle.SessionID, File: handle.SessionFile, ProviderEndpoint: endpoint}
-	if err := t.tpSvc.SetDocumentAdjustmentState(ctx, tenant, project, "", true, task, nextSession); err != nil {
+	history, err := t.tpSvc.StartDocumentAdjustment(ctx, tenant, project, task, nextSession)
+	if err != nil {
 		handle.Cancel()
 		close(persisted)
 		return nil, httpx.Internal(err)
 	}
 	t.track(taskID, content.DocumentAdjustmentTaskType, scope)
-	t.publishDocumentAdjustment(scope, owner, task, nil)
+	t.publishDocumentAdjustment(scope, owner, task, nil, history)
 	started = true
 	close(persisted)
 	go func() {
 		<-handle.Done
 		release()
 	}()
-	return task, nil
+	return &documentAdjustmentStart{Success: true, TaskID: taskID, Task: task, DocumentAdjustmentHistory: history}, nil
 }
 
 func documentAdjustmentTask(id, status, phase string, progress int, message string, req documentAdjustmentRequest, failure *service.DocumentExportFailure, candidate *service.DocumentAdjustmentCandidate, verified *export.Result) map[string]any {
@@ -434,8 +449,11 @@ func documentAdjustmentTask(id, status, phase string, progress int, message stri
 	return task
 }
 
-func (t *Task) publishDocumentAdjustment(scope bidScopeKey, owner string, task map[string]any, state *service.PlanState) {
+func (t *Task) publishDocumentAdjustment(scope bidScopeKey, owner string, task map[string]any, state *service.PlanState, history []service.DocumentAdjustmentRecord) {
 	patch := map[string]any{"bidDocumentAdjustmentTask": task, "documentAdjustmentEnabled": true}
+	if history != nil {
+		patch["documentAdjustmentHistory"] = history
+	}
 	if state != nil {
 		patch["outlineData"] = state.OutlineData
 		patch["contentGenerationTask"] = state.ContentGenerationTask

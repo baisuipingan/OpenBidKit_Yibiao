@@ -1522,6 +1522,61 @@
   opacity: 0.55;
 }
 
+.document-adjustment-dialog > textarea {
+  flex: 0 1 auto;
+  min-height: 80px;
+}
+
+.document-adjustment-history {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+  min-height: 0;
+}
+
+.document-adjustment-history h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.document-adjustment-history ul {
+  display: grid;
+  gap: 8px;
+  max-height: 240px;
+  margin: 0;
+  padding: 2px 4px 2px 2px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.document-adjustment-history li {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--yb-border-soft);
+  border-radius: var(--yb-radius-lg);
+  font-size: 13px;
+}
+
+.document-adjustment-history li div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.document-adjustment-history p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.document-adjustment-history time,
+.document-adjustment-history p:last-child {
+  color: var(--yb-text-soft);
+}
+
 /* [3404-3927] content-generation-*-/content-outline-*-/content-reader-*-/content-status-badge/content-regenerate-popover (ContentEditPage.tsx) */
 .technical-workbench > .content-generation-page {
   position: relative;

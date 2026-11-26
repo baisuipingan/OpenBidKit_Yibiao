@@ -43,6 +43,12 @@ func (t *Task) StartGlobalFactsGeneration(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	scope := bidScopeKey{tenantID, projectID}
+	release, err := t.reserveBidProject(scope)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	mode := req.GlobalFactsMode
 	if mode == "" {
@@ -154,6 +160,7 @@ func (t *Task) StartGlobalFactsGeneration(c echo.Context) error {
 	t.mu.Lock()
 	t.tasks[result.TaskID] = &taskRecord{
 		TaskID:    result.TaskID,
+		Scope:     scope,
 		Type:      globalfacts.TaskType,
 		Status:    "running",
 		Events:    buffered,

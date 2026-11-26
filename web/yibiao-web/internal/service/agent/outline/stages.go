@@ -55,13 +55,19 @@ rule-page 叶子附加 rule_basis，为 technical、business 或 both。商务�
 	initialInput := initialFile
 	fixed := ""
 	proposalFields := ""
+	formatRules := ""
+	if opts.Mode == "response-file" || opts.Mode == "standalone-business" {
+		formatRules = `
+原件有投标文件格式或填写模板时，按原件条目的名称、顺序和层级编制初始目录。保留模板实际标题。将表单填写说明、签署位置、表格列名及页码要求留在条目 description 内，只有原件明确单列为章节时，才作为子目录。
+商务或技术点对点应答表、偏离表和评分索引表逐行对应招标要求，使用 rule-page，并按实际覆盖范围填写 rule_basis。仅填写投标人资料、承诺内容等固定表单使用 template-fill。只有列出当前投标文件章节和页码的目录使用 directory-generate。`
+	}
 	if opts.ReviewSelection != nil {
 		initialInput = confirmedInitialFile
 		proposalFields = "一级节点给出 attr，取通用、商务/资信、技术、其他、目录、报价、业绩之一。只在确定是中标后使用时设置 post_award:true。"
 		fixed = " \n" + confirmedInitialFile + " 仅含用户确认的章节。保留其标题、顺序及商务叶子的处理方式，不加入被排除的一级章节。仅在已选的 AI 写作章节下增加必要小节。"
 	}
 	add("initial-outline", initialFile,
-		"编制初始目录，确定一级章节次序及直接承接的模版或目录页。以招标文件明确要求为准。"+scoreNote+"\n"+schema+proposalFields)
+		"编制初始目录，确定一级章节次序及直接承接的模版或目录页。以招标文件明确要求为准。"+scoreNote+"\n"+schema+proposalFields+formatRules)
 	add("leaf-allocation", allocationFile,
 		"读取 "+initialInput+"。为各需撰写正文的章节拟定叶子分布，结合已配置字数、内容分量和评分覆盖，不改变商务模版结构。输出 Markdown。"+scoreNote+fixed)
 	add("children-generation", expandedFile,

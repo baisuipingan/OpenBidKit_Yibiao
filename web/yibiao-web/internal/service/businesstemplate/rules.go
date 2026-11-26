@@ -308,7 +308,7 @@ func compileRuleTable(table ruleTableResult, spec RuleTable, sections map[string
 		if row.From != 0 {
 			previousFrom = row.From
 		}
-		if row.Group == nil {
+		if row.Group == nil && (row.From == 0 || len(row.Cells) > 0) {
 			dataRows++
 		}
 		var referenceErr error
@@ -356,20 +356,32 @@ func compileListRuleRow(row ruleRowResult, rows []RuleTableRow, previousFrom int
 	if *index < 1 || *index > len(rows) || (row.From != nil && *index <= previousFrom) {
 		return RuleRow{}, errors.New("模版行号无效，原地填写的行须递增")
 	}
-	allowed := make(map[int]bool)
-	for _, cell := range rows[*index-1].Cells {
+	template := rows[*index-1]
+	allowed := make(map[int]RuleTableCellSpec)
+	for _, cell := range template.Cells {
 		if row.Like != nil || len(cell.fieldIDs) != 0 {
-			allowed[cell.Column] = true
+			allowed[cell.Column] = cell
 		}
 	}
-	if len(row.Cells) == 0 || (row.Like != nil && len(row.Cells) != len(allowed)) {
-		return RuleRow{}, errors.New("缺少可写单元格")
+	if len(row.Cells) != len(allowed) {
+		return RuleRow{}, errors.New("请逐格填写可写单元格，缺少依据时填写【待填写：具体原因】")
 	}
-	for _, cell := range row.Cells {
-		if cell.Column == nil || !allowed[*cell.Column] {
+	for i := range row.Cells {
+		cell := &row.Cells[i]
+		if cell.Column == nil {
+			return RuleRow{}, errors.New("列不存在、重复或不可写")
+		}
+		templateCell, ok := allowed[*cell.Column]
+		if !ok {
 			return RuleRow{}, errors.New("列不存在、重复或不可写")
 		}
 		delete(allowed, *cell.Column)
+		price := isRulePriceCell(templateCell, rows[:*index-1], template)
+		value, err := ruleCellValue(cell.Value, price, len(templateCell.fieldIDs) != 0)
+		if err != nil {
+			return RuleRow{}, fmt.Errorf("第 %d 列：%w", *cell.Column+1, err)
+		}
+		cell.Value = value
 	}
 
 	result := RuleRow{Cells: row.Cells}
@@ -401,9 +413,68 @@ func compileStructuredRuleRow(row ruleRowResult, columns []string) (RuleRow, err
 		if !ok {
 			return RuleRow{}, fmt.Errorf("数据行缺少 %q 列", column)
 		}
+		value, err := ruleCellValue(value, isRulePriceLabel(column), true)
+		if err != nil {
+			return RuleRow{}, fmt.Errorf("%q 列：%w", column, err)
+		}
 		values = append(values, value)
 	}
 	return RuleRow{Values: values}, nil
+}
+
+const manualRulePrice = "【待填写：报价金额由投标人填写】"
+
+var rulePriceLabel = regexp.MustCompile(`^(?:(?:本次|投标|响应|分项|最终|综合|中标|含税|不含税|未税|税前|税后)\s*)*(?:报价(?:金额|总额|总价|单价|合计|小计)?|总报价|总价|单价|合价|金额|总金额|合计金额|小计金额|价格)(?:\s*[(（][^()（）]+[)）])?$`)
+var ruleManualReason = regexp.MustCompile(`^【待填写[：:]([^】]+)】$`)
+
+func isRulePriceLabel(label string) bool {
+	return rulePriceLabel.MatchString(strings.TrimSpace(label))
+}
+
+func isRulePriceCell(cell RuleTableCellSpec, preceding []RuleTableRow, row RuleTableRow) bool {
+	for _, label := range cell.Rule {
+		if isRulePriceLabel(label) {
+			return true
+		}
+	}
+	for i := len(preceding) - 1; i >= 0; i-- {
+		previous := preceding[i]
+		if len(previous.Cells) != len(row.Cells) {
+			continue
+		}
+		header := true
+		price := false
+		for j, candidate := range previous.Cells {
+			if candidate.Column != row.Cells[j].Column || len(candidate.Rule) != 0 {
+				header = false
+				break
+			}
+			if candidate.Column == cell.Column {
+				price = isRulePriceLabel(candidate.Text)
+			}
+		}
+		if header {
+			return price
+		}
+	}
+	return false
+}
+
+func ruleCellValue(value string, price, required bool) (string, error) {
+	if price {
+		return manualRulePrice, nil
+	}
+	text := strings.TrimSpace(value)
+	if required && text == "" {
+		return "", errors.New("单元格没有取值，请填写或写【待填写：具体原因】")
+	}
+	if strings.HasPrefix(text, "【待填写") {
+		reason := ruleManualReason.FindStringSubmatch(text)
+		if len(reason) == 0 || strings.TrimSpace(reason[1]) == "" {
+			return "", errors.New("待填写标记须注明具体原因")
+		}
+	}
+	return value, nil
 }
 
 func transformRuleRow(row RuleRow, transform func(string) string) RuleRow {

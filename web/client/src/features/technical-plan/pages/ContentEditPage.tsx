@@ -5,7 +5,7 @@ import { trackConfigUsage } from '../../../shared/analytics/analytics';
 import { AppDialog, ProgressBar, ResumeBanner, useToast } from '../../../shared/ui';
 import { OUTLINE_CONTENT_MODE_LABELS } from '../../../shared/types';
 import type { ClientConfig, OutlineContentMode, TechnicalPlanOutlineData as OutlineData, TechnicalPlanOutlineItem as OutlineItem, OutlineWordControlOptions } from '../../../shared/types';
-import type { BackgroundTaskState, BusinessFillReview, BusinessTemplateFillState, BusinessFillReviewSubmission, ContentGenerationOptions, ContentGenerationRuntimeState, ContentGenerationSectionStatus, ContentGenerationSections, DocumentAdjustmentTask, RulePageState, SectionAdjustmentTask } from '../types';
+import type { BackgroundTaskState, BusinessFillReview, BusinessTemplateFillState, BusinessFillReviewSubmission, ContentGenerationOptions, ContentGenerationRuntimeState, ContentGenerationSectionStatus, ContentGenerationSections, DocumentAdjustmentRecord, DocumentAdjustmentTask, RulePageState, SectionAdjustmentTask } from '../types';
 import BusinessFillReviewDialog from '../components/BusinessFillReviewDialog';
 import ContentWordPreview from '../components/ContentWordPreview';
 import { normalizeContentGenerationOptions } from '../contentGenerationOptions';
@@ -27,7 +27,7 @@ interface ContentEditPageProps {
   documentAdjustmentEnabled: boolean;
   onResumeDocumentAdjustment: () => void;
   onDownloadAdjustedWord: () => void;
-  onDocumentAdjustmentStarted: (task: DocumentAdjustmentTask) => void;
+  onDocumentAdjustmentStarted: (task: DocumentAdjustmentTask, history: DocumentAdjustmentRecord[]) => void;
   sectionAdjustmentBlocked: boolean;
   onSectionAdjustmentStarted: (task: SectionAdjustmentTask) => void;
   sectionRepairRequest?: { sectionId: string };
@@ -996,7 +996,7 @@ function ContentEditPage({
       if (isWebRuntime && documentAdjustmentEnabled) {
         const result = await window.yibiao?.tasks.startBidDocumentAdjustment?.({ sectionIds: [adjustmentItem.id], requirement });
         if (!result?.success || !result.task) throw new Error('启动小节 AI 调整失败');
-        onDocumentAdjustmentStarted(result.task);
+        onDocumentAdjustmentStarted(result.task, result.documentAdjustmentHistory);
       } else {
         const result = await window.yibiao?.tasks.startSectionAdjustment?.({ sectionId: adjustmentItem.id, requirement });
         if (!result?.success || !result.task) throw new Error('启动小节 AI 调整失败');

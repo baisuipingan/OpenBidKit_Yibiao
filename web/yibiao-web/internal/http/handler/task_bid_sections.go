@@ -33,13 +33,20 @@ func (t *Task) SetTextAgent(s *agent.Service) {
 	t.textAgent = s
 }
 
-// reserveBidScope allows just one scope change or analysis start for a project.
+// reserveBidScope retains the existing blocking checks for starting a task or changing the tender scope.
 func (t *Task) reserveBidScope(scope bidScopeKey) (func(), error) {
+	return t.reserveBidProjectWithTasks(scope, true)
+}
+
+// reserveBidProject holds one project's data stable while it is read or written.
+func (t *Task) reserveBidProject(scope bidScopeKey) (func(), error) {
+	return t.reserveBidProjectWithTasks(scope, false)
+}
+
+func (t *Task) reserveBidProjectWithTasks(scope bidScopeKey, checkOtherProjects bool) (func(), error) {
 	t.bidScopeMu.Lock()
 	defer t.bidScopeMu.Unlock()
-	if t.bidScopeBusy[scope] || t.findRunning("bid-analysis") != "" ||
-		t.findRunning("outline-generation") != "" || t.findRunningContent(scope) != "" ||
-		t.findRunning("global-facts-generation") != "" {
+	if t.bidScopeBusy[scope] || t.hasRunningBidTask(scope, checkOtherProjects) {
 		return nil, httpx.Conflict("TASK_RUNNING", "当前投标文件任务正在运行，请稍后再试")
 	}
 	t.bidScopeBusy[scope] = true
@@ -51,6 +58,27 @@ func (t *Task) reserveBidScope(scope bidScopeKey) (func(), error) {
 			t.bidScopeMu.Unlock()
 		})
 	}, nil
+}
+
+func (t *Task) hasRunningBidTask(scope bidScopeKey, checkOtherProjects bool) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for _, task := range t.tasks {
+		if task.Done {
+			continue
+		}
+		switch task.Type {
+		case "bid-analysis", "outline-generation", "global-facts-generation":
+			if task.Scope == scope || checkOtherProjects {
+				return true
+			}
+		case "content-generation":
+			if task.Scope == scope || task.Scope == (bidScopeKey{}) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (t *Task) setPendingBidAnalysis(scope bidScopeKey, pending *pendingBidAnalysis) {

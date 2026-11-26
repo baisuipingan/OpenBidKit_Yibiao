@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { setProjectId } from '../shared/bridge/web';
 import type { ProjectItem } from '../shared/types/ipc';
 import { useToast } from '../shared/ui';
 
@@ -70,7 +71,7 @@ export default function ProjectSwitcher({ onSwitch }: ProjectSwitcherProps) {
     try {
       await window.yibiao.projects.select({ projectId: project.id });
       // 写入 localStorage（bridge 的 ensureProject 会读这里）
-      localStorage.setItem('yb_current_project', project.id);
+      setProjectId(project.id);
       setCurrent(project);
       setOpen(false);
       showToast(`已切换到「${project.name}」`, 'success');

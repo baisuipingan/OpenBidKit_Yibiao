@@ -6,6 +6,18 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.30-web',
+    changes: [
+      '顶部状态栏显示当前项目的后台任务和阶段进度。切换页面后仍可查看。',
+      '整本 AI 调整保留最近的请求记录。商务表格增删普通行后，后续可填写字段仍对应原有控件。',
+      '另一个项目正在编制目录时，已经完成的投标项目仍可导出 Word。',
+      '商务和整本投标的一级目录按招标原件的表单标题和层级编制，并识别逐项响应表。',
+      '可研 Word 的封面、编制说明和附表使用独立分页。',
+      '启用整本 AI 调整后，Word 导出失败会自动进入修复。',
+      '规则表逐格核对待填写项，识别到的报价金额留给投标人填写。',
+    ],
+  },
+  {
     version: '0.1.29-web',
     changes: [
       '投标工作台在网络恢复后自动同步后台任务进度。',

@@ -175,6 +175,8 @@ type PlanState struct {
 	RulePageCompileTask        map[string]any `json:"rulePageCompileTask,omitempty"`
 	ContentGenerationSections  map[string]any `json:"contentGenerationSections"`
 
+	DocumentAdjustmentHistory []DocumentAdjustmentRecord `json:"documentAdjustmentHistory"`
+
 	BusinessContentReview    *BusinessContentReview `json:"-"`
 	BusinessTemplateRevision string                 `json:"-"`
 	BusinessTemplateBaseID   string                 `json:"-"`
@@ -416,6 +418,7 @@ func toPlanState(
 		BidSectionExtractionError:  meta.BidSectionExtractionError,
 		Outline:                    make([]OutlineNode, 0, len(nodes)),
 		ContentSections:            make([]ContentStatus, 0, len(sections)),
+		DocumentAdjustmentHistory:  []DocumentAdjustmentRecord{},
 
 		// ===== 生成配置（technical_plan_generation_config 表）=====
 		BidAnalysisMode:      cfg.BidAnalysisMode,
@@ -501,6 +504,7 @@ func toPlanState(
 			}
 			st.DocumentAdjustmentEnabled, _ = extra["documentAdjustmentEnabled"].(bool)
 			st.BidDocumentAdjustmentTask, _ = extra["bidDocumentAdjustmentTask"].(map[string]any)
+			st.DocumentAdjustmentHistory = documentAdjustmentHistory(extra["documentAdjustmentHistory"], st.BidDocumentAdjustmentTask)
 			if v, ok := extra["bidAnalysisProgress"].(float64); ok {
 				st.BidAnalysisProgress = int(v)
 			}

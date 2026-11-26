@@ -255,7 +255,7 @@ SET step = $3, outline_word_control_snapshot = NULL, outline_project_name = '',
         'outlineGenerationTask', 'outlineSelection', 'outlineRecovery', 'outlineProjectName', 'outlineProjectOverview',
         'globalFacts', 'globalFactsTask', 'contentGenerationTask', 'contentGenerationSections',
         'contentGenerationPlans', 'businessFillReview', 'documentAdjustmentEnabled',
-        'bidDocumentAdjustmentTask', 'documentExportFailure', 'documentAdjustmentSession'
+        'bidDocumentAdjustmentTask', 'documentAdjustmentHistory', 'documentExportFailure', 'documentAdjustmentSession'
     ]
 WHERE project_id = $1 AND tenant_id = $2
 `, scope.ProjectID, scope.TenantID, step); err != nil {

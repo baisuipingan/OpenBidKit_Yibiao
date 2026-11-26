@@ -24,11 +24,12 @@ var (
 )
 
 type RulePageInput struct {
-	snapshot *businessTemplateSnapshot
-	scope    storage.Scope
-	Tables   []businesstemplate.RuleTable
-	Outline  []businesstemplate.RuleOutlineNode
-	Prompt   string
+	snapshot  *businessTemplateSnapshot
+	scope     storage.Scope
+	Tables    []businesstemplate.RuleTable
+	Outline   []businesstemplate.RuleOutlineNode
+	Prompt    string
+	inputHash string
 }
 
 func (s *TechnicalPlanService) PrepareRulePage(ctx context.Context, tenantID, projectID string, state *PlanState) (*RulePageInput, error) {
@@ -70,7 +71,10 @@ func (s *TechnicalPlanService) prepareRulePage(ctx context.Context, scope storag
 	if err != nil {
 		return nil, err
 	}
-	return &RulePageInput{snapshot, scope, tables, outline, rulePageInstructions + string(data)}, nil
+	// Keep the stored fingerprint compatible with drafts created before the prompt update.
+	legacyInput := rulePageInstructions + string(data)
+	return &RulePageInput{snapshot: snapshot, scope: scope, Tables: tables, Outline: outline,
+		Prompt: rulePageCellInstructions + legacyInput, inputHash: storage.HashBytes([]byte(legacyInput))}, nil
 }
 
 func businessOutlineNodes(nodes []OutlineItem) []businesstemplate.RuleOutlineNode {
@@ -93,6 +97,10 @@ const rulePageInstructions = `编制投标文件中的规则清单表。下方 J
 逐表根据表内印好的标题、分段、条款、章内说明和 basis 确定对应的招标要求，逐项按原文顺序填写。technical 使用技术依据，business 使用商务依据，both 同时使用。保持招标原文已经印在表内的内容。应答内容以实际已确定事实为准，无法确定的内容写【待填写：说明】。表格需要证据页码时以投标目录定位，写 {{页码:目录编号}} 或 {{页码文字:目录编号}}。只有实际覆盖该项的章节可以引用，不要猜测页码；无对应小节时留待填写标记。
 只返回 JSON 对象，结构为 {"tables":[{"id":"T1","rows":[{"from":2,"cells":[{"column":1,"value":"逐格填写内容"}]}]}]}。每张表返回一次。原表全部行号从 1 开始，单元格按 column 的起始网格列定位。保留原行使用 from，只填写有 rule_fields 的格，from 行号严格递增。如果条款超出现有数据行，使用 like 指向可复制的数据行，并给出样板行全部列的值。from 与 like 只能二选一。按原表填写时，保留表头和已有分段标题。原表确实不能承载招标要求的完整响应时，可重建表格。重建时保留招标文件规定的列、已印条款和适用的分段结构。
 新建表（kind=new）按 instruction 和章内说明确定所需列。新建与重建使用 {"id":"T1","columns":["条款","响应"],"rows":[{"group":"分组标题"},{"values":{"条款":"原文要求","响应":"符合，详见{{页码:1}}"}}]}。仅重建现有表时另加 rebuild:true。columns 至少两列、名称唯一，与数据行 values 的键一致。group 是跨全部列的分组行。每条结果只给 group 或 values，表格至少有一行数据。材料 JSON：
+`
+
+const rulePageCellInstructions = `填写规则表时，原地填写的每个 rule_fields 单元格、新增样板行的每个 rule_fields 单元格、以及新建或重建表的数据格，都必须有非空内容。没有可靠依据的格用“【待填写：具体原因】”占位。表头或分段行只用于确定位置时可写 {"from":1}。投标报价、单价、合价、报价金额等由投标人填写，一律写“【待填写：报价金额由投标人填写】”，保留招标原文印好的金额和要求。
+
 `
 
 // SaveRulePageRun stores a phase transition and its validated draft together.
@@ -120,7 +128,7 @@ WHERE tenant_id = $1 AND project_id = $2
 }
 
 func (input *RulePageInput) BaseID() string      { return input.snapshot.BaseID }
-func (input *RulePageInput) Fingerprint() string { return storage.HashBytes([]byte(input.Prompt)) }
+func (input *RulePageInput) Fingerprint() string { return input.inputHash }
 
 func (s *TechnicalPlanService) FinishRulePage(ctx context.Context, client *openxml.Client, input *RulePageInput, owner string, tables []businesstemplate.RuleTableFill, task RulePageRun) error {
 	unlock, err := s.lockBusinessRender(ctx, input.scope)

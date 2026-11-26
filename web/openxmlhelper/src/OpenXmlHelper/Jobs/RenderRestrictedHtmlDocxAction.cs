@@ -33,6 +33,9 @@ sealed class RenderRestrictedHtmlDocxRequest
     [JsonPropertyName("business_template")]
     public BusinessTemplateRequest? BusinessTemplate { get; set; }
 
+    [JsonPropertyName("feasibility_report")]
+    public FeasibilityReportMatter? FeasibilityReport { get; set; }
+
     /// <summary>整本导出有目录时另存只含目录页的小文档，供 Main 复测目录页数。</summary>
     [JsonPropertyName("toc_measure")]
     public bool TocMeasure { get; set; }
@@ -104,7 +107,8 @@ static class RenderRestrictedHtmlDocxAction
                 chrome,
                 request.WholeDocument,
                 request.AssetTypes,
-                businessTemplatePath is null ? null : new BusinessTemplateSource(businessTemplatePath, request.BusinessTemplate!.Chapters));
+                businessTemplatePath is null ? null : new BusinessTemplateSource(businessTemplatePath, request.BusinessTemplate!.Chapters),
+                request.FeasibilityReport);
             var result = JobResult.Success(Name, outputName, rendered.BlockCount);
             result.ParagraphRoles = rendered.ParagraphRoles;
             result.ImageWarnings = rendered.ImageWarnings;

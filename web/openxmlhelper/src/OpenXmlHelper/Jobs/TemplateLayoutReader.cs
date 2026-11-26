@@ -470,7 +470,7 @@ sealed class TemplateLayoutReader
             : null;
     }
 
-    static string? FieldIdOf(Wp.SdtElement control)
+    internal static string? FieldIdOf(Wp.SdtElement control)
     {
         var tag = control.GetFirstChild<Wp.SdtProperties>()?.GetFirstChild<Wp.Tag>()?.Val?.Value ?? "";
         return tag.StartsWith(TemplateFieldSdtWriter.TagPrefix, StringComparison.Ordinal)

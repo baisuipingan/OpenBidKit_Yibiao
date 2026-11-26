@@ -680,6 +680,7 @@ func (t *Task) launchBidAnalysis(ctx context.Context, tenantID, userID, projectI
 	t.mu.Lock()
 	t.tasks[result.TaskID] = &taskRecord{
 		TaskID:    result.TaskID,
+		Scope:     bidScopeKey{tenantID, projectID},
 		Type:      "bid-analysis",
 		Status:    "running",
 		Events:    buffered,

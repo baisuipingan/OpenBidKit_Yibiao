@@ -438,6 +438,18 @@
   border-radius: var(--yb-radius-pill);
 }
 
+@media (max-width: 640px) {
+  .agent-runtime-status-bar.has-project-task {
+    grid-template-columns: auto minmax(0, 1fr);
+    margin-inline: 16px;
+  }
+
+  .agent-runtime-status-bar.has-project-task .agent-runtime-status-meta {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
 @keyframes agent-runtime-pulse {
   0%, 100% {
     transform: scale(1);

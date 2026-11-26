@@ -94,3 +94,40 @@ func TestTrackRegistersContentForGetActive(t *testing.T) {
 		t.Fatalf("findRunning after done=%q", got)
 	}
 }
+
+func TestBidProjectReservationIgnoresOtherProjectsButProtectsLocalTasks(t *testing.T) {
+	project := bidScopeKey{"tenant", "bid"}
+	other := bidScopeKey{"tenant", "other-bid"}
+	for _, kind := range []string{"bid-analysis", "outline-generation", "global-facts-generation", "content-generation"} {
+		t.Run(kind, func(t *testing.T) {
+			h := NewTask(nil, nil, nil, nil, nil, nil, nil, nil)
+			h.track("job", kind, project)
+			if release, err := h.reserveBidProject(project); err == nil {
+				release()
+				t.Fatalf("reserved project with active %s", kind)
+			}
+			release, err := h.reserveBidProject(other)
+			if err != nil {
+				t.Fatalf("other project's export was blocked by %s: %v", kind, err)
+			}
+			if startRelease, err := h.reserveBidScope(other); err == nil {
+				startRelease()
+				t.Fatal("same project task start bypassed the export reservation")
+			}
+			release()
+			startRelease, err := h.reserveBidScope(other)
+			if err == nil {
+				startRelease()
+			}
+			if (err != nil) != (kind != "content-generation") {
+				t.Fatalf("starting a task changed existing cross-project %s behavior: %v", kind, err)
+			}
+			h.MarkDone("job", "success")
+			release, err = h.reserveBidProject(project)
+			if err != nil {
+				t.Fatalf("completed task kept project locked: %v", err)
+			}
+			release()
+		})
+	}
+}

@@ -127,6 +127,9 @@ func (h *Export) ExportWord(c echo.Context) error {
 		publish("running", 10, "正在读取项目与排版设置")
 		exportReq.OnProgress = func(progress int, message string) { publish("running", progress, message) }
 	}
+	scope := bidScopeKey{tenantID, projectID}
+	var release func()
+	defer releaseUnlessStarted(&release)
 	var plan *service.PlanState
 	if req.SampleHTML != "" {
 		if err := validateTemplatePreview(req.SampleHTML, req.ExportFormat); err != nil {
@@ -141,11 +144,10 @@ func (h *Export) ExportWord(c echo.Context) error {
 		}
 	} else {
 		if h.tasks != nil {
-			release, err := h.tasks.reserveBidScope(bidScopeKey{tenantID, projectID})
+			release, err = h.tasks.reserveBidProject(scope)
 			if err != nil {
 				return err
 			}
-			defer release()
 		}
 		state, err := h.planSvc.LoadState(c.Request().Context(), tenantID, projectID)
 		if err != nil {
@@ -186,7 +188,17 @@ func (h *Export) ExportWord(c echo.Context) error {
 			}
 			failure, captureErr := h.planSvc.CaptureDocumentExportFailure(c.Request().Context(), tenantID, projectID, plan, snapshot)
 			if captureErr == nil {
-				return httpx.OK(c, wordExportResponse{Success: false, Message: err.Error(), AdjustmentFailureID: failure.ID})
+				message := err.Error()
+				if plan.DocumentAdjustmentEnabled && release != nil {
+					repair := documentAdjustmentRequest{Requirement: documentExportRepairRequirement}
+					if _, repairErr := h.tasks.startDocumentAdjustment(c.Request().Context(), scope, userID, plan, repair, failure, release); repairErr == nil {
+						release = nil
+						return httpx.OK(c, wordExportResponse{Success: false, Message: "已开始诊断并修复投标文件，请在 AI 调整结束后下载修复后的 Word。"})
+					} else {
+						message += "\n无法自动修复：" + repairErr.Error()
+					}
+				}
+				return httpx.OK(c, wordExportResponse{Success: false, Message: message, AdjustmentFailureID: failure.ID})
 			}
 		}
 		if invalidBody != nil {

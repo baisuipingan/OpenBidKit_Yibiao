@@ -14,7 +14,7 @@ import { trackPageView } from '../../../shared/analytics/analytics';
 import { BridgeError } from '../../../shared/bridge/web';
 import ProcessStepBar from '../../../shared/ui/ProcessStepBar';
 import { AppDialog, FloatingToolbar, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, ToolbarSparkleIcon, useToast } from '../../../shared/ui';
-import type { BackgroundTaskState, BidAnalysisTasks, BidTemplateInspection, BusinessFillReviewSubmission, ContentGenerationOptions, GlobalFactGroupState, GlobalFactsMode, SaveOutlineRequest, SaveOutlineSelectionRequest, SectionAdjustmentTask, TechnicalPlanState, TechnicalPlanStep } from '../types';
+import type { BackgroundTaskState, BidAnalysisTasks, BidTemplateInspection, BusinessFillReviewSubmission, ContentGenerationOptions, DocumentAdjustmentRecord, GlobalFactGroupState, GlobalFactsMode, SaveOutlineRequest, SaveOutlineSelectionRequest, SectionAdjustmentTask, TechnicalPlanState, TechnicalPlanStep } from '../types';
 import type { TechnicalPlanOutlineData as OutlineData, TechnicalPlanOutlineItem as OutlineItem, OutlineMode, OutlineWordControlOptions, WordExportProgressEvent } from '../../../shared/types';
 import type { ExportTemplateRecord, ExportTemplateScope } from '../../../shared/types/exportFormat';
 import { ExportTemplateEditorDialog } from '../../export-format/pages/ExportFormatPage';
@@ -46,6 +46,12 @@ interface WordControlWarningDialogState {
 }
 
 const PET_PLUGIN_ID = 'openbidkit-pet';
+const documentAdjustmentStatusLabels: Record<DocumentAdjustmentRecord['status'], string> = {
+  running: '进行中',
+  success: '已完成',
+  error: '失败',
+  interrupted: '已中断',
+};
 
 function adjustmentSubject(type: AdjustmentTaskType | undefined) {
   return type === 'outline-adjustment' ? '目录' : '全局事实';
@@ -396,6 +402,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   const documentTask = state.bidDocumentAdjustmentTask;
   const documentTaskRunning = documentTask?.status === 'running';
   const documentTaskDetails = documentTask?.stats?.adjustment;
+  const documentAdjustmentHistory = state.documentAdjustmentHistory || [];
   const canAdjustDocument = Boolean(state.documentAdjustmentEnabled || (contentTaskStatus === 'success'
     && collectLeafItems(state.outlineData?.outline || []).every(item => item.content_mode !== 'ai-generate'
       || Boolean(item.content?.trim() || state.contentGenerationSections[item.id]?.content?.trim()))));
@@ -449,7 +456,11 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       if (!start) throw new Error('投标文件 AI 调整尚未就绪');
       const req = resume ? { resume: true as const } : { requirement: documentAdjustmentDialog?.requirement?.trim() || '' };
       const result = await start(req);
-      applyDocumentAdjustment({ bidDocumentAdjustmentTask: result.task, documentAdjustmentEnabled: true });
+      applyDocumentAdjustment({
+        bidDocumentAdjustmentTask: result.task,
+        documentAdjustmentEnabled: true,
+        documentAdjustmentHistory: result.documentAdjustmentHistory,
+      });
       setDocumentAdjustmentDialog(null);
     } catch (error) {
       showToast(error instanceof Error ? error.message : '启动投标文件 AI 调整失败', 'error');
@@ -1379,8 +1390,8 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       ...(isWebRuntime ? [{
         id: 'document-adjustment',
         label: documentTaskRunning ? 'AI 调整中…' : '整本 AI 调整',
-        disabled: !canAdjustDocument || Boolean(exportBlockingTask) || isExporting || submittingDocumentAdjustment,
-        tooltip: canAdjustDocument ? '提交整本投标文件的调整要求' : '完成正文生成后可启用整本 AI 调整',
+        disabled: !canAdjustDocument || (Boolean(exportBlockingTask) && !documentTaskRunning) || isExporting || submittingDocumentAdjustment,
+        tooltip: documentTaskRunning ? '查看调整记录' : canAdjustDocument ? '提交整本投标文件的调整要求' : '完成正文生成后可启用整本 AI 调整',
         onClick: () => setDocumentAdjustmentDialog({ requirement: '' }),
       }] : []),
       {
@@ -1635,7 +1646,11 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           documentAdjustmentTask={documentTask}
           onResumeDocumentAdjustment={() => void submitDocumentAdjustment(true)}
           onDownloadAdjustedWord={() => void downloadAdjustedWord()}
-          onDocumentAdjustmentStarted={task => applyDocumentAdjustment({ bidDocumentAdjustmentTask: task, documentAdjustmentEnabled: true })}
+          onDocumentAdjustmentStarted={(task, history) => applyDocumentAdjustment({
+            bidDocumentAdjustmentTask: task,
+            documentAdjustmentEnabled: true,
+            documentAdjustmentHistory: history,
+          })}
           sectionAdjustmentBlocked={Boolean(exportBlockingTask) || isExporting}
           onSectionAdjustmentStarted={acceptSectionAdjustmentStart}
           sectionRepairRequest={sectionRepairRequest}
@@ -1721,14 +1736,14 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         title={documentAdjustmentDialog?.failureId ? 'AI 修复 Word 导出' : state.documentAdjustmentEnabled ? '整本投标文件 AI 调整' : '启用整本 AI 调整'}
         description={documentAdjustmentDialog?.failureId
           ? '程序将根据刚才的失败记录修复，并按原配置复核整本 Word。'
-          : state.documentAdjustmentEnabled ? '请描述需要调整的章节和内容。' : '启用后，通过 AI 调整当前投标文件。需要重新生成正文时，可在正文页重置。'}
-        cardClassName="content-regenerate-card"
+          : documentTaskRunning ? '当前调整结束后可提交新的要求。' : state.documentAdjustmentEnabled ? '请描述需要调整的章节和内容。' : '启用后，通过 AI 调整当前投标文件。需要重新生成正文时，可在正文页重置。'}
+        cardClassName="content-regenerate-card document-adjustment-dialog"
         preventClose={submittingDocumentAdjustment}
         actions={(
           <>
             <button type="button" className="secondary-action" disabled={submittingDocumentAdjustment} onClick={() => setDocumentAdjustmentDialog(null)}>取消</button>
             <button type="button" className="primary-action"
-              disabled={submittingDocumentAdjustment || (!documentAdjustmentDialog?.failureId && Boolean(state.documentAdjustmentEnabled) && !documentAdjustmentDialog?.requirement?.trim())}
+              disabled={submittingDocumentAdjustment || documentTaskRunning || (!documentAdjustmentDialog?.failureId && Boolean(state.documentAdjustmentEnabled) && !documentAdjustmentDialog?.requirement?.trim())}
               onClick={() => void submitDocumentAdjustment()}
             >{submittingDocumentAdjustment ? '提交中…' : documentAdjustmentDialog?.failureId ? '确认并修复' : state.documentAdjustmentEnabled ? '开始调整' : '确认启用'}</button>
           </>
@@ -1736,9 +1751,28 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       >
         {state.documentAdjustmentEnabled && !documentAdjustmentDialog?.failureId && (
           <textarea aria-label="整本调整要求" placeholder="例如，统一两处交付周期，补充质量回访措施。"
-            value={documentAdjustmentDialog?.requirement || ''} maxLength={8000} disabled={submittingDocumentAdjustment}
+            value={documentAdjustmentDialog?.requirement || ''} maxLength={8000} disabled={submittingDocumentAdjustment || documentTaskRunning}
             onChange={event => setDocumentAdjustmentDialog({ requirement: event.target.value })}
           />
+        )}
+        {documentAdjustmentHistory.length > 0 && (
+          <section className="document-adjustment-history" aria-labelledby="document-adjustment-history-title">
+            <h3 id="document-adjustment-history-title">调整记录</h3>
+            <ul tabIndex={0} aria-label="调整记录列表">
+              {documentAdjustmentHistory.map(record => (
+                <li key={record.taskId}>
+                  <div>
+                    <strong>{documentAdjustmentStatusLabels[record.status]}</strong>
+                    {record.timestamp && (
+                      <time dateTime={record.timestamp}>{new Date(record.timestamp).toLocaleString('zh-CN', { hour12: false })}</time>
+                    )}
+                  </div>
+                  <p>{record.requirement}</p>
+                  <p>{record.summary}</p>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
       </AppDialog>
 

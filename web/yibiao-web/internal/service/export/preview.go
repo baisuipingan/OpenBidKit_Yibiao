@@ -27,7 +27,7 @@ func (s *Service) PreviewSection(ctx context.Context, scope storage.Scope, nodeI
 	defer os.RemoveAll(local)
 
 	files := s.stageProjectFigures(ctx, Request{TenantID: scope.TenantID, ProjectID: scope.ProjectID}, stats.AssetRefs, local)
-	data, _, err := s.renderDocx(ctx, html, format, false, openxml.ExecuteOptions{JobFiles: files}, nil, "")
+	data, _, err := s.renderDocx(ctx, html, format, false, openxml.ExecuteOptions{JobFiles: files}, documentRenderInput{})
 	if err == nil && len(data) == 0 {
 		return nil, fmt.Errorf("生成的预览文档为空")
 	}

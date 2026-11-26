@@ -79,6 +79,19 @@ export function getProjectId(): string {
 
 export function setProjectId(id: string) {
   localStorage.setItem(PROJECT_KEY, id);
+  window.dispatchEvent(new Event('yibiao:project-changed'));
+}
+
+export function onWebProjectChange(listener: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === PROJECT_KEY || event.key === null) listener();
+  };
+  window.addEventListener('yibiao:project-changed', listener);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener('yibiao:project-changed', listener);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 /**
@@ -197,6 +210,7 @@ export async function ensureProjectValid(): Promise<string> {
 export function clearProject() {
   localStorage.removeItem(PROJECT_KEY);
   projectReady = null;
+  window.dispatchEvent(new Event('yibiao:project-changed'));
 }
 
 // ---------- HTTP 基础 ----------
@@ -572,6 +586,19 @@ export function onWebEventReconnect(listener: () => void): () => void {
 
 export function loadWebTechnicalPlan<T>(projectId: string, signal: AbortSignal): Promise<T> {
   return request<T>('/technical-plan/load-state', {}, { projectId, signal });
+}
+
+export interface WebProjectTaskStatus {
+  taskId: string;
+  type: string;
+  status: string;
+  progress?: number;
+  phase?: string;
+  phaseProgress?: number;
+}
+
+export function loadWebProjectTasks(projectId: string, signal: AbortSignal) {
+  return request<WebProjectTaskStatus[]>('/tasks/project-status', {}, { projectId, signal });
 }
 
 function topicKey(topic: string) {

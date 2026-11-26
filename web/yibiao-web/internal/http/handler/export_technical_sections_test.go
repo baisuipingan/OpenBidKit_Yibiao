@@ -105,6 +105,13 @@ func TestTechnicalWordUsesOutlinePlaceholdersAndSelectedPreviewTemplate(t *testi
 	defer word.Close()
 	exports := export.NewService(word, assets, t.TempDir(), log)
 	handler := NewExport(exports, plan, queries)
+	tasks := NewTask(nil, nil, nil, nil, nil, nil, nil, nil)
+	handler.SetTasks(tasks)
+	var otherProject string
+	if err := pool.QueryRow(ctx, "INSERT INTO projects (tenant_id,name) VALUES ($1,'Other active bid') RETURNING id", tenant).Scan(&otherProject); err != nil {
+		t.Fatal(err)
+	}
+	tasks.track("other-outline", "outline-generation", bidScopeKey{tenant, otherProject})
 	sampleID := uuid.NewString()
 	tocID := uuid.NewString()
 	template := json.RawMessage(`{"page":{"paper_size":"A4","orientation":"landscape"},
@@ -174,6 +181,15 @@ func TestTechnicalWordUsesOutlinePlaceholdersAndSelectedPreviewTemplate(t *testi
 	}
 
 	var output wordExportResponse
+	tasks.track("same-outline", "outline-generation", bidScopeKey{tenant, project})
+	blocked := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/export/word", strings.NewReader("{}"))
+	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	e.ServeHTTP(blocked, request)
+	if blocked.Code != http.StatusConflict || !strings.Contains(blocked.Body.String(), "TASK_RUNNING") {
+		t.Fatalf("same project should block export, got %d: %s", blocked.Code, blocked.Body)
+	}
+	tasks.MarkDone("same-outline", "success")
 	call("/export/word", "{}", &output)
 	reader, _, err := assets.GetByID(ctx, tenant, output.AssetID)
 	if err != nil {

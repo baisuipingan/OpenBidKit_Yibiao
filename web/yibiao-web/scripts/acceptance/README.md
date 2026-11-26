@@ -2,7 +2,7 @@
 
 ## 真实模型验收
 
-运行环境需要 Docker Compose、Python 3.9 以上和 OpenSSL。使用独立的模型测试配置文件。桌面仓库约定使用 `.env.test` 的 `TEXT_BASE_URL`、`TEXT_MODEL_NAME` 和 `TEXT_API_KEY`，并要求测试专用密钥。这个验收只接收已批准的 `https://jlaudeapi.com/v1` 和 `deepseek-flash`。测试凭据由运行者提供。
+运行环境需要 Docker Compose、Python 3.9 以上和 OpenSSL。模型由运行者提供的专用测试配置指定。沿用桌面仓库的 `.env.test` 字段 `TEXT_BASE_URL`、`TEXT_MODEL_NAME` 和 `TEXT_API_KEY`。配置中的地址须为兼容 OpenAI 的 HTTPS API，生成素材由脚本合成，密钥只写入本次隔离部署。
 
 ```sh
 ./run.sh "/path/to/openbidkit-web-migration" "/path/to/.env.test" "/path/to/output" all

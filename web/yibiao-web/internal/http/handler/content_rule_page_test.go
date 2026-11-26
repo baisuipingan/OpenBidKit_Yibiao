@@ -122,17 +122,26 @@ func testContentRulePages(t *testing.T, dsn, binary string, mixed, pause, failur
 	if err != nil || len(input.Tables) != 1 {
 		t.Fatalf("expected one rule table in prepared fixture: %+v %v", input, err)
 	}
-	var column int
-	found := false
-	for _, cell := range input.Tables[0].Rows[1].Cells {
+	_, oldPrompt, found := strings.Cut(input.Prompt, "编制投标文件中的规则清单表。")
+	if !found || input.Fingerprint() != storage.HashBytes([]byte("编制投标文件中的规则清单表。"+oldPrompt)) {
+		t.Fatal("the updated model instructions changed persisted rule inputs")
+	}
+	column, quoteColumn := -1, -1
+	for i, cell := range input.Tables[0].Rows[1].Cells {
 		if len(cell.Rule) > 0 {
-			column, found = cell.Column, true
+			header := input.Tables[0].Rows[0].Cells[i].Text
+			switch {
+			case strings.Contains(header, "响应"):
+				column = cell.Column
+			case strings.Contains(header, "报价"):
+				quoteColumn = cell.Column
+			}
 		}
 	}
-	if !found {
-		t.Fatal("missing rule field")
+	if column < 0 || quoteColumn < 0 {
+		t.Fatalf("missing rule fields: %+v", input.Tables)
 	}
-	tableResult := fmt.Sprintf(`{"tables":[{"id":"T1","rows":[{"from":2,"cells":[{"column":%d,"value":"依据现场验收，见 {{页码:1}}"}]}]}]}`, column)
+	tableResult := fmt.Sprintf(`{"tables":[{"id":"T1","rows":[{"from":1},{"from":2,"cells":[{"column":%d,"value":"依据现场验收，见 {{页码:1}}"},{"column":%d,"value":"999321.88 元"}]}]}]}`, column, quoteColumn)
 	review, err := plan.BusinessFillReview(ctx, tenant, project)
 	if err != nil {
 		t.Fatal(err)
@@ -370,6 +379,8 @@ func testContentRulePages(t *testing.T, dsn, binary string, mixed, pause, failur
 		waitFor("running", "running")
 		modelAnswer <- tableResult
 	} else if failure {
+		modelAnswer <- fmt.Sprintf(`{"tables":[{"id":"T1","rows":[{"from":2,"cells":[{"column":%d,"value":"999321.88 元"}]}]}]}`, quoteColumn)
+		awaitModel()
 		modelAnswer <- "fail"
 		waitFor("running", "error")
 		confirm()
@@ -409,9 +420,10 @@ func testContentRulePages(t *testing.T, dsn, binary string, mixed, pause, failur
 		}
 	}
 	ruleWord, err := plan.PreviewBusinessChapter(ctx, client, tenant, project, ruleID)
-	if err != nil || !strings.Contains(rulePageWordXML(t, ruleWord), "依据现场验收") ||
-		!strings.Contains(rulePageWordXML(t, ruleWord), "商务承诺") {
-		t.Fatalf("expected rendered rule value and page-reference title, err=%v XML=%s", err, rulePageWordXML(t, ruleWord))
+	ruleXML := rulePageWordXML(t, ruleWord)
+	if err != nil || !strings.Contains(ruleXML, "依据现场验收") || !strings.Contains(ruleXML, "商务承诺") ||
+		!strings.Contains(ruleXML, "【待填写：报价金额由投标人填写】") || strings.Contains(ruleXML, "999321.88") {
+		t.Fatalf("expected rendered rule value, page-reference title and manual quotation, err=%v XML=%s", err, ruleXML)
 	}
 	businessWord, err := plan.PreviewBusinessChapter(ctx, client, tenant, project, businessID)
 	if err != nil || !strings.Contains(rulePageWordXML(t, businessWord), confirmedValue) {
@@ -484,9 +496,9 @@ func rulePageTenderFixture(t *testing.T) []byte {
 <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>商务承诺</w:t></w:r></w:p>
 <w:p><w:r><w:t>项目名称：________</w:t></w:r></w:p>
 <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>条款响应表</w:t></w:r></w:p>
-<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="4000"/></w:tblGrid>
-<w:tr><w:tc><w:p><w:r><w:t>采购要求</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>响应情况</w:t></w:r></w:p></w:tc></w:tr>
-<w:tr><w:tc><w:p><w:r><w:t>须现场验收</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>
+<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="4000"/><w:gridCol w:w="2000"/></w:tblGrid>
+<w:tr><w:tc><w:p><w:r><w:t>采购要求</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>响应情况</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>报价金额（元）</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>须现场验收</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>
 </w:tbl><w:sectPr/></w:body></w:document>`,
 	}
 	var buffer bytes.Buffer

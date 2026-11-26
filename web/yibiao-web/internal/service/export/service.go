@@ -83,6 +83,7 @@ type Request struct {
 	Format           json.RawMessage
 	SampleHTML       string
 	BusinessTemplate *BusinessTemplate
+	Feasibility      *FeasibilityReport
 	FigureData       map[string][]byte
 	// TemplatePath 导出模板路径（.docx）。
 	// 为空时用内置的空模板。
@@ -153,7 +154,7 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 	}
 	switch {
 	case req.SampleHTML != "":
-		data, result, err = s.renderDocx(ctx, html, req.Format, false, openxml.ExecuteOptions{JobFiles: s.sampleAssets()}, nil, "")
+		data, result, err = s.renderDocx(ctx, html, req.Format, false, openxml.ExecuteOptions{JobFiles: s.sampleAssets()}, documentRenderInput{})
 	case req.TemplatePath != "" || (req.TargetID != "" && req.TargetID != "technical-plan"):
 		data, result, err = s.exportLegacy(ctx, req, html, stats)
 	default:

@@ -55,6 +55,7 @@ func NewTechnicalPlan(svc *service.TechnicalPlanService, uploadSvc *upload.Servi
 // Register 注册路由。已登录 + 项目作用域。
 func (h *TechnicalPlan) Register(g *echo.Group) {
 	g.POST("/technical-plan/load-state", h.LoadState)
+	g.POST("/tasks/project-status", h.ProjectTaskStatus)
 	g.POST("/technical-plan/update-step", h.UpdateStep)
 	g.POST("/technical-plan/import-tender-document", h.ImportTenderDocument)
 	g.POST("/technical-plan/read-tender-markdown", h.ReadTenderMarkdown)
@@ -64,6 +65,20 @@ func (h *TechnicalPlan) Register(g *echo.Group) {
 	g.POST("/technical-plan/save-section-content", h.SaveSectionContent)
 	g.POST("/technical-plan/save-reference-knowledge", h.SaveReferenceKnowledge)
 	h.registerExtraRoutes(g)
+}
+
+func (h *TechnicalPlan) ProjectTaskStatus(c echo.Context) error {
+	tenant, _ := identity(c)
+	project, err := projectID(c)
+	if err != nil {
+		return err
+	}
+	tasks, err := h.svc.ProjectTaskStatuses(c.Request().Context(), tenant, project)
+	if err != nil {
+		return err
+	}
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return httpx.OK(c, tasks)
 }
 
 // LoadState 对应 bridge 的 technicalPlan.loadState()。

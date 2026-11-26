@@ -565,6 +565,14 @@ export interface DocumentAdjustmentTask extends BackgroundTaskState {
   };
 }
 
+export interface DocumentAdjustmentRecord {
+  taskId: string;
+  requirement: string;
+  status: 'running' | 'success' | 'error' | 'interrupted';
+  summary: string;
+  timestamp?: string;
+}
+
 export interface TechnicalPlanState {
   step: TechnicalPlanStep;
   tenderFile: TechnicalPlanTenderFile | null;
@@ -601,6 +609,7 @@ export interface TechnicalPlanState {
   sectionAdjustmentTask?: SectionAdjustmentTask;
   documentAdjustmentEnabled?: boolean;
   bidDocumentAdjustmentTask?: DocumentAdjustmentTask;
+  documentAdjustmentHistory?: DocumentAdjustmentRecord[];
   exportTemplateId: string;
   exportTemplateScope: ExportTemplateScope;
   contentGenerationOptions?: ContentGenerationOptions;
