@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.44-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.45-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -100,7 +100,8 @@ flowchart LR
 - 隔离环境用真实 Pi、模拟模型和 C# 助手验证嵌套原方案的导入、范围还原、正文保存、Word 导出和分页 PDF。三张原图在 Word 中保留内外表位置和字节，PDF 两页 A4 的文字及原图像素一致。样本预置正文目标，模型按原位输出表格。[嵌套原方案端到端](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/嵌套原方案导入导出/验收记录.md>)
 - `0.1.44-web` 公网 Chrome 通过整本 Word、目录跳转、PDF 下载、更新日志、源码下载和退出。使用同一 PDF 复测本地 Chrome 打印，三页 A4 文字和渲染像素一致。下载源码 SHA-256 为 `bd01f37b460b97fd0dcd5852f9e1683aab75e6a1d2dfa24ae11eb54a0d46175a`。独立入口发布前备份完成，原服务两个端口仍监听。[公网回归与打印样本](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.44公网>)
 - `0.1.45-web` 导出整本时清除商务模版中的未填签章占位。合成样本从导入到 Word、PDF，通过真实助手核对签章留白、原样式和已录入签章、普通字段占位以及待填项数量，商务章节预览前后一致。[签章留白验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/商务签章导出/验收记录.md>)
-- `0.1.45-web` 汇总整本 Word 预检的无效正文。错误提示显示问题章节数和前几条原因，修复任务读取完整有序清单。隔离 API 和 PostgreSQL 验证整本和仅技术内容两种模板范围，并在手动修复入口保留第一个问题小节的定位。
+- `0.1.45-web` 汇总整本 Word 预检的无效正文。错误提示显示问题章节数和前几条原因，修复任务读取完整有序清单。隔离 API 和 PostgreSQL 验证整本和仅技术内容两种模板范围。Chrome 验证手动和 AI 修复两种入口，实际修复工作区保存两处问题及原小节定位，模拟侧车在模型启动前结束。[多小节预检验收](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/Word转换诊断/多小节预检/验收记录.md>)
+- `0.1.45-web` 公网 Chrome 验证版本、Word、目录第 1 页跳至第 3 页、PDF 下载、源码和退出。用同一 PDF 复测 Chrome 打印，三页 A4 的中文文本和渲染像素一致。源码 SHA-256 为 `5880d0976caf0085298a4e2ce1eedacc1168e6dfe4decdee726c6ccb21e7187f`。发布前已备份独立部署，原端口 `5180/8090` 保持监听。[公网验收与打印样本](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.45公网>)
 
 ### 试用步骤
 
