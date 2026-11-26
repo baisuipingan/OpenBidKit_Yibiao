@@ -169,6 +169,7 @@ static class RestrictedHtmlDocumentRenderer
         var blockCount = 0;
         var index = 0;
         TocState? toc = null;
+        var hasTemplatePage = false;
         var anchorId = PageReferenceBuilder.FirstBookmarkId;
         string NextAnchorId() => (anchorId++).ToString(CultureInfo.InvariantCulture);
         while (index < ranges.Count)
@@ -181,8 +182,9 @@ static class RestrictedHtmlDocumentRenderer
                     .Any(item => item.GetAttribute("data-yb-export-template") == "true")
                 : pageKind == "true";
             var pageFormat = pageTemplate ? format : basic;
-            var firstPageDifferent = result.Count == 0 && feasibility?.IncludeCover == true
-                && format.Bool(page, "first_page_different", false);
+            // 首页不同属于第一个套用排版模版的页面组。AI 样式范围前面的商务页和目录不占用它。
+            var firstPageDifferent = pageTemplate && !hasTemplatePage && format.Bool(page, "first_page_different", false);
+            hasTemplatePage |= pageTemplate;
             var section = CreateSectionProperties(mainPart, pageFormat, pageTemplate ? chrome : ChromeAssets.Empty, firstPageDifferent);
             if (businessPage)
             {

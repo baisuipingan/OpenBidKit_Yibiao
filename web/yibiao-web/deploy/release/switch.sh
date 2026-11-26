@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=/opt/openbidkit-web-migration
-release="$root/releases/0.1.35-web"
+release="$root/releases/0.1.36-web"
 site=/opt/1panel/www/openbidkit-web-migration
 api=openbidkit-migration-api
 agent=openbidkit-migration-agent
@@ -34,12 +34,14 @@ case "${1:-}" in
     test "$active" = 0
     test -s "$release/render/src/word-layout.js"
     test -s "$release/render/src/index.mjs"
+    test -s "$release/render/src/word-chrome.mjs"
+    test -s "$release/render/src/chrome/index.mjs"
     rollback() { bash "$0" rollback; }
     trap rollback ERR
-    docker rename "$api" "$api-pre0350"
-    docker rename "$agent" "$agent-pre0350"
-    docker rename "$render" "$render-pre0350"
-    docker stop "$api-pre0350" "$agent-pre0350" "$render-pre0350" >/dev/null
+    docker rename "$api" "$api-pre0360"
+    docker rename "$agent" "$agent-pre0360"
+    docker rename "$render" "$render-pre0360"
+    docker stop "$api-pre0360" "$agent-pre0360" "$render-pre0360" >/dev/null
     docker run -d --name "$render" --network openbidkit-migration --network-alias render \
       --restart unless-stopped --log-driver json-file --log-opt max-size=20m --log-opt max-file=4 --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
       --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --init \
@@ -78,16 +80,16 @@ case "${1:-}" in
   publish)
     curl -fsS http://127.0.0.1:18453/health/ready >/dev/null
     docker exec "$api" curl -fsS --max-time 3 http://agent:7070/health >/dev/null
-    install -m 644 "$release/dist/index.html" "$site/.index-0350.html"
-    mv "$site/.index-0350.html" "$site/index.html"
+    install -m 644 "$release/dist/index.html" "$site/.index-0360.html"
+    mv "$site/.index-0360.html" "$site/index.html"
     ;;
   rollback)
     for service in "$render" "$agent" "$api"; do
-      if docker container inspect "$service-pre0350" >/dev/null 2>&1; then
+      if docker container inspect "$service-pre0360" >/dev/null 2>&1; then
         if docker container inspect "$service" >/dev/null 2>&1; then
           docker rm -f "$service" >/dev/null
         fi
-        docker rename "$service-pre0350" "$service"
+        docker rename "$service-pre0360" "$service"
         docker start "$service" >/dev/null
       fi
     done

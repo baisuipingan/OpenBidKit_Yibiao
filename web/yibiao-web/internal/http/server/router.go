@@ -172,6 +172,9 @@ func New(d Deps) *echo.Echo {
 		renderClient = render.NewClient(d.Config.Render.BaseURL, d.Config.Agent.InternalToken)
 		d.Logger.Info("渲染服务已配置", slog.String("url", d.Config.Render.BaseURL))
 	}
+	if exportSvc != nil {
+		exportSvc.SetWordChromeRenderer(renderClient)
+	}
 
 	// Agent 业务工具注册表
 	toolReg := agenttool.NewRegistry(

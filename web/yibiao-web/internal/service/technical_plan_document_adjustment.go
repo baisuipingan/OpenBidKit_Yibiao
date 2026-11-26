@@ -142,15 +142,7 @@ func (s *TechnicalPlanService) CaptureDocumentExportFailure(ctx context.Context,
 		return nil, err
 	}
 	failure.ID, failure.SourceHash, failure.Time = uuid.NewString(), DocumentAdjustmentSourceHash(state), time.Now().UTC()
-	const maxMarkup = 1 << 20
-	if len(failure.Markup) > maxMarkup {
-		failure.Markup = ""
-	}
-	stored := struct {
-		DocumentExportFailure
-		AssembledHTML string `json:"assembledHtml,omitempty"`
-	}{failure, failure.Markup}
-	raw, err := json.Marshal(stored)
+	raw, err := encodeDocumentExportFailure(&failure)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +151,46 @@ UPDATE technical_plan_meta
 SET extra = jsonb_set(extra, '{documentExportFailure}', $3::jsonb, true)
 WHERE tenant_id = $1 AND project_id = $2`, tid, pid, raw)
 	return &failure, err
+}
+
+// RefreshDocumentExportFailure records the latest replay failure for the same
+// running repair, without changing what document or format may be replayed.
+func (s *TechnicalPlanService) RefreshDocumentExportFailure(ctx context.Context, tenant, project, taskID string, original DocumentExportFailure, failure DocumentExportFailure) (*DocumentExportFailure, error) {
+	tid, pid, err := s.resolve(tenant, project)
+	if err != nil {
+		return nil, err
+	}
+	failure.ID, failure.SourceHash, failure.Time = original.ID, original.SourceHash, time.Now().UTC()
+	failure.Format, failure.Scope = original.Format, original.Scope
+	raw, err := encodeDocumentExportFailure(&failure)
+	if err != nil {
+		return nil, err
+	}
+	tag, err := s.pool.Exec(ctx, `
+UPDATE technical_plan_meta
+SET extra = jsonb_set(extra, '{documentExportFailure}', $5::jsonb)
+WHERE tenant_id = $1 AND project_id = $2
+  AND extra #>> '{bidDocumentAdjustmentTask,task_id}' = $3
+  AND extra #>> '{bidDocumentAdjustmentTask,status}' = 'running'
+  AND extra #>> '{documentExportFailure,id}' = $4`, tid, pid, taskID, original.ID, raw)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, ErrDocumentAdjustmentStale
+	}
+	return &failure, nil
+}
+
+func encodeDocumentExportFailure(failure *DocumentExportFailure) ([]byte, error) {
+	const maxMarkup = 1 << 20
+	if len(failure.Markup) > maxMarkup {
+		failure.Markup = ""
+	}
+	return json.Marshal(struct {
+		DocumentExportFailure
+		AssembledHTML string `json:"assembledHtml,omitempty"`
+	}{*failure, failure.Markup})
 }
 
 func (s *TechnicalPlanService) DocumentExportFailure(ctx context.Context, tenant, project, failureID string, state *PlanState) (*DocumentExportFailure, error) {

@@ -86,6 +86,7 @@ RUN npm ci --omit=dev --no-audit --no-fund \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=frontend-build /src/client/node_modules/mermaid/dist/mermaid.min.js /opt/yibiao/mermaid.min.js
 COPY yibiao-web/sidecars/render/src ./src
+COPY client/electron/shared/chrome ./src/chrome
 COPY --from=frontend-build /tmp/yibiao-word-layout.js ./src/word-layout.js
 COPY --chmod=755 yibiao-web/deploy/entrypoint.web.sh /usr/local/bin/yibiao-entrypoint
 USER node

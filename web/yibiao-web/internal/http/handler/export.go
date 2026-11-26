@@ -16,7 +16,6 @@ import (
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/export"
-	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/store"
 )
 
@@ -167,27 +166,8 @@ func (h *Export) ExportWord(c echo.Context) error {
 
 	result, err := h.svc.ExportWord(c.Request().Context(), exportReq)
 	if err != nil {
-		var invalidBody *export.InvalidSectionBodyError
-		sectionID := ""
-		if errors.As(err, &invalidBody) {
-			sectionID = invalidBody.SectionID
-		}
 		if plan != nil && c.Request().Context().Err() == nil {
-			format := exportReq.Format
-			if len(format) == 0 {
-				format = json.RawMessage("{}")
-			}
-			snapshot := service.DocumentExportFailure{Message: err.Error(), SectionID: sectionID, Scope: plan.ExportTemplateScope, Format: format}
-			var exportFailure *export.Failure
-			if errors.As(err, &exportFailure) {
-				snapshot.Phase, snapshot.Markup = exportFailure.Phase, exportFailure.HTML
-			}
-			var helperFailure *openxml.ActionError
-			if errors.As(err, &helperFailure) {
-				snapshot.Helper = &service.ExportHelperFailure{
-					Action: helperFailure.Action, Kind: helperFailure.Kind, Diagnostic: helperFailure.Diagnostic,
-				}
-			}
+			snapshot := documentExportFailure(err, exportReq.Format, plan.ExportTemplateScope)
 			failure, captureErr := h.planSvc.CaptureDocumentExportFailure(c.Request().Context(), tenantID, projectID, plan, snapshot)
 			if captureErr == nil {
 				message := err.Error()
@@ -203,7 +183,8 @@ func (h *Export) ExportWord(c echo.Context) error {
 				return httpx.OK(c, wordExportResponse{Success: false, Message: message, AdjustmentFailureID: failure.ID})
 			}
 		}
-		if invalidBody != nil {
+		var invalidBody *export.InvalidSectionBodyError
+		if errors.As(err, &invalidBody) {
 			return httpx.FailWithDetail(c, "INVALID_SECTION_BODY", invalidBody.Error(), map[string]string{"sectionId": invalidBody.SectionID})
 		}
 		return httpx.Fail(c, "EXPORT_FAILED", err.Error())

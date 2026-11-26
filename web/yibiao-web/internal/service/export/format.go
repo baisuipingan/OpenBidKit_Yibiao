@@ -89,6 +89,13 @@ func (s *Service) renderDocx(ctx context.Context, html string, format json.RawMe
 		"whole_document": wholeDocument,
 		"output":         output,
 	}
+	chrome, err := s.stageWordChrome(ctx, format, tmp, &opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if chrome != nil {
+		request["chrome_assets"] = chrome
+	}
 	if input.business != nil {
 		request["business_template"] = input.business
 	}

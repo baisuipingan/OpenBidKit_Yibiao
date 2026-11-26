@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -264,22 +265,8 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 		return nil, httpx.Internal(err)
 	}
 	if failure != nil {
-		failureInfo := *failure
-		if failure.Helper != nil && failure.Helper.Diagnostic != nil {
-			helper := *failure.Helper
-			files["export-failure-helper.json"], err = json.MarshalIndent(helper.Diagnostic, "", "  ")
-			if err != nil {
-				return nil, httpx.Internal(err)
-			}
-			helper.Diagnostic = nil
-			failureInfo.Helper = &helper
-		}
-		files["export-failure.json"], err = json.MarshalIndent(failureInfo, "", "  ")
-		if err != nil {
+		if err := addDocumentExportFailureFiles(files, *failure); err != nil {
 			return nil, httpx.Internal(err)
-		}
-		if failure.Markup != "" {
-			files["export-failure-assembled.html"] = []byte(failure.Markup)
 		}
 	}
 
@@ -380,6 +367,19 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 				}
 				if validationErr != nil {
 					phase("adjusting", 45, "整本 Word 复核未通过，正在继续修复")
+					if runCtx.Err() == nil {
+						snapshot := documentExportFailure(validationErr, failure.Format, failure.Scope)
+						refreshed, err := t.tpSvc.RefreshDocumentExportFailure(runCtx, tenant, project, taskID, *failure, snapshot)
+						if err == nil {
+							err = replaceDocumentExportFailureFiles(root, *refreshed)
+						}
+						if err != nil {
+							t.logger.Warn("更新整本 Word 复核诊断失败", "task_id", taskID, "error", err)
+							validationErr = fmt.Errorf("更新本轮 Word 导出诊断失败，请依据以下报错继续修复：%w", validationErr)
+						} else {
+							validationErr = fmt.Errorf("请重新读取 export-failure.json 和同目录下现有诊断文件，依据本轮复核问题继续修复：%w", validationErr)
+						}
+					}
 				}
 				return validationErr
 			},

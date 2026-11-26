@@ -20,6 +20,7 @@ import { createServer } from 'node:http';
 import { chromium } from 'playwright';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { renderWordChrome } from './word-chrome.mjs';
 
 const PORT = Number(process.env.RENDER_PORT || 7071);
 const HOST = process.env.RENDER_HOST || '127.0.0.1';
@@ -348,6 +349,21 @@ const server = createServer(async (req, res) => {
 
     if (!authorized(req)) {
       return json(res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: '内部令牌无效' } });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/render/word-chrome') {
+      const { page } = await readBody(req);
+      if (!page || typeof page !== 'object' || Array.isArray(page)) {
+        return json(res, 400, { ok: false, error: { code: 'INVALID_ARGUMENT', message: '缺少页眉页脚配置' } });
+      }
+      await acquire();
+      try {
+        if (res.destroyed) return;
+        const out = await renderWordChrome(page, renderHTML);
+        return json(res, 200, { ok: true, data: out });
+      } finally {
+        release();
+      }
     }
 
     if (req.method === 'POST' && url.pathname === '/render/word-layout') {

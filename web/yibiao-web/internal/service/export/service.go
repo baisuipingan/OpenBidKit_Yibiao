@@ -28,16 +28,22 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
+	"github.com/patrick/yibiao-web/internal/service/render"
 	"github.com/patrick/yibiao-web/internal/service/storage"
 )
 
 // Service 处理导出。
 type Service struct {
-	openxml   *openxml.Client
-	artifacts *artifact.Service
-	log       *slog.Logger
+	openxml        *openxml.Client
+	artifacts      *artifact.Service
+	log            *slog.Logger
+	chromeRenderer *render.Client
 	// templatesDir 存放导出模板（.docx）
 	templatesDir string
+}
+
+func (s *Service) SetWordChromeRenderer(renderer *render.Client) {
+	s.chromeRenderer = renderer
 }
 
 // NewService 创建服务。

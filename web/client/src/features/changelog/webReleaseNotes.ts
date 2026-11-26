@@ -6,6 +6,14 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.36-web',
+    changes: [
+      'Word 样张、章节预览和整本导出应用模板的装饰页眉页脚。',
+      '整本导出按模板设置为首个适用分节使用独立首页样式。',
+      '整本 Word 修复复核再次失败时，AI 可读取最新的转换诊断和组装正文。',
+    ],
+  },
+  {
     version: '0.1.35-web',
     changes: [
       '首次打开工作台时，并发请求共用同一个默认项目。项目列表会在初始化后加载。',
