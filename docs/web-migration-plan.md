@@ -73,10 +73,11 @@ flowchart LR
 - `0.1.35-web` 公网 Chrome 再次通过技术标、商务标和整本投标三个演示的章节预览及 DOCX 下载。从本次切换前备份在无网容器恢复 14 个活动项目、检查 192 条文件记录并解包 Agent 工作区。[演示及恢复日志](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.35公网)
 - `0.1.36-web` 发布 Word 装饰页眉页脚和整本独立首页。真实 Chromium 和 OpenXmlHelper 验证模板样张、整本及仅技术内容套用模板。LibreOffice 核对整本和仅技术模式的实际页码及目录链接。连续两次真实转换失败后，Pi 读取最新诊断，第三次按原模板成功导出。公网 Chrome 通过登录、预览、下载、源码和退出。[模板及首页验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/模板范围与首页验收/验收记录.md) · [转换重试](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/Word转换诊断/retry-integration.log) · [公网验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.36公网)
 - `0.1.37-web` 发布投标和可研的整本排版预览。LibreOffice 读取本次导出的 DOCX 文件，浏览器直接查看 PDF。公网 Chrome 确认合成投标的三页预览、中文正文、表格和六个目录目标，实际点击「技术部分」跳到第 3 页。隔离测试验证另一项目无法请求该预览，且源 DOCX 字节一致。公网 Chrome 复测了源码与退出，源码 SHA-256 为 `3efd9314785bace259f8b9beb551abcc8d2ee3fd2f6f4bedcbc0c2c09b130367`。[公网预览及样本](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.37公网)
+- `0.1.37-web` 的技术标、商务标和整本投标三种演示均通过公网 Chrome 单章预览、DOCX 下载和整本 PDF 预览。隔离 Chrome 可研样本启用封面、编制说明和附表时预览四页，关闭时只显示一页正文。两组均从真实导出完成窗口打开分页预览。[三类投标](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.37公网/三类演示) · [可研验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.37公网/可研隔离验收)
 
 ### 试用步骤
 
-打开 HTTPS 工作台并登录。用左上角项目选择器选择「演示项目 · 整本投标（合成）」「演示项目 · 商务标（合成）」或「演示项目 · 技术标（合成）」。进入「内容生成 → 投标文件」，点「现场巡检方案」查看技术表格，或点「商务承诺书」查看 Word 中已回填的投标人，点「导出 Word」下载整本。三个演示使用预制的合成材料。真实模型验收从空的隔离工作区启动。
+打开 HTTPS 工作台并登录。用左上角项目选择器选择「演示项目 · 整本投标（合成）」「演示项目 · 商务标（合成）」或「演示项目 · 技术标（合成）」。进入「内容生成 → 投标文件」，点「现场巡检方案」查看技术表格，或点「商务承诺书」查看 Word 中已回填的投标人。点「导出 Word」下载整本，在完成窗口点「预览整本排版」，用目录跳转和翻页核对同一份文件。三个演示使用预制的合成材料。真实模型验收从空的隔离工作区启动。
 
 | 继续验收的项目 | 通过条件 |
 | --- | --- |
@@ -102,7 +103,7 @@ Go 路径使用同源 `/api` 前缀。下表的「公网」指浏览器在独立
 | 商务模板、字段确认、规则表 | 正文商务复核，`/technical-plan/get-business-fill-review`、`/tasks/confirm-business-fill-review`、`/tasks/start-rule-page-compile` | 纯商务和混合标通过真实模型字段复核及规则表编制。独立样本验证资信附件、规则表增行、报价留给投标人、暂停续跑和失败单独重试。 |
 | 整本、单节 AI 调整及导出修复 | 正文「整本 AI 调整」，`/technical-plan/enable-document-adjustment`、`/tasks/start-bid-document-adjustment` | 隔离浏览器验证多章改动和保留未选章节，以及持续对话、刷新恢复和项目隔离。隔离 API 验证同配置重试、商务字段和目录改动后重编规则。`0.1.27-web` 增加普通商务段落和三种配图。 |
 | 单节 Word 预览与整本导出 | 正文「查看 Word」「导出 Word」和导出完成后的「预览整本排版」，`/technical-plan/preview-content-word`、`/export/word`、`/export/preview-word-pdf` | 公网三类演示的章节预览和浏览器下载均通过，整本样本的服务端分页、中文正文与目录跳转已在浏览器通过。隔离 DOCX 样本核对插图、附表、目录域及指定页码。继续核验复杂底稿组合。 |
-| 可研报告 | 内容生成 → 可行性研究报告，`/feasibility-report/load-state`、`/tasks/start-feasibility-content` | 隔离浏览器覆盖导入、目录、参数、审校、续写、编辑和 Word 下载。继续用真实模型完成可研样本。 |
+| 可研报告 | 内容生成 → 可行性研究报告，`/feasibility-report/load-state`、`/tasks/start-feasibility-content` | 隔离浏览器覆盖导入、目录、参数、审校、续写、编辑、Word 下载和整本分页预览。继续用真实模型完成可研样本。 |
 | 模板设置 | 模板设置，`/templates/list`、`/templates/duplicate`、`/templates/render-preview` | 隔离验证内置复制、编辑、设默认、删除、真实服务器字体、样张和导出。全文和仅技术内容套用模板已核对首个适用分节、页眉页脚和目录缓存。 |
 | 文档知识库、资信库 | 知识库和资信库，`/knowledge-base/upload-documents`、`/knowledge-base/search`、`/credential-library/load` | 隔离 Chrome 验证文件夹新建、改名、拖拽排序、刷新、删除，以及文档解析、移动和中文搜索。所选资料在生成上下文只出现一次，未选资料未进入上下文，使用模拟模型。资信附件原图写入商务 Word，暗标检查命中资信库中的公司名。真实模型引用待验。[知识与资信验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/知识与资信验收) |
 | 查重、废标、暗标 | 标书检查，`/duplicate-check/analyze`、`/rejection-check/start-check`、`/blind-check/start-check` | 隔离浏览器及真实文档夹具验证查重和检查报告、暗标修复下载。AI 复核用模拟服务。 |
