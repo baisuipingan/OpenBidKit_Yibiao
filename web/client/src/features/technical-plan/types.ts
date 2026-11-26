@@ -573,6 +573,18 @@ export interface DocumentAdjustmentRecord {
   timestamp?: string;
 }
 
+export interface DocumentAdjustmentTurn {
+  taskId: string;
+  origin: 'user' | 'export';
+  requirement: string;
+  status: DocumentAdjustmentRecord['status'];
+  reply: string;
+  timestamp?: string;
+  sectionIds?: string[];
+  exportVerified?: boolean;
+  retryOfTaskId?: string;
+}
+
 export interface TechnicalPlanState {
   step: TechnicalPlanStep;
   tenderFile: TechnicalPlanTenderFile | null;
@@ -610,6 +622,7 @@ export interface TechnicalPlanState {
   documentAdjustmentEnabled?: boolean;
   bidDocumentAdjustmentTask?: DocumentAdjustmentTask;
   documentAdjustmentHistory?: DocumentAdjustmentRecord[];
+  documentAdjustmentConversation?: DocumentAdjustmentTurn[];
   exportTemplateId: string;
   exportTemplateScope: ExportTemplateScope;
   contentGenerationOptions?: ContentGenerationOptions;

@@ -175,6 +175,7 @@ static class ExtractChaptersAction
 
                 // 投标模版不保留招标原件的批注：清空壳文档时批注条目已随标记删除，再去掉各章带进来的批注标记，避免引用指向不存在的批注。
                 WordStructure.RemoveAllComments(destPart);
+                WordStructure.EnsureTableProperties(destBody);
                 destPart.Document.Save();
                 var chapterRangeFile = new TemplateChapterRangeFile { Chapters = chapterRanges };
                 File.WriteAllText(

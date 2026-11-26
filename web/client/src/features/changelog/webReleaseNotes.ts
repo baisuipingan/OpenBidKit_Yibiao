@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.34-web',
+    changes: [
+      '整本 AI 调整可在对话中连续提交要求，刷新后可查看当前项目的调整过程和结果。',
+      '商务 Word 回填保留横向合并行和承载内嵌表格的行，兼容缺少表格属性的旧底稿。',
+    ],
+  },
+  {
     version: '0.1.33-web',
     changes: [
       '规则表按商务或技术依据筛选评分资料，缺少相应资料时查阅招标原文。',

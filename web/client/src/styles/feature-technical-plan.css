@@ -1522,59 +1522,73 @@
   opacity: 0.55;
 }
 
+.document-adjustment-dialog {
+  width: min(640px, calc(100vw - 24px));
+  max-height: min(760px, calc(100dvh - 24px));
+}
+
 .document-adjustment-dialog > textarea {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-height: 80px;
+  max-height: 22dvh;
 }
 
-.document-adjustment-history {
+.document-adjustment-conversation {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 8px;
+  gap: 16px;
   min-height: 0;
-}
-
-.document-adjustment-history h3 {
   margin: 0;
-  font-size: 14px;
-}
-
-.document-adjustment-history ul {
-  display: grid;
-  gap: 8px;
-  max-height: 240px;
-  margin: 0;
-  padding: 2px 4px 2px 2px;
+  padding: 4px;
   overflow-y: auto;
   list-style: none;
 }
 
-.document-adjustment-history li {
+.document-adjustment-conversation li {
   display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.document-adjustment-request,
+.document-adjustment-reply {
+  display: grid;
+  justify-items: start;
   gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid var(--yb-border-soft);
+  max-width: 95%;
+  min-width: 0;
+  padding: 8px 12px;
   border-radius: var(--yb-radius-lg);
   font-size: 13px;
 }
 
-.document-adjustment-history li div {
+.document-adjustment-request {
+  justify-self: end;
+  background: var(--yb-bg);
+  border: 1px solid var(--yb-border-soft);
+}
+
+.document-adjustment-reply {
+  justify-self: start;
+  border: 1px solid var(--yb-border-soft);
+}
+
+.document-adjustment-message-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
+  gap: 2px 10px;
 }
 
-.document-adjustment-history p {
+.document-adjustment-conversation p {
   margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.document-adjustment-history time,
-.document-adjustment-history p:last-child {
+.document-adjustment-message-meta time,
+.document-adjustment-message-meta span {
   color: var(--yb-text-soft);
+  font-size: 12px;
 }
 
 /* [3404-3927] content-generation-*-/content-outline-*-/content-reader-*-/content-status-badge/content-regenerate-popover (ContentEditPage.tsx) */

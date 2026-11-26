@@ -46,6 +46,16 @@ static class WordStructure
         return child;
     }
 
+    /// <summary>补齐 Word 表格网格之前必需的属性块，保留原有表格属性。</summary>
+    public static void EnsureTableProperties(OpenXmlElement container)
+    {
+        foreach (var table in container.Descendants<Wp.Table>())
+        {
+            if (table.GetFirstChild<Wp.TableProperties>() is null)
+                table.AddChild(new Wp.TableProperties(), throwOnError: true);
+        }
+    }
+
     /// <summary>清空容器内容：保留段落、单元格的属性元素和书签、批注范围等零宽标记，其余删除。</summary>
     public static void ClearContent(OpenXmlElement container) => RemoveCore(ClearableChildren(container), null);
 

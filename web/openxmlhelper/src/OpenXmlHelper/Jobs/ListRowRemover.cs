@@ -6,7 +6,7 @@ namespace Yibiao.OpenXmlHelper.Jobs;
 
 /// <summary>
 /// 整本导出删除清单表未使用的行（未使用由 Main 按确认弹窗的空行规则判定）。
-/// 只删整行字段都在列表中、字段以外只有序号类文字、且不参与纵向合并的行，其余行保留。
+/// 只删整行字段都在列表中、字段以外只有序号类文字、且没有合并单元格或子表格的行。
 /// </summary>
 static class ListRowRemover
 {
@@ -27,6 +27,8 @@ static class ListRowRemover
         var removed = 0;
         foreach (var row in rows)
         {
+            // 外层承载行是子表格布局的一部分，只在子表格内清理未使用的行。
+            if (row.Descendants<Wp.Table>().Any() || row.Elements<Wp.TableCell>().Any(HasMergedCell)) continue;
             var fields = row.Descendants<Wp.SdtElement>().Where(control => FieldId(control) is not null).ToList();
             if (fields.Any(control => !ids.Contains(FieldId(control)!))) continue;
             // Keep the same top-level table block when chapter ranges still refer to it.
@@ -36,12 +38,15 @@ static class ListRowRemover
             var outside = string.Concat(row.Descendants<Wp.Text>()
                 .Where(text => !text.Ancestors<Wp.SdtElement>().Any(control => FieldId(control) is not null))
                 .Select(text => text.Text));
-            if (!SerialOnly.IsMatch(outside) || row.Descendants<Wp.VerticalMerge>().Any()) continue;
+            if (!SerialOnly.IsMatch(outside)) continue;
             WordStructure.Remove(row);
             removed += 1;
         }
         return removed;
     }
+
+    static bool HasMergedCell(Wp.TableCell cell) => cell.TableCellProperties is { } properties &&
+        (properties.GridSpan?.Val?.Value > 1 || properties.HorizontalMerge is not null || properties.VerticalMerge is not null);
 
     static string? FieldId(Wp.SdtElement control)
     {

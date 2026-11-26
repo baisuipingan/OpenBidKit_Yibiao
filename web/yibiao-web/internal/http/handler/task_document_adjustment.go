@@ -28,19 +28,21 @@ func (t *Task) SetDocumentAdjustmentImages(images *image.Service) {
 	t.documentAdjustmentImages = images
 }
 
-const documentExportRepairRequirement = "修复整本 Word 导出失败并按原配置再次转换。请依据 export-failure.json 确认问题，保留无关内容、图片和表格。"
+const documentExportRepairRequirement = service.DocumentAdjustmentExportPrompt
 
 type documentAdjustmentRequest struct {
-	Requirement string   `json:"requirement"`
-	SectionIDs  []string `json:"sectionIds"`
-	Resume      bool     `json:"resume"`
+	Requirement   string   `json:"requirement"`
+	SectionIDs    []string `json:"sectionIds"`
+	Resume        bool     `json:"resume"`
+	retryOfTaskID string
 }
 
 type documentAdjustmentStart struct {
-	Success                   bool                               `json:"success"`
-	TaskID                    string                             `json:"taskId"`
-	Task                      map[string]any                     `json:"task"`
-	DocumentAdjustmentHistory []service.DocumentAdjustmentRecord `json:"documentAdjustmentHistory"`
+	Success                        bool                               `json:"success"`
+	TaskID                         string                             `json:"taskId"`
+	Task                           map[string]any                     `json:"task"`
+	DocumentAdjustmentHistory      []service.DocumentAdjustmentRecord `json:"documentAdjustmentHistory"`
+	DocumentAdjustmentConversation []service.DocumentAdjustmentTurn   `json:"documentAdjustmentConversation"`
 }
 
 func (t *Task) EnableDocumentAdjustment(c echo.Context) error {
@@ -90,6 +92,7 @@ func (t *Task) EnableDocumentAdjustment(c echo.Context) error {
 		release = nil
 		state.BidDocumentAdjustmentTask = result.Task
 		state.DocumentAdjustmentHistory = result.DocumentAdjustmentHistory
+		state.DocumentAdjustmentConversation = result.DocumentAdjustmentConversation
 	} else if err := t.tpSvc.SetDocumentAdjustmentState(ctx, tenant, project, "", true, nil); err != nil {
 		return httpx.Internal(err)
 	}
@@ -130,6 +133,7 @@ func (t *Task) StartBidDocumentAdjustment(c echo.Context) error {
 		if last["status"] != "error" && last["status"] != "interrupted" {
 			return httpx.Fail(c, "DOCUMENT_ADJUSTMENT_UNAVAILABLE", "没有可继续的调整任务")
 		}
+		req.retryOfTaskID, _ = last["task_id"].(string)
 		stats, _ := last["stats"].(map[string]any)
 		details, _ := stats["adjustment"].(map[string]any)
 		req.Requirement, _ = details["requirement"].(string)
@@ -274,13 +278,16 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 	var verified *export.Result
 	var validationErr error
 	var taskID string
+	var startedAt time.Time
+	var history []service.DocumentAdjustmentRecord
 	persisted := make(chan struct{})
 	started := false
 	tools := []string{"read", "write", "edit", "grep", "find", "ls"}
 	phase := func(phase string, progress int, message string) {
 		task := documentAdjustmentTask(taskID, "running", phase, progress, message, req, failure, nil, nil)
+		task["started_at"] = startedAt
 		if err := t.tpSvc.SetDocumentAdjustmentState(context.Background(), tenant, project, taskID, false, task); err == nil {
-			t.publishDocumentAdjustment(scope, owner, task, nil, nil)
+			t.publishDocumentAdjustment(scope, owner, task, nil, history)
 		}
 	}
 	handle, err := t.textAgent.StartTask(ctx, agent.TaskSpec{
@@ -397,7 +404,7 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 			t.MarkDone(id, task["status"].(string))
 			latest, _ := t.tpSvc.LoadState(runCtx, tenant, project)
 			if latest == nil {
-				t.publishDocumentAdjustment(scope, owner, task, nil, nil)
+				t.publishDocumentAdjustment(scope, owner, task, nil, service.ReplaceLatestDocumentAdjustment(history, task))
 			} else if latest.BidDocumentAdjustmentTask["task_id"] == id {
 				t.publishDocumentAdjustment(scope, owner, task, latest, latest.DocumentAdjustmentHistory)
 			}
@@ -409,8 +416,9 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 	}
 	taskID = handle.TaskID
 	task := documentAdjustmentTask(taskID, "running", "adjusting", 10, "正在调整投标文件", req, failure, nil, nil)
+	startedAt, _ = task["started_at"].(time.Time)
 	nextSession := &service.DocumentAdjustmentSession{ID: handle.SessionID, File: handle.SessionFile, ProviderEndpoint: endpoint}
-	history, err := t.tpSvc.StartDocumentAdjustment(ctx, tenant, project, task, nextSession)
+	history, err = t.tpSvc.StartDocumentAdjustment(ctx, tenant, project, task, nextSession)
 	if err != nil {
 		handle.Cancel()
 		close(persisted)
@@ -424,7 +432,10 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 		<-handle.Done
 		release()
 	}()
-	return &documentAdjustmentStart{Success: true, TaskID: taskID, Task: task, DocumentAdjustmentHistory: history}, nil
+	return &documentAdjustmentStart{
+		Success: true, TaskID: taskID, Task: task,
+		DocumentAdjustmentHistory: history, DocumentAdjustmentConversation: service.DocumentAdjustmentConversation(history),
+	}, nil
 }
 
 func documentAdjustmentTask(id, status, phase string, progress int, message string, req documentAdjustmentRequest, failure *service.DocumentExportFailure, candidate *service.DocumentAdjustmentCandidate, verified *export.Result) map[string]any {
@@ -433,6 +444,9 @@ func documentAdjustmentTask(id, status, phase string, progress int, message stri
 	details := map[string]any{"origin": "user", "requirement": req.Requirement, "section_ids": req.SectionIDs, "phase": phase}
 	if failure != nil {
 		details["origin"], details["failure_id"] = "export", failure.ID
+	}
+	if req.retryOfTaskID != "" {
+		details["retry_of_task_id"] = req.retryOfTaskID
 	}
 	if candidate != nil {
 		details["summary"], details["changed_node_ids"] = candidate.Summary, candidate.ChangedIDs
@@ -451,9 +465,8 @@ func documentAdjustmentTask(id, status, phase string, progress int, message stri
 
 func (t *Task) publishDocumentAdjustment(scope bidScopeKey, owner string, task map[string]any, state *service.PlanState, history []service.DocumentAdjustmentRecord) {
 	patch := map[string]any{"bidDocumentAdjustmentTask": task, "documentAdjustmentEnabled": true}
-	if history != nil {
-		patch["documentAdjustmentHistory"] = history
-	}
+	patch["documentAdjustmentHistory"] = history
+	patch["documentAdjustmentConversation"] = service.DocumentAdjustmentConversation(history)
 	if state != nil {
 		patch["outlineData"] = state.OutlineData
 		patch["contentGenerationTask"] = state.ContentGenerationTask

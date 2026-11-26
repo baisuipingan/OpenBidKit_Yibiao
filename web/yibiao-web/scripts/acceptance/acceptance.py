@@ -169,7 +169,7 @@ def fixture(mode):
     def table(rows):
         grid = '<w:tblGrid><w:gridCol w:w="4200"/><w:gridCol w:w="4200"/></w:tblGrid>'
         body = "".join("<w:tr>" + "".join("<w:tc>" + paragraph(cell) + "</w:tc>" for cell in row) + "</w:tr>" for row in rows)
-        return "<w:tbl>" + grid + body + "</w:tbl>"
+        return "<w:tbl><w:tblPr/>" + grid + body + "</w:tbl>"
 
     headings = (["目录"] if mode == "full" else []) + ([TECH] if technical else []) + ([BUSINESS, RULES] if commercial else [])
     body = paragraph(PROJECT + "招标文件", "Heading1")

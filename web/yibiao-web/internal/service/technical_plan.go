@@ -176,7 +176,8 @@ type PlanState struct {
 	RulePageCompileTask        map[string]any `json:"rulePageCompileTask,omitempty"`
 	ContentGenerationSections  map[string]any `json:"contentGenerationSections"`
 
-	DocumentAdjustmentHistory []DocumentAdjustmentRecord `json:"documentAdjustmentHistory"`
+	DocumentAdjustmentHistory      []DocumentAdjustmentRecord `json:"documentAdjustmentHistory"`
+	DocumentAdjustmentConversation []DocumentAdjustmentTurn   `json:"documentAdjustmentConversation"`
 
 	BusinessContentReview    *BusinessContentReview                   `json:"-"`
 	BusinessTemplateRevision string                                   `json:"-"`
@@ -585,6 +586,7 @@ func toPlanState(
 	applied := readAppliedOutline(meta.Extra)
 	st.OutlineWordSources = applied.WordSources
 	st.OutlineMarkdownNodes = applied.MarkdownNodes
+	st.DocumentAdjustmentConversation = DocumentAdjustmentConversation(st.DocumentAdjustmentHistory)
 	applyBusinessTemplateState(st, meta.Extra)
 	applyRulePageTaskState(st, meta.Extra)
 	return st

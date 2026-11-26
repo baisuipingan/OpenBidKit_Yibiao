@@ -185,12 +185,62 @@ func (s *TechnicalPlanService) DocumentExportFailure(ctx context.Context, tenant
 
 const documentAdjustmentHistoryLimit = 20
 
+const (
+	DocumentAdjustmentExportPrompt = "修复整本 Word 导出失败并按原配置再次转换。请依据 export-failure.json 确认问题，保留无关内容、图片和表格。"
+	documentAdjustmentExportLabel  = "修复整本 Word 导出"
+)
+
 type DocumentAdjustmentRecord struct {
-	TaskID      string `json:"taskId"`
-	Requirement string `json:"requirement"`
-	Status      string `json:"status"`
-	Summary     string `json:"summary"`
-	Timestamp   string `json:"timestamp,omitempty"`
+	TaskID         string   `json:"taskId"`
+	Origin         string   `json:"origin,omitempty"`
+	Requirement    string   `json:"requirement"`
+	Status         string   `json:"status"`
+	Summary        string   `json:"summary"`
+	Timestamp      string   `json:"timestamp,omitempty"`
+	SectionIDs     []string `json:"sectionIds,omitempty"`
+	ExportVerified bool     `json:"exportVerified,omitempty"`
+	RetryOfTaskID  string   `json:"retryOfTaskId,omitempty"`
+}
+
+type DocumentAdjustmentTurn struct {
+	TaskID         string   `json:"taskId"`
+	Origin         string   `json:"origin"`
+	Requirement    string   `json:"requirement"`
+	Status         string   `json:"status"`
+	Reply          string   `json:"reply"`
+	Timestamp      string   `json:"timestamp,omitempty"`
+	SectionIDs     []string `json:"sectionIds,omitempty"`
+	ExportVerified bool     `json:"exportVerified,omitempty"`
+	RetryOfTaskID  string   `json:"retryOfTaskId,omitempty"`
+}
+
+// DocumentAdjustmentConversation projects the bounded audit history in reading order.
+func DocumentAdjustmentConversation(history []DocumentAdjustmentRecord) []DocumentAdjustmentTurn {
+	history = history[:min(len(history), documentAdjustmentHistoryLimit)]
+	turns := make([]DocumentAdjustmentTurn, 0, len(history))
+	for i := len(history) - 1; i >= 0; i-- {
+		record := history[i]
+		origin, requirement := record.Origin, record.Requirement
+		if origin == "export" || record.ExportVerified || (origin == "" && requirement == DocumentAdjustmentExportPrompt) {
+			origin, requirement = "export", documentAdjustmentExportLabel
+		} else {
+			origin = "user"
+		}
+		turns = append(turns, DocumentAdjustmentTurn{
+			TaskID: record.TaskID, Origin: origin, Requirement: requirement, Status: record.Status,
+			Reply: record.Summary, Timestamp: record.Timestamp, SectionIDs: record.SectionIDs,
+			ExportVerified: record.ExportVerified, RetryOfTaskID: record.RetryOfTaskID,
+		})
+	}
+	return turns
+}
+
+// ReplaceLatestDocumentAdjustment produces the terminal view even if a state reload fails.
+func ReplaceLatestDocumentAdjustment(history []DocumentAdjustmentRecord, task map[string]any) []DocumentAdjustmentRecord {
+	if len(history) > 0 && history[0].TaskID == task["task_id"] {
+		history = history[1:]
+	}
+	return includeDocumentAdjustment(history, task)
 }
 
 func includeDocumentAdjustment(history []DocumentAdjustmentRecord, task map[string]any) []DocumentAdjustmentRecord {
@@ -201,11 +251,24 @@ func includeDocumentAdjustment(history []DocumentAdjustmentRecord, task map[stri
 	stats, _ := task["stats"].(map[string]any)
 	adjustment, _ := stats["adjustment"].(map[string]any)
 	requirement, _ := adjustment["requirement"].(string)
-	if adjustment["origin"] == "export" {
-		requirement = "修复整本 Word 导出"
+	origin, _ := adjustment["origin"].(string)
+	if origin == "export" {
+		requirement = documentAdjustmentExportLabel
 	}
-
-	record := DocumentAdjustmentRecord{TaskID: id, Requirement: requirement}
+	record := DocumentAdjustmentRecord{TaskID: id, Origin: origin, Requirement: requirement}
+	record.RetryOfTaskID, _ = adjustment["retry_of_task_id"].(string)
+	record.ExportVerified, _ = adjustment["export_verified"].(bool)
+	// Live tasks contain []string and snapshots decoded from JSON contain []any.
+	switch sections := adjustment["section_ids"].(type) {
+	case []string:
+		record.SectionIDs = slices.Clone(sections)
+	case []any:
+		for _, section := range sections {
+			if sectionID, ok := section.(string); ok {
+				record.SectionIDs = append(record.SectionIDs, sectionID)
+			}
+		}
+	}
 	record.Status, _ = task["status"].(string)
 	switch record.Status {
 	case "running":

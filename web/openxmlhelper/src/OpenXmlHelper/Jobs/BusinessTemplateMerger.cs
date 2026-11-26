@@ -134,6 +134,7 @@ sealed class BusinessTemplateMerger : IDisposable
         RemoveUnsupported(container, title);
         ResolveThemeFonts(container);
         ApplyDefaultStyles(container);
+        WordStructure.EnsureTableProperties(container);
         CrossDocumentImport.NormalizeStyleReferences(container, _context.StyleIds);
         CrossDocumentImport.RemapNumbering(container, _sourcePart, _destPart, _context);
         CrossDocumentImport.RemapRelationships(container, _sourcePart, _destPart, _context.RelationshipIds);
