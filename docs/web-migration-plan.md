@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.52-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.53-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -129,6 +129,7 @@ flowchart LR
 - `0.1.53-web` 修正启用整本 AI 调整后的目录操作：保留排序，阻止手动增删改，并在成功重新生成目录后清除旧调整锁。隔离 Chrome 和 PostgreSQL 验证按钮状态、排序保存、绕过页面的 HTTP 409 拒绝及重置后恢复编辑。
 - `0.1.53-web` Agent 监视器失败任务详情显示数据库保存的失败原因。隔离 Chrome 与 PostgreSQL 验证同项目同用户可读取，跨项目、用户和租户不可读取，成功任务不显示陈旧错误。
 - `0.1.53-web` Word 导出失败将超过 1 MiB 的完整组装 HTML 保存为服务器 LocalFS 项目资产。PostgreSQL 与 C# OpenXmlHelper 集成验证读取、重试更新、工作区复用和过期重试清理。[隔离验收记录](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.53目录监视器导出诊断>)
+- `0.1.53-web` 公网 Chrome 验证 Word 下载、三页 A4 PDF 目录跳转、更新日志、源码下载和退出。发布前独立恢复 39 个项目、226 份文件及 220 条有效引用。Go API、Agent 和渲染器健康检查通过，旧端口 `5180/8090` 仍在监听。[公网验收与备份恢复](</Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.53公网>)
 
 ### 试用步骤
 
