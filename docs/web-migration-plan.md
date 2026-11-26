@@ -119,7 +119,7 @@ Go 路径使用同源 `/api` 前缀。下表的「公网」指浏览器在独立
 | 文档知识库、资信库 | 知识库和资信库，`/knowledge-base/upload-documents`、`/knowledge-base/search`、`/credential-library/load` | 隔离 Chrome 验证文件夹新建、改名、拖拽排序、刷新、删除，以及文档解析、移动和中文搜索。所选资料在生成上下文只出现一次，未选资料未进入上下文，使用模拟模型。资信附件原图写入商务 Word，暗标检查命中资信库中的公司名。真实模型引用待验。[知识与资信验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/知识与资信验收) |
 | 查重、废标、暗标 | 标书检查，`/duplicate-check/analyze`、`/rejection-check/start-check`、`/blind-check/start-check` | 隔离浏览器及真实文档夹具验证查重和检查报告、暗标修复下载。AI 复核用模拟服务。 |
 | Word 批量转换 | 其他功能 → Word 批量转换，`/dual-layer-pdf/start`、`/dual-layer-pdf/cancel` | 隔离 Chrome 双样本通过 PDF、逐页 JPG 和混合输出。0.1.34 Linux 复测取消、原条目重试、临时目录清理和下载，校验了中英文搜索和书签。另有扫描件 OCR 样本。[批量转换验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/批量转换验收/0.1.34复测/验收记录.md) |
-| 插件、开发者功能、设置 | 其他功能 → 插件管理及设置，`/agent/monitor`、`/agent/self-check` | 公网复测市场和存储面板。隔离验证模型、账号、诊断及执行监视。任务详情显示状态、时间线和资产元数据。桌宠业务使用网页对话入口。市场当前支持浏览目录，服务器插件启停等能力按桌面实际可用插件核对。 |
+| 插件、开发者功能、设置 | 其他功能 → 插件管理及设置，`/agent/monitor`、`/agent/self-check` | 公网复测市场和存储面板。隔离验证模型、账号、诊断及执行监视。官方目录核对时仅有易标桌宠 v1.5.2，插件入口使用 Electron 窗口、屏幕及 IPC。桌宠的任务状态、问答、目录确认和 AI 调整已在网页提供。市场可浏览和打开插件链接，桌面插件的 ZIP 安装、启停和配置随桌面运行。 |
 | 部署、备份及退出 | 独立 HTTPS，`/root/get-version`、`/root/source-status` | 公网登录、退出、版本及源码校验通过。已有隔离恢复演练。升级后再验证运行时恢复和浏览器场景。 |
 
 ### 交付顺序与放行条件
