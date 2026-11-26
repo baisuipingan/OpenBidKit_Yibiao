@@ -96,6 +96,7 @@ type rejectionResultState struct {
 	Status          string                 `json:"status"`
 	Findings        []rejectionFindingView `json:"findings"`
 	InputSignature  string                 `json:"inputSignature,omitempty"`
+	Progress        int32                  `json:"progress,omitempty"`
 	ProgressMessage string                 `json:"progressMessage,omitempty"`
 	UpdatedAt       string                 `json:"updatedAt,omitempty"`
 	Error           string                 `json:"error,omitempty"`
@@ -235,6 +236,7 @@ func (h *Rejection) LoadState(c echo.Context) error {
 				Status:          r.Status,
 				Findings:        findings,
 				InputSignature:  sig,
+				Progress:        r.Progress,
 				ProgressMessage: r.Message,
 				UpdatedAt:       r.UpdatedAt.Format(time.RFC3339),
 			}

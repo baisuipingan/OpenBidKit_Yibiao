@@ -28,7 +28,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"io"
 	"log/slog"
 	"os"
@@ -37,6 +36,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/patrick/yibiao-web/internal/service/textutil"
 )
 
 // 错误。
@@ -209,14 +210,19 @@ func (c *Client) Execute(ctx context.Context, req map[string]any) (*Result, erro
 
 // ExecuteWithFiles 执行动作并处理文件进出。
 func (c *Client) ExecuteWithFiles(ctx context.Context, req map[string]any, opts ExecuteOptions) (*Result, error) {
+	action, _ := req["action"].(string)
 	// 取一个空闲进程
 	var p *helperProc
 	select {
-	case p = <-c.procs:
+	case ready, ok := <-c.procs:
+		if !ok {
+			return nil, exportJobError(action, "", "acquire", req, opts, nil, ErrPoolClosed)
+		}
+		p = ready
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(c.cfg.StartTimeout):
-		return nil, ErrNoAvailable
+		return nil, exportJobError(action, "", "acquire", req, opts, nil, ErrNoAvailable)
 	}
 
 	// 用完归还
@@ -241,21 +247,11 @@ func (c *Client) ExecuteWithFiles(ctx context.Context, req map[string]any, opts 
 	// 准备输入文件
 	if len(opts.Files) > 0 {
 		if err := prepareFiles(p.workdir, opts.Files); err != nil {
-			return nil, err
+			return nil, exportJobError(action, "", "prepare", req, opts, nil, err)
 		}
 	}
 
-	// 执行
-	res, err := p.execute(ctx, req, c.cfg.JobTimeout, opts.JobFiles, opts.CollectJobFiles)
-
-	// 取回产物（失败也要取，便于排查）
-	if len(opts.CollectBack) > 0 {
-		if collectErr := p.collectFiles(opts.CollectBack); collectErr != nil {
-			c.log.Warn("取回产物失败", slog.String("error", collectErr.Error()))
-		}
-	}
-
-	return res, err
+	return p.execute(ctx, action, req, c.cfg.JobTimeout, opts, c.log)
 }
 
 // prepareFiles 把文件写入工作区或任务目录。
@@ -305,7 +301,7 @@ func (p *helperProc) collectFiles(files map[string]string) error {
 }
 
 // execute 在单个进程上执行任务。
-func (p *helperProc) execute(ctx context.Context, req map[string]any, timeout time.Duration, inputs, outputs map[string]string) (*Result, error) {
+func (p *helperProc) execute(ctx context.Context, action string, req map[string]any, timeout time.Duration, opts ExecuteOptions, log *slog.Logger) (result *Result, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -316,12 +312,26 @@ func (p *helperProc) execute(ctx context.Context, req map[string]any, timeout ti
 	// 生成任务 ID（只允许字母数字点横线下划线）
 	jobID := fmt.Sprintf("%d-%s", time.Now().UnixMilli(), randSuffix())
 	jobDir := filepath.Join(p.workdir, "openxml-jobs", jobID)
+	stage := "prepare"
+	var recorded *Result
+	defer func() {
+		if collectErr := p.collectFiles(opts.CollectBack); collectErr != nil {
+			if err == nil && isExportDiagnosticAction(action) {
+				result, err, stage = nil, collectErr, "output"
+			} else {
+				log.Warn("取回产物失败", slog.String("error", collectErr.Error()))
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			err = exportJobError(action, jobID, stage, req, opts, recorded, err)
+		}
+	}()
 	if err := os.MkdirAll(jobDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建任务目录失败: %w", err)
 	}
 	defer os.RemoveAll(jobDir)
 
-	if err := prepareFiles(jobDir, inputs); err != nil {
+	if err := prepareFiles(jobDir, opts.JobFiles); err != nil {
 		return nil, err
 	}
 
@@ -335,6 +345,7 @@ func (p *helperProc) execute(ctx context.Context, req map[string]any, timeout ti
 	}
 
 	// 发送 run 信号
+	stage = "send"
 	signal := fmt.Sprintf("{\"v\":1,\"type\":\"run\",\"job\":%q}\n", jobID)
 	if _, err := p.stdin.Write([]byte(signal)); err != nil {
 		p.closed = true
@@ -369,16 +380,16 @@ func (p *helperProc) execute(ctx context.Context, req map[string]any, timeout ti
 		doneCh <- nil
 	}()
 
+	stage = "reply"
 	select {
 	case err := <-doneCh:
 		if err != nil && errors.Is(err, ErrHelperFailed) {
 			// 读 result.json 拿具体错误
-			res, readErr := readResult(jobDir)
-			if readErr == nil && res.Error != "" {
-				action, _ := req["action"].(string)
+			stage = "result"
+			recorded, _ = readResult(jobDir)
+			if recorded != nil && recorded.Error != "" {
 				return nil, &ActionError{
-					Action: action, Kind: res.ErrorKind, Message: res.Error,
-					Diagnostic: describeExportFailure(action, req, inputs, res),
+					Action: action, Kind: recorded.ErrorKind, Message: recorded.Error,
 				}
 			}
 			return nil, err
@@ -392,11 +403,19 @@ func (p *helperProc) execute(ctx context.Context, req map[string]any, timeout ti
 		return nil, ctx.Err()
 	case <-time.After(timeout):
 		p.closed = true
+		stage = "timeout"
 		return nil, ErrJobTimeout
 	}
 
+	stage = "result"
+	recorded, err = readResult(jobDir)
+	if err != nil {
+		return nil, err
+	}
+
+	stage = "output"
 	// 从 job 目录取回结果文件（如 blind-check-result.json）
-	for rel, dst := range outputs {
+	for rel, dst := range opts.CollectJobFiles {
 		if strings.Contains(rel, "..") || filepath.IsAbs(rel) {
 			continue
 		}
@@ -412,7 +431,7 @@ func (p *helperProc) execute(ctx context.Context, req map[string]any, timeout ti
 		}
 	}
 
-	return readResult(jobDir)
+	return recorded, nil
 }
 
 // ping 健康检查。
@@ -480,9 +499,32 @@ type ActionError struct {
 	Kind       string
 	Message    string
 	Diagnostic *ExportDiagnostic
+	Cause      error
 }
 
-func (e *ActionError) Error() string { return "助手返回失败: " + e.Message }
+func (e *ActionError) Error() string {
+	if e.Message != "" {
+		return "助手返回失败: " + e.Message
+	}
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	return ErrHelperFailed.Error()
+}
+
+func (e *ActionError) Unwrap() error { return e.Cause }
+
+func exportJobError(action, jobID, stage string, req map[string]any, opts ExecuteOptions, result *Result, cause error) error {
+	diagnostic := describeExportFailure(action, jobID, stage, req, opts, result)
+	if diagnostic == nil {
+		return cause
+	}
+	if failure, ok := cause.(*ActionError); ok {
+		failure.Diagnostic = diagnostic
+		return failure
+	}
+	return &ActionError{Action: action, Diagnostic: diagnostic, Cause: cause}
+}
 
 // readResult 读 result.json。
 func readResult(jobDir string) (*Result, error) {

@@ -244,7 +244,8 @@ WHERE tenant_id=$1 AND project_id=$2`, tenant, project); err != nil {
 	}
 	diagnostic := failure.Helper.Diagnostic
 	if diagnostic == nil || diagnostic.Action != failure.Helper.Action || !diagnostic.Request.WholeDocument ||
-		!diagnostic.Request.MeasureTOC || diagnostic.Request.HTMLBytes != len(failure.Markup) || diagnostic.Result.OK {
+		!diagnostic.Request.MeasureTOC || diagnostic.Request.HTMLBytes != len(failure.Markup) || diagnostic.Result.OK ||
+		diagnostic.JobID == "" || diagnostic.Stage != "result" || !diagnostic.Result.Received || diagnostic.Request.ExpectedOutputs != 2 {
 		t.Fatalf("incorrect converter diagnostic: %+v", diagnostic)
 	}
 

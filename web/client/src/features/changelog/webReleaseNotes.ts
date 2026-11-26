@@ -6,6 +6,14 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.42-web',
+    changes: [
+      '废标检查分轮核验，长投标包按段审阅，错别字结果显示核实后的原文位置。',
+      '整本 AI 调整可同时更新同一商务表格内的多个静态单元格。',
+      'Word 转换缺少结果或输出时，导出修复可读取转换任务的失败阶段。',
+    ],
+  },
+  {
     version: '0.1.41-web',
     changes: [
       '只沿用原方案目录时，纯技术标的正文可继续生成。',

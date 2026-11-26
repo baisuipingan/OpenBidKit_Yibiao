@@ -80,7 +80,7 @@ func buildCheckPrompt(input CheckInput) string {
 
 	// ===== 输出要求 =====
 	sb.WriteString("## 六、输出格式\n\n")
-	sb.WriteString("请使用 write 工具把结果写入 `rejection-findings.json`，格式为 JSON 数组。\n\n")
+	sb.WriteString("只输出结果 JSON 数组。bidFileName 使用原文件名。\n\n")
 	sb.WriteString("**如果检查后没有发现任何风险，写入空数组 `[]`。**\n\n")
 	sb.WriteString("每条风险包含以下字段：\n\n")
 	sb.WriteString("```json\n")
@@ -132,7 +132,7 @@ func buildTypoPrompt(input CheckInput) string {
 	}
 
 	sb.WriteString("## 输出\n\n")
-	sb.WriteString("用 write 工具写入 `typo-findings.json`，JSON 数组格式：\n\n")
+	sb.WriteString("只输出结果 JSON 数组。bidFileName 使用原文件名。\n\n")
 	sb.WriteString("```json\n")
 	sb.WriteString(`[
   {
@@ -178,7 +178,7 @@ func buildLogicPrompt(input CheckInput) string {
 	}
 
 	sb.WriteString("## 输出\n\n")
-	sb.WriteString("用 write 工具写入 `logic-findings.json`，JSON 数组格式：\n\n")
+	sb.WriteString("只输出结果 JSON 数组。bidFileName 使用证据所在的原文件名。\n\n")
 	sb.WriteString("```json\n")
 	sb.WriteString(`[
   {

@@ -19,7 +19,6 @@ package rejection
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -28,7 +27,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/store"
@@ -52,9 +53,6 @@ const (
 // 输出文件名。
 const (
 	extractionOutputFile = "invalid-items.md"
-	rejectionOutputFile  = "rejection-findings.json"
-	typoOutputFile       = "typo-findings.json"
-	logicOutputFile      = "logic-findings.json"
 )
 
 // CheckInput 是检查输入。
@@ -72,17 +70,19 @@ type BidDocument struct {
 
 // Service 编排废标项检查。
 type Service struct {
+	pool     *pgxpool.Pool
 	q        *store.Queries
 	agentSvc *agent.Service
+	complete func(context.Context, agent.TextTaskSpec) (*agent.TextTaskResult, error)
 	log      *slog.Logger
 }
 
 // New 创建服务。
-func New(q *store.Queries, agentSvc *agent.Service, log *slog.Logger) *Service {
+func New(pool *pgxpool.Pool, agentSvc *agent.Service, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{q: q, agentSvc: agentSvc, log: log}
+	return &Service{pool: pool, q: store.New(pool), agentSvc: agentSvc, complete: agentSvc.RunTextTask, log: log}
 }
 
 // RunOptions 是检查参数。
@@ -142,152 +142,42 @@ func (s *Service) Run(ctx context.Context, checkID uuid.UUID, opts RunOptions, i
 	}
 
 	for _, kind := range kinds {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+		findings, err := s.checkDocuments(ctx, opts, input, kind, func(progress int, message string) {
+			_, err := s.q.UpsertRejectionRun(ctx, store.UpsertRejectionRunParams{
+				CheckID: checkID, Kind: kind, Status: StatusRunning, Progress: int32(progress), Message: message,
+			})
+			if err != nil && ctx.Err() == nil {
+				s.log.Warn("保存废标检查进度失败", "kind", kind, "error", err)
+			}
+			if opts.OnProgress != nil {
+				opts.OnProgress(kind, progress, message)
+			}
+		})
+		if err == nil {
+			err = s.saveFindings(ctx, checkID, kind, findings)
 		}
-
-		var err error
-		switch kind {
-		case KindRejection:
-			err = s.runRejection(ctx, checkID, opts, input)
-		case KindTypo:
-			err = s.runGeneric(ctx, checkID, opts, input, KindTypo, typoOutputFile, buildTypoPrompt)
-		case KindLogic:
-			err = s.runGeneric(ctx, checkID, opts, input, KindLogic, logicOutputFile, buildLogicPrompt)
-		}
-
 		if err != nil {
+			statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			statusErr := s.failRun(statusCtx, checkID, kind, err.Error())
+			cancel()
 			s.log.Warn("检查失败",
 				slog.String("kind", kind),
 				slog.String("error", err.Error()),
 			)
+			if statusErr != nil {
+				s.log.Warn("保存废标检查失败状态失败", "kind", kind, "error", statusErr)
+			}
 		}
 	}
 
 	return nil
 }
 
-// runRejection 跑废标项检查。
-func (s *Service) runRejection(ctx context.Context, checkID uuid.UUID, opts RunOptions, input CheckInput) error {
-	if strings.TrimSpace(input.InvalidItems) == "" {
-		return s.failRun(ctx, checkID, KindRejection, "请先解析招标文件的无效与废标项")
-	}
-
-	prompt := buildCheckPrompt(input)
-	findings, err := s.callAI(ctx, opts, prompt, rejectionOutputFile)
-	if err != nil {
-		return s.failRun(ctx, checkID, KindRejection, err.Error())
-	}
-
-	return s.saveFindings(ctx, checkID, KindRejection, findings)
-}
-
-// runGeneric 跑通用检查（错别字 / 逻辑）。
-func (s *Service) runGeneric(
-	ctx context.Context,
-	checkID uuid.UUID,
-	opts RunOptions,
-	input CheckInput,
-	kind, outputFile string,
-	buildPrompt func(CheckInput) string,
-) error {
-	prompt := buildPrompt(input)
-	findings, err := s.callAI(ctx, opts, prompt, outputFile)
-	if err != nil {
-		return s.failRun(ctx, checkID, kind, err.Error())
-	}
-
-	return s.saveFindings(ctx, checkID, kind, findings)
-}
-
-// callAI 调用模型并解析结果。
-func (s *Service) callAI(ctx context.Context, opts RunOptions, prompt, outputFile string) ([]Finding, error) {
-	type outcome struct {
-		findings []Finding
-		err      error
-	}
-	done := make(chan outcome, 1)
-
-	// 独立 context：AI 检查要几分钟，不能绑在 HTTP 请求上
-	taskCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-
-	_, err := s.agentSvc.StartTask(taskCtx, agent.TaskSpec{
-		TenantID:              opts.TenantID,
-		ProjectID:             opts.ProjectID,
-		OwnerID:               opts.OwnerID,
-		Type:                  "rejection-check",
-		Provider:              opts.Provider,
-		Model:                 opts.Model,
-		WorkspaceInstructions: "把检查结果写入 " + outputFile + "，格式为 JSON 数组。",
-		Stages: []agent.Stage{
-			{
-				ID:     "check",
-				Prompt: prompt,
-				Tools:  []string{"write"},
-				// sidecar 会校验这个文件存在，不存在判任务失败
-				OutputFile: outputFile,
-				MaxRetries: 1,
-			},
-		},
-		Timeout: 10 * time.Minute,
-		OnComplete: func(cctx context.Context, workspaceDir, taskID string, succeeded bool) error {
-			if !succeeded {
-				done <- outcome{err: fmt.Errorf("检查任务未成功完成")}
-				return nil
-			}
-
-			raw, readErr := os.ReadFile(filepath.Join(workspaceDir, outputFile))
-			if readErr != nil {
-				done <- outcome{err: fmt.Errorf("读取结果文件失败: %w", readErr)}
-				return nil
-			}
-
-			items, parseErr := parseFindings(string(raw))
-			done <- outcome{findings: items, err: parseErr}
-			return nil
-		},
-	}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("启动检查任务失败: %w", err)
-	}
-
-	select {
-	case out := <-done:
-		return out.findings, out.err
-	case <-taskCtx.Done():
-		return nil, fmt.Errorf("检查超时（10 分钟）")
-	}
-}
-
 // parseFindings 解析 AI 输出的 JSON。
 func parseFindings(text string) ([]Finding, error) {
-	cleaned := text
-
-	// 去掉 markdown 代码块
-	if idx := strings.Index(cleaned, "```json"); idx >= 0 {
-		cleaned = cleaned[idx+7:]
-		if end := strings.Index(cleaned, "```"); end >= 0 {
-			cleaned = cleaned[:end]
-		}
-	} else if idx := strings.Index(cleaned, "```"); idx >= 0 {
-		cleaned = cleaned[idx+3:]
-		if end := strings.Index(cleaned, "```"); end >= 0 {
-			cleaned = cleaned[:end]
-		}
-	}
-
-	start := strings.Index(cleaned, "[")
-	end := strings.LastIndex(cleaned, "]")
-	if start < 0 || end <= start {
-		return nil, fmt.Errorf("检查结果缺少 JSON 数组")
-	}
-
-	var findings []Finding
-	if err := json.Unmarshal([]byte(cleaned[start:end+1]), &findings); err != nil {
-		return nil, fmt.Errorf("解析结果失败: %w", err)
+	findings, err := parseReviewArray[Finding](text)
+	if err != nil {
+		return nil, err
 	}
 
 	// 过滤掉没有实质内容的条目
@@ -311,14 +201,21 @@ func parseFindings(text string) ([]Finding, error) {
 
 // saveFindings 保存检查结果。
 func (s *Service) saveFindings(ctx context.Context, checkID uuid.UUID, kind string, findings []Finding) error {
-	// 清旧结果
-	_ = s.q.DeleteFindingsByKind(ctx, store.DeleteFindingsByKindParams{
-		CheckID: checkID, Kind: kind,
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return s.replaceFindings(ctx, s.q.WithTx(tx), checkID, kind, findings)
 	})
+}
+
+func (s *Service) replaceFindings(ctx context.Context, q *store.Queries, checkID uuid.UUID, kind string, findings []Finding) error {
+	if err := q.DeleteFindingsByKind(ctx, store.DeleteFindingsByKindParams{
+		CheckID: checkID, Kind: kind,
+	}); err != nil {
+		return err
+	}
 
 	for i, f := range findings {
 		title := f.Title
-		if title == "" {
+		if title == "" || kind == KindTypo {
 			// 错别字/逻辑检查没有 title，用 wrongText 生成
 			title = fmt.Sprintf("%s → %s", f.WrongText, f.CorrectText)
 		}
@@ -338,7 +235,7 @@ func (s *Service) saveFindings(ctx context.Context, checkID uuid.UUID, kind stri
 			summary = f.LocationHint
 		}
 
-		_, err := s.q.InsertRejectionFinding(ctx, store.InsertRejectionFindingParams{
+		_, err := q.InsertRejectionFinding(ctx, store.InsertRejectionFindingParams{
 			CheckID:     checkID,
 			Kind:        kind,
 			BidFileName: f.BidFileName,
@@ -353,7 +250,7 @@ func (s *Service) saveFindings(ctx context.Context, checkID uuid.UUID, kind stri
 			SortOrder:   int32(i),
 		})
 		if err != nil {
-			s.log.Warn("保存发现失败", slog.String("error", err.Error()))
+			return err
 		}
 	}
 
@@ -362,7 +259,7 @@ func (s *Service) saveFindings(ctx context.Context, checkID uuid.UUID, kind stri
 		msg = "检查完成，未发现风险"
 	}
 
-	_, _ = s.q.UpsertRejectionRun(ctx, store.UpsertRejectionRunParams{
+	_, err := q.UpsertRejectionRun(ctx, store.UpsertRejectionRunParams{
 		CheckID:      checkID,
 		Kind:         kind,
 		Status:       StatusSuccess,
@@ -370,9 +267,11 @@ func (s *Service) saveFindings(ctx context.Context, checkID uuid.UUID, kind stri
 		Message:      msg,
 		Error:        pgtype.Text{},
 		FindingCount: int32(len(findings)),
-		StartedAt:    nowTs(),
 		FinishedAt:   nowTs(),
 	})
+	if err != nil {
+		return err
+	}
 
 	s.log.Info("检查完成",
 		slog.String("kind", kind),
@@ -384,7 +283,7 @@ func (s *Service) saveFindings(ctx context.Context, checkID uuid.UUID, kind stri
 
 // failRun 标记检查失败。
 func (s *Service) failRun(ctx context.Context, checkID uuid.UUID, kind, errMsg string) error {
-	_, _ = s.q.UpsertRejectionRun(ctx, store.UpsertRejectionRunParams{
+	_, err := s.q.UpsertRejectionRun(ctx, store.UpsertRejectionRunParams{
 		CheckID:      checkID,
 		Kind:         kind,
 		Status:       StatusError,
@@ -392,10 +291,9 @@ func (s *Service) failRun(ctx context.Context, checkID uuid.UUID, kind, errMsg s
 		Message:      "检查失败",
 		Error:        pgtype.Text{String: errMsg, Valid: true},
 		FindingCount: 0,
-		StartedAt:    nowTs(),
 		FinishedAt:   nowTs(),
 	})
-	return fmt.Errorf("%s", errMsg)
+	return err
 }
 
 // ExtractOptions 是抽取参数。

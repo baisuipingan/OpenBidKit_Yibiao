@@ -141,9 +141,11 @@ function isCheckResultTabEnabled(tabId: RejectionCheckResultTab, options: Reject
   return options.logicCheck;
 }
 
-function getCheckResultTabProgress(status: RejectionCheckTabStatus, progressMessage?: string) {
+function getCheckResultTabProgress(status: RejectionCheckTabStatus, result: { progress?: number; progressMessage?: string }) {
   if (status === 'success' || status === 'error') return 100;
   if (status !== 'running') return 0;
+  if (typeof result.progress === 'number') return result.progress;
+  const { progressMessage } = result;
   if (progressMessage?.includes('第三轮')) return 85;
   if (progressMessage?.includes('校验')) return 78;
   if (progressMessage?.includes('第二轮')) return 60;
@@ -380,7 +382,7 @@ function DocumentFilePill({ document, onRemove, removeDisabled = false }: { docu
       onRemove={onRemove}
       removeDisabled={removeDisabled}
       removeLabel="移除"
-      removeAriaLabel={`移除${documentLabels[document.role]}`}
+      removeAriaLabel={`移除${document.fileName}`}
     />
   );
 }
@@ -2131,12 +2133,12 @@ function RejectionCheckPage() {
                     : tab.id === 'typo'
                       ? visibleTypoCheckStatus
                       : visibleLogicCheckStatus;
-                const progressMessage = tab.id === 'rejection'
-                  ? rejectionCheckResult.progressMessage
+                const result = tab.id === 'rejection'
+                  ? rejectionCheckResult
                   : tab.id === 'typo'
-                    ? typoCheckResult.progressMessage
-                    : logicCheckResult.progressMessage;
-                const progress = getCheckResultTabProgress(status, progressMessage);
+                    ? typoCheckResult
+                    : logicCheckResult;
+                const progress = getCheckResultTabProgress(status, result);
                 return (
                   <button
                     type="button"

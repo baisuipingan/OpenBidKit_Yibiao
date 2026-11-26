@@ -61,9 +61,10 @@ static class EditBusinessTemplateAction
                 var headings = TemplateLayoutReader.Read(document).Blocks
                     .Where(block => block.Heading == true && block.Index.HasValue)
                     .Select(block => block.Index!.Value).ToHashSet();
-                var operations = ValidateOperations(request.Edits, chapters, blocks, headings, ProtectedRanges(blocks));
-                var shiftedFields = CaptureShiftedFields(body, operations.Values);
-                foreach (var (block, operation) in operations)
+                var byBlock = ValidateOperations(request.Edits, chapters, blocks, headings, ProtectedRanges(blocks));
+                var operations = byBlock.Values.SelectMany(edits => edits).ToList();
+                var shiftedFields = CaptureShiftedFields(body, operations);
+                foreach (var operation in operations)
                 {
                     var edit = operation.Edit;
                     if (operation.Row is { } row)
@@ -78,6 +79,7 @@ static class EditBusinessTemplateAction
                         continue;
                     }
 
+                    var block = edit.Block!.Value;
                     var target = (Wp.Paragraph)blocks[block];
                     if (edit.Op == "delete")
                         WordStructure.Remove(target);
@@ -90,8 +92,8 @@ static class EditBusinessTemplateAction
                 var sizes = new int[blocks.Length + 1];
                 for (var index = 0; index < blocks.Length; index++)
                 {
-                    operations.TryGetValue(index, out var edit);
-                    sizes[index + 1] = sizes[index] + (edit?.Edit.Op switch { "insert_after" => 2, "delete" => 0, _ => 1 });
+                    byBlock.TryGetValue(index, out var edits);
+                    sizes[index + 1] = sizes[index] + (edits?[0].Edit.Op switch { "insert_after" => 2, "delete" => 0, _ => 1 });
                 }
                 foreach (var chapter in request.Chapters)
                 {
@@ -136,29 +138,36 @@ static class EditBusinessTemplateAction
 
     sealed record ValidatedEdit(BusinessParagraphEdit Edit, Wp.Text? CellText = null, Wp.TableRow? Row = null);
 
-    static SortedDictionary<int, ValidatedEdit> ValidateOperations(
+    static SortedDictionary<int, List<ValidatedEdit>> ValidateOperations(
         List<BusinessParagraphEdit> edits, Dictionary<string, TemplateChapterRange> chapters,
         OpenXmlElement[] blocks, HashSet<int> headings, HashSet<int> protectedRanges)
     {
-        var operations = new SortedDictionary<int, ValidatedEdit>();
+        var operations = new SortedDictionary<int, List<ValidatedEdit>>();
         foreach (var edit in edits)
         {
             if (!chapters.TryGetValue(edit.ChapterId, out var chapter) || chapter.RulePage == true ||
                 edit.Block is not int block || block < chapter.StartBlock || block >= chapter.EndBlock ||
-                edit.Op is not ("insert_after" or "replace" or "delete" or "replace_cell" or "insert_row_after" or "delete_row") || operations.ContainsKey(block))
-                throw new InvalidOperationException("商务底稿调整引用了受保护、越界或重复的正文块");
+                edit.Op is not ("insert_after" or "replace" or "delete" or "replace_cell" or "insert_row_after" or "delete_row"))
+                throw new InvalidOperationException("商务底稿调整引用了受保护或越界的正文块");
             if (protectedRanges.Contains(block))
                 throw new InvalidOperationException($"商务底稿第 {block} 块包含字段、书签或其他特殊内容");
+            if (!operations.TryGetValue(block, out var blockEdits))
+                operations.Add(block, blockEdits = []);
+            if (blockEdits.Count > 0 && (edit.Op != "replace_cell" || blockEdits[0].CellText is null))
+                throw new InvalidOperationException("同一正文块的段落或表格行操作只能单独提交");
             if (edit.Op is "insert_row_after" or "delete_row")
             {
-                operations.Add(block, new(edit, Row: RequireEditableRow(blocks[block], edit)));
+                blockEdits.Add(new(edit, Row: RequireEditableRow(blocks[block], edit)));
                 continue;
             }
             if (edit.Op != "delete" && (string.IsNullOrWhiteSpace(edit.Text) || !ValidStaticText(edit.Text)))
                 throw new InvalidOperationException("新增或替换内容应是 1 至 2000 字的单段文字");
             if (edit.Op == "replace_cell")
             {
-                operations.Add(block, new(edit, RequireEditableCell(blocks[block], edit)));
+                var cellText = RequireEditableCell(blocks[block], edit);
+                if (blockEdits.Any(item => item.CellText == cellText))
+                    throw new InvalidOperationException("同一单元格只能提交一次调整");
+                blockEdits.Add(new(edit, cellText));
                 continue;
             }
             if (edit.Row is not null || edit.Column is not null ||
@@ -166,7 +175,7 @@ static class EditBusinessTemplateAction
                 throw new InvalidOperationException($"商务底稿第 {block} 块包含字段、书签或其他特殊内容");
             if (edit.Op != "insert_after" && (headings.Contains(block) || block == chapter.StartBlock && chapter.Heading is not false))
                 throw new InvalidOperationException($"商务底稿第 {block} 块是章节标题");
-            operations.Add(block, new(edit));
+            blockEdits.Add(new(edit));
         }
         return operations;
     }
@@ -197,8 +206,10 @@ static class EditBusinessTemplateAction
         var cell = rows.ElementAtOrDefault(rowIndex)?.Cells.SingleOrDefault(cell => cell.ColumnStart == column);
         if (cell is null)
             throw new InvalidOperationException("找不到网格列起点对应的实际单元格");
-        if (IsMerged(cell))
-            throw new InvalidOperationException("不能修改合并单元格");
+        if (cell.Cell.TableCellProperties is { } properties &&
+            (properties.VerticalMerge is { } vertical && vertical.Val?.Value != Wp.MergedCellValues.Restart ||
+             properties.HorizontalMerge is { } horizontal && horizontal.Val?.Value != Wp.MergedCellValues.Restart))
+            throw new InvalidOperationException("请在合并区域的起始单元格调整文字");
 
         var cells = rows.SelectMany(row => row.Cells).Select(item => (OpenXmlElement)item.Cell).ToArray();
         if (ProtectedRanges(cells).Contains(Array.IndexOf(cells, cell.Cell)))

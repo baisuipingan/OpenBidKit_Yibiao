@@ -453,7 +453,7 @@ func New(d Deps) *echo.Echo {
 	duplicateH := handler.NewDuplicate(d.Pool, duplicateSvc, uploadSvc, artifactSvc)
 
 	// 废标项检查
-	rejectionSvc := rejection.New(store.New(d.Pool), agentSvc, d.Logger)
+	rejectionSvc := rejection.New(d.Pool, agentSvc, d.Logger)
 	rejectionH := handler.NewRejection(d.Pool, rejectionSvc, uploadSvc, settingsSvc, tpSvc)
 
 	// 暗标检查
