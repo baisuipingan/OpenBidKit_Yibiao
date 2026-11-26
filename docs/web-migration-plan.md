@@ -13,7 +13,7 @@ flowchart LR
 
 ## 当前进度
 
-- 独立 HTTPS 入口运行 `0.1.31-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
+- 独立 HTTPS 入口运行 `0.1.32-web`。React 页面通过 Go API 使用服务器上的文档、任务和 C# OpenXmlHelper。[Web 工作台](https://llm.editor.vip:18451/)
 - 公网浏览器实测登录、切换到「演示项目 · 园区巡检与维保服务」、打开「巡检作业计划」的 Word 预览并下载整本投标 DOCX。演示使用合成招标原件和正文。公网 API 另行复测 DOCX 导入、解析、商务手工回填、单章预览、模板样张及导出。
 - 已发布多阶段目录、受限 HTML 正文、暂停续接、模板预览和默认模板、商务与技术章节混排、目录页码回填，以及全局事实、目录和单节正文的 AI 调整。无效正文导出时可以定位小节并发起修复。AI 工作流在隔离环境用模拟模型验收。
 - Word 批量转 PDF 与逐页 JPG、正文查重与 XLSX 报告、废标项检查与 XLSX 报告、暗标程序检查及 Word 修复、资信图片附件均已发布并通过对应的本地浏览器验收。可研资料分析、目录和关键参数路由已发布；本地浏览器验证了各步骤输出及刷新恢复。
@@ -62,6 +62,7 @@ flowchart LR
 - `0.1.30-web` 发布当前项目的顶部任务状态、整本 AI 调整历史、复杂表格周边的控件定位保护、按项目约束导出、规则表报价留空、整本 Word 自动修复、可研专用分页和更贴合原件的一级目录提示词。公网 Chrome 验证项目、章节 Word 预览、下载、版本、源码及退出。下载源码 SHA-256 为 `d5e1e0f529b1072904fb611363a29340e14485200d7af8c27b83940480850831`。切换前的数据库、业务文件和 Agent 备份在服务器发布目录，原服务两个端口已确认仍在监听。[公网截图](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/0.1.30公网/workbench-web-0300.png) · [可研 Word 样本](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/可研报告-Web导出验收.docx)
 - 使用 MiloRouter `deepseek-v4.1-flash` 在独立部署完成三种投标流程。技术标生成事实和正文。初版商务标与整本投标需要手工纠正目录，随后用真实模型完成规则表和商务字段确认。三份文件都从 Chrome 下载并检查 Word 结构。新版一级目录提示词另用纯商务和混合标复测，两次都自动识别规则表，确认生成并导出，未改写候选目录。所有材料均为合成样本。[三类 Word、截图和验收日志](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/真实模型)
 - `0.1.31-web` 发布纯 Word 招标材料的目录来源定位。商务标和整本投标先核对原件标题、来源及块范围，确认后随目录节点保存。两份同名 DOCX 的隔离端到端验收通过。改名、重排及任务重放保留节点 ID 与原件位置，模板提取保留所选原件的范围。公网 Chrome 验证章节预览、Word 下载、版本、源码和退出，下载源码 SHA-256 为 `fddece410167623da2ec44876c9edeb10c048aab5aabd4cc79d73de59e2a5c1c`。[端到端验收日志](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/Word原件定位/smoke.log)
+- `0.1.32-web` 增加 Word 与 PDF 混合来源定位和官方匿名开户、邮箱绑定。实际 PDF 由 Poppler 解析，隔离验收确认中途重启后继续原任务，以及 Word 模版仅抽取 Word 中确认的范围。官方账户通过本地模拟服务验证开户、退出恢复、邮箱绑定与余额刷新，真实官方开户和发信待验。公网 Chrome 验证 Word、更新日志、源码和退出。下载源码 SHA-256 为 `ef24cf60671a347f199ffaabf11271c95e7ebc5c90101efce2e2c80bc06125df`。[Word 和 PDF 重启验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/投标验收/Word与PDF定位/mixed-restart.log) · [模拟账户验收](/Users/patrick/.codex/visualizations/2026/11/25/01a212cf-3512-7320-9b53-d7cfb0b6bf9d/openbidkit/official-anonymous-account.png)
 
 ### 试用步骤
 
