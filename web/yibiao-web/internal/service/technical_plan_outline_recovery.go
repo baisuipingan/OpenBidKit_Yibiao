@@ -7,22 +7,25 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/patrick/yibiao-web/internal/service/agent/outline"
 )
 
 type OutlineRecoveryPlan struct {
-	SessionFile        string            `json:"session_file"`
-	ProviderEndpoint   string            `json:"provider_endpoint"`
-	Mode               string            `json:"mode"`
-	ProjectName        string            `json:"project_name,omitempty"`
-	MaxLevels          int               `json:"max_levels"`
-	MinimumWords       int               `json:"minimum_words"`
-	MaximumWords       int               `json:"maximum_words"`
-	SectionWords       int               `json:"section_words"`
-	NoTechnicalScores  bool              `json:"no_technical_scores"`
-	HasOriginal        bool              `json:"has_original"`
-	HasWordSources     bool              `json:"has_word_sources,omitempty"`
-	HasMarkdownSources bool              `json:"has_markdown_sources,omitempty"`
-	KnowledgeHashes    map[string]string `json:"knowledge_hashes,omitempty"`
+	SessionFile        string                            `json:"session_file"`
+	ProviderEndpoint   string                            `json:"provider_endpoint"`
+	Mode               string                            `json:"mode"`
+	ProjectName        string                            `json:"project_name,omitempty"`
+	MaxLevels          int                               `json:"max_levels"`
+	MinimumWords       int                               `json:"minimum_words"`
+	MaximumWords       int                               `json:"maximum_words"`
+	SectionWords       int                               `json:"section_words"`
+	NoTechnicalScores  bool                              `json:"no_technical_scores"`
+	HasOriginal        bool                              `json:"has_original"`
+	HasWordSources     bool                              `json:"has_word_sources,omitempty"`
+	HasMarkdownSources bool                              `json:"has_markdown_sources,omitempty"`
+	KnowledgeHashes    map[string]string                 `json:"knowledge_hashes,omitempty"`
+	WordAdjustment     *outline.WordAdjustmentCheckpoint `json:"word_adjustment,omitempty"`
 }
 
 type OutlineRestartTask struct {
@@ -36,10 +39,12 @@ func (s *TechnicalPlanService) ListOutlineRestartTasks(ctx context.Context) ([]O
 	rows, err := s.pool.Query(ctx, `
 SELECT m.tenant_id::text, m.project_id::text, m.extra #>> '{outlineGenerationTask,task_id}',
        COALESCE(r.session_id, ''), COALESCE(r.workspace_dir, ''), COALESCE(u.id::text, ''),
-       CASE WHEN m.extra #>> '{outlineGenerationTask,stats,outline_selection,confirmed}' = 'false'
+       CASE WHEN (m.extra #>> '{outlineGenerationTask,stats,outline_selection,confirmed}' = 'false'
+          OR m.extra #> '{outlineRecovery,word_adjustment}' IS NOT NULL)
           AND jsonb_typeof(m.extra #> '{outlineGenerationTask,stats,outline_selection,items}') = 'array'
           AND (m.extra #> '{outlineGenerationTask,stats,outline_selection,items}') <> '[]'::jsonb
-          AND r.status IN ('running', 'interrupted')
+          AND (r.status IN ('running', 'interrupted') OR
+               (r.status IN ('success', 'error') AND COALESCE(m.extra #>> '{outlineRecovery,word_adjustment,finalHash}', '') <> ''))
           THEN m.extra->'outlineRecovery' END
 FROM technical_plan_meta m
 JOIN projects p ON p.id = m.project_id AND p.tenant_id = m.tenant_id AND p.deleted_at IS NULL
@@ -114,13 +119,16 @@ func (s *TechnicalPlanService) PrepareOutlineRestart(ctx context.Context, task O
 UPDATE task_runs r
 SET status = 'interrupted', finished_at = now()
 WHERE r.tenant_id = $1 AND r.project_id = $2 AND r.task_id::text = $3 AND r.session_id = $4
-  AND r.kind = 'outline-generation' AND r.status IN ('running', 'interrupted')
+  AND r.kind = 'outline-generation' AND r.status IN ('running', 'interrupted', 'success', 'error')
   AND EXISTS (
     SELECT 1 FROM technical_plan_meta m
     WHERE m.tenant_id = r.tenant_id AND m.project_id = r.project_id
       AND m.extra #>> '{outlineGenerationTask,task_id}' = r.task_id::text
       AND m.extra #>> '{outlineGenerationTask,status}' = 'running'
-      AND m.extra #>> '{outlineGenerationTask,stats,outline_selection,confirmed}' = 'false'
+      AND (m.extra #>> '{outlineGenerationTask,stats,outline_selection,confirmed}' = 'false'
+        OR m.extra #> '{outlineRecovery,word_adjustment}' IS NOT NULL)
+      AND (r.status IN ('running', 'interrupted') OR
+           COALESCE(m.extra #>> '{outlineRecovery,word_adjustment,finalHash}', '') <> '')
   )
 RETURNING task_id::text`, tid, pid, task.TaskID, task.SessionID).Scan(&task.TaskID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -130,4 +138,32 @@ RETURNING task_id::text`, tid, pid, task.TaskID, task.SessionID).Scan(&task.Task
 		return fmt.Errorf("准备目录运行记录失败：%w", err)
 	}
 	return nil
+}
+
+func (s *TechnicalPlanService) SaveOutlineWordAdjustmentCheckpoint(ctx context.Context, tenantID, projectID, taskID, sessionID string, state *outline.WordAdjustmentCheckpoint) error {
+	tid, pid, err := s.resolve(tenantID, projectID)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	result, err := s.pool.Exec(ctx, `
+UPDATE technical_plan_meta
+SET extra = jsonb_set(extra, '{outlineRecovery,word_adjustment}', $4::jsonb)
+WHERE tenant_id = $1 AND project_id = $2
+  AND extra #>> '{outlineGenerationTask,task_id}' = $3
+  AND extra #>> '{outlineGenerationTask,status}' = 'running'
+  AND extra #>> '{outlineGenerationTask,stats,outline_selection,confirmed}' = 'true'
+  AND jsonb_typeof(extra->'outlineRecovery') = 'object'
+  AND EXISTS (
+    SELECT 1 FROM task_runs r WHERE r.tenant_id = $1 AND r.project_id = $2
+      AND r.task_id::text = $3 AND r.session_id = $5 AND r.kind = 'outline-generation' AND r.status = 'running'
+  )
+`, tid, pid, taskID, raw, sessionID)
+	if err == nil && result.RowsAffected() != 1 {
+		return ErrOutlineSelectionChanged
+	}
+	return err
 }

@@ -8,11 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/patrick/yibiao-web/internal/service/workspace"
 )
@@ -105,6 +108,91 @@ func TestMonitorStreamsExecutionMetadataWithoutRawContents(t *testing.T) {
 	if !slices.Equal(replay, liveEvents) {
 		t.Fatalf("replay differed from live events: got %+v, want %+v", replay, liveEvents)
 	}
+}
+
+func TestTaskRunCompletionWaitsForBusinessCommit(t *testing.T) {
+	running := make(chan struct{})
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch {
+		case strings.HasSuffix(request.URL.Path, "/events"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			<-running
+			fmt.Fprint(w, "data: {\"type\":\"task_end\",\"status\":\"success\"}\n\n")
+			w.(http.Flusher).Flush()
+			<-request.Context().Done()
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(request.URL.Path, "/run") {
+				close(running)
+			}
+			io.WriteString(w, `{"ok":true,"data":{"sessionId":"fixture"}}`)
+		}
+	}))
+	defer sidecar.Close()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	work, err := workspace.NewManager(t.TempDir(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := NewService(NewClient(sidecar.URL, ""), work, log)
+	recorder := fixtureTerminalRecorder{completion: make(chan string, 1)}
+	runner.SetTaskRunRecorder(recorder)
+	started, allowReturn := make(chan struct{}), make(chan struct{})
+	handle, err := runner.StartTask(t.Context(), TaskSpec{
+		TenantID: "tenant", OwnerID: "owner", ProjectID: "project",
+		Type: "fixture", Provider: Provider{BaseURL: sidecar.URL, APIKey: "fixture"},
+		ActiveTools: []string{"write"}, Stages: []Stage{{ID: "draft"}},
+		FinishAfterCommit: true,
+		OnComplete: func(_ context.Context, _, _ string, modelSucceeded bool) error {
+			if !modelSucceeded {
+				t.Error("fixture model should have completed successfully")
+			}
+			close(started)
+			<-allowReturn
+			return fmt.Errorf("%w: fixture commit failed", ErrCommitDeferred)
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("business completion did not start")
+	}
+	select {
+	case message := <-recorder.completion:
+		t.Errorf("task already recorded completion: %s", message)
+	default:
+	}
+	close(allowReturn)
+	select {
+	case <-handle.Done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("task did not finish")
+	}
+	select {
+	case message := <-recorder.completion:
+		if message != "false: task commit deferred: fixture commit failed" {
+			t.Fatalf("wrong terminal result: %s", message)
+		}
+	default:
+		t.Fatal("missing terminal result")
+	}
+	if _, err := os.Stat(filepath.Join(work.Path(handle.TaskID), ".release")); !os.IsNotExist(err) {
+		t.Fatalf("deferred workspace was marked for cleanup: %v", err)
+	}
+}
+
+type fixtureTerminalRecorder struct {
+	completion chan string
+}
+
+func (r fixtureTerminalRecorder) Create(context.Context, TaskRunCreate) error            { return nil }
+func (r fixtureTerminalRecorder) UpdateProgress(context.Context, string, map[string]any) {}
+func (r fixtureTerminalRecorder) Finish(_ context.Context, _ string, success bool, message string) {
+	r.completion <- fmt.Sprintf("%t: %s", success, message)
 }
 
 func TestMonitorTimelineBoundsReplayByTenantUserAndProject(t *testing.T) {

@@ -249,17 +249,7 @@ func clearUnverifiedSources(items []*SelectionItem) {
 	}
 }
 
-func validateConfirmedOutline(workspace string, confirmed Selection) error {
-	data, err := readWorkspaceFile(workspace, OutlineFile)
-	if err != nil {
-		return err
-	}
-	var actual struct {
-		Outline []rawNode `json:"outline"`
-	}
-	if err := json.Unmarshal(cleanJSON(data), &actual); err != nil {
-		return err
-	}
+func validateConfirmedNodes(selected []*SelectionItem, actual []rawNode) error {
 	var check func([]*SelectionItem, []rawNode) error
 	check = func(selected []*SelectionItem, output []rawNode) error {
 		if len(selected) != len(output) {
@@ -286,5 +276,5 @@ func validateConfirmedOutline(workspace string, confirmed Selection) error {
 		}
 		return nil
 	}
-	return check(confirmed.SelectedItems(), actual.Outline)
+	return check(selected, actual)
 }

@@ -4,6 +4,7 @@ package outline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -56,7 +57,7 @@ type Result struct {
 // Runner 编排目录生成任务。
 type Runner struct {
 	// onOutlineDone 目录产物入库后的回调（用于写进节点表）。
-	onOutlineDone func(ctx context.Context, tenantID, projectID, taskID string, succeeded bool)
+	onOutlineDone func(ctx context.Context, tenantID, projectID, taskID, finalHash string, failure error) error
 
 	agentSvc  *agent.Service
 	artifacts *artifact.Service
@@ -97,6 +98,10 @@ type StartOptions struct {
 	Ready                <-chan struct{}
 	OnEvent              func(agent.TaskEvent)
 	ReviewSelection      func(context.Context, string, Selection) (Selection, error)
+	OnWordAdjustment     func(context.Context, string, WordAdjustmentStatus) error
+	ResumeWordAdjustment *WordAdjustmentCheckpoint
+	ConfirmedSelection   Selection
+	SaveWordCheckpoint   func(context.Context, string, string, *WordAdjustmentCheckpoint) error
 }
 
 // Start 启动目录生成任务。
@@ -117,7 +122,9 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		Timeout:     45 * time.Minute,
 		ResumeFrom:  opts.Resume,
 	}
+	spec.FinishAfterCommit = true
 	artifactFiles := []string{OutlineFile}
+	var wordAdjustment *outlineWordAdjustment
 	if opts.Expansion == "original-only" && opts.OriginalMarkdownPath != "" {
 		source, err := os.ReadFile(opts.OriginalMarkdownPath)
 		if err != nil {
@@ -138,8 +145,14 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		formats := newFormatMaterial(opts.WordSources, opts.MarkdownSources)
 		spec.Stages = generationStages(opts)
 		if opts.ReviewSelection != nil {
-			var confirmed Selection
+			confirmed := opts.ConfirmedSelection
 			var confirmedMu sync.RWMutex
+			confirmedItems := func() []*SelectionItem {
+				confirmedMu.RLock()
+				defer confirmedMu.RUnlock()
+				return confirmed.SelectedItems()
+			}
+			wordAdjustment = newOutlineWordAdjustment(opts, confirmedItems)
 			review := func(ctx context.Context, taskID string, selection Selection) (Selection, error) {
 				accepted, err := opts.ReviewSelection(ctx, taskID, selection)
 				if err == nil {
@@ -170,14 +183,23 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 							return accepted, validateKnowledgeSnapshot(workspace, opts.KnowledgeHashes)
 						})
 				},
-				"outline-review": func(_ context.Context, workspace string) error {
-					if err := validateFinalOutline(workspace, opts.MaxLevels); err != nil {
+				"outline-review": func(ctx context.Context, workspace string) error {
+					if wordAdjustment != nil && hasConfirmedAILeaves(confirmedItems()) {
+						return wordAdjustment.review(ctx, workspace)
+					}
+					nodes, err := readStageOutline(workspace, OutlineFile, opts.MaxLevels)
+					if err != nil {
 						return err
 					}
-					confirmedMu.RLock()
-					defer confirmedMu.RUnlock()
-					return validateConfirmedOutline(workspace, confirmed)
+					return validateConfirmedNodes(confirmedItems(), nodes)
 				},
+			}
+			if wordAdjustment != nil {
+				spec.StagePreparers = map[string]agent.StagePreparer{
+					wordAdjustmentID: wordAdjustment.prepare,
+					"outline-review": wordAdjustment.prepareReview,
+				}
+				spec.StageValidators[wordAdjustmentID] = wordAdjustment.validate
 			}
 		}
 		if opts.Resume == nil {
@@ -198,10 +220,16 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			if opts.ReviewSelection == nil {
 				return nil, fmt.Errorf("缺少一级目录恢复检查点")
 			}
-			index := slices.IndexFunc(spec.Stages, func(stage agent.Stage) bool { return stage.ID == "initial-outline" })
+			resumeStage := "initial-outline"
+			if opts.ResumeWordAdjustment != nil {
+				resumeStage = wordAdjustmentID
+			}
+			index := slices.IndexFunc(spec.Stages, func(stage agent.Stage) bool { return stage.ID == resumeStage })
+			if index < 0 {
+				return nil, fmt.Errorf("缺少目录恢复阶段")
+			}
 			spec.Stages = spec.Stages[index:]
-			// A recovered session re-enters the durable confirmation boundary without prompting Pi again.
-			spec.Stages[0].SkipPrompt = true
+			spec.Stages[0].SkipPrompt = resumeStage == "initial-outline"
 		}
 		spec.CustomTools = opts.ToolDecls
 		spec.WorkspaceInstructions = BuildWorkspaceInstructions(opts.ToolDecls)
@@ -215,13 +243,28 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		if opts.Ready != nil {
 			<-opts.Ready
 		}
-		if succeeded {
-			if err := validateFinalOutline(workspaceDir, opts.MaxLevels); err != nil {
-				if r.onOutlineDone != nil {
-					r.onOutlineDone(cctx, opts.TenantID, opts.ProjectID, taskID, false)
+		finalHash := ""
+		if wordAdjustment != nil {
+			wordAdjustment.mu.Lock()
+			if state := wordAdjustment.checkpoint; state != nil && state.FinalHash != "" {
+				data, err := readWorkspaceFile(workspaceDir, OutlineFile)
+				if err == nil && storage.HashBytes(data) == state.FinalHash {
+					finalHash = state.FinalHash
 				}
-				return err
 			}
+			wordAdjustment.mu.Unlock()
+		}
+		finish := func(failure error) error {
+			if r.onOutlineDone != nil {
+				return r.onOutlineDone(cctx, opts.TenantID, opts.ProjectID, taskID, finalHash, failure)
+			}
+			return failure
+		}
+		if !succeeded {
+			return finish(errors.New("目录生成失败：未得到有效目录"))
+		}
+		if err := validateFinalOutline(workspaceDir, opts.MaxLevels); err != nil {
+			return finish(err)
 		}
 		result, err := r.artifacts.CommitWorkspace(cctx, storage.Scope{
 			TenantID:  opts.TenantID,
@@ -234,19 +277,22 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			Source:        "agent",
 		})
 		if err != nil {
-			return fmt.Errorf("提交目录产物失败: %w", err)
+			return finish(fmt.Errorf("提交目录产物失败: %w", err))
+		}
+		if !slices.ContainsFunc(result.Assets, func(asset *artifact.Asset) bool { return asset.Name == OutlineFile }) {
+			for _, skipped := range result.Skipped {
+				if skipped.Path == OutlineFile {
+					return finish(fmt.Errorf("提交目录产物失败: %s", skipped.Reason))
+				}
+			}
+			return finish(errors.New("提交目录产物失败：未保存最终目录"))
 		}
 		r.log.Info("目录产物已入库",
 			slog.String("task_id", taskID),
 			slog.Int("count", len(result.Assets)),
 		)
 
-		// 产物入库后立刻写进节点表，否则前端读不到目录。
-		if r.onOutlineDone != nil {
-			r.onOutlineDone(cctx, opts.TenantID, opts.ProjectID, taskID, succeeded)
-		}
-
-		return nil
+		return finish(nil)
 	}
 
 	handle, err := r.agentSvc.StartTask(ctx, spec, opts.OnEvent)
@@ -492,6 +538,6 @@ func toolNames(decls []any) []string {
 }
 
 // SetOnOutlineDone 注入目录产物入库后的回调。
-func (r *Runner) SetOnOutlineDone(fn func(ctx context.Context, tenantID, projectID, taskID string, succeeded bool)) {
+func (r *Runner) SetOnOutlineDone(fn func(ctx context.Context, tenantID, projectID, taskID, finalHash string, failure error) error) {
 	r.onOutlineDone = fn
 }

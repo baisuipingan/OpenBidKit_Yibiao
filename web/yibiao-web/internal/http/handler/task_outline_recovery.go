@@ -76,9 +76,16 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 	if plan.ProviderEndpoint != storage.HashBytes([]byte(provider.BaseURL)) {
 		return errors.New("文本模型地址已变化")
 	}
+	var confirmed outline.Selection
+	if plan.WordAdjustment != nil {
+		confirmed, err = t.tpSvc.LoadConfirmedOutlineSelection(ctx, task.TenantID, task.ProjectID, task.TaskID)
+		if err != nil {
+			return err
+		}
+	}
 	var wordSources []businesstemplate.WordSourceBlocks
 	var markdownSources []outline.MarkdownSource
-	if plan.HasWordSources || plan.HasMarkdownSources {
+	if plan.WordAdjustment == nil && (plan.HasWordSources || plan.HasMarkdownSources) {
 		state, err := t.tpSvc.LoadState(ctx, task.TenantID, task.ProjectID)
 		if err != nil {
 			return err
@@ -108,11 +115,19 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 		Mode: plan.Mode, ProjectName: plan.ProjectName, MaxLevels: plan.MaxLevels,
 		MinimumWords: plan.MinimumWords, MaximumWords: plan.MaximumWords, SectionWords: plan.SectionWords,
 		OriginalMarkdownPath: originalPath, NoTechnicalScoreMode: plan.NoTechnicalScores,
-		WordSources:     wordSources,
-		MarkdownSources: markdownSources,
-		KnowledgeHashes: plan.KnowledgeHashes,
-		Resume:          &agent.ResumeSpec{TaskID: task.TaskID, WorkspaceDir: task.WorkspaceDir, SessionFile: plan.SessionFile},
-		Ready:           ready,
+		WordSources:          wordSources,
+		MarkdownSources:      markdownSources,
+		KnowledgeHashes:      plan.KnowledgeHashes,
+		Resume:               &agent.ResumeSpec{TaskID: task.TaskID, WorkspaceDir: task.WorkspaceDir, SessionFile: plan.SessionFile},
+		Ready:                ready,
+		ResumeWordAdjustment: plan.WordAdjustment,
+		ConfirmedSelection:   confirmed,
+		SaveWordCheckpoint: func(ctx context.Context, id, sessionID string, state *outline.WordAdjustmentCheckpoint) error {
+			return t.tpSvc.SaveOutlineWordAdjustmentCheckpoint(ctx, task.TenantID, task.ProjectID, id, sessionID, state)
+		},
+		OnWordAdjustment: func(ctx context.Context, id string, status outline.WordAdjustmentStatus) error {
+			return t.publishOutlineWordAdjustment(ctx, task.TenantID, task.ProjectID, task.OwnerID, id, status)
+		},
 		ReviewSelection: func(ctx context.Context, taskID string, selection outline.Selection) (outline.Selection, error) {
 			return t.waitForOutlineSelection(ctx, task.TenantID, task.ProjectID, task.OwnerID, taskID, selection, plan)
 		},

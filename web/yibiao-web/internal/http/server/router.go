@@ -3,12 +3,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
@@ -262,25 +264,35 @@ func New(d Deps) (*echo.Echo, func()) {
 	})
 	outlineRunner := outline.NewRunner(agentSvc, artifactSvc, d.Logger)
 	// 目录产物入库后写进节点表，否则前端目录页拿不到数据。
-	outlineRunner.SetOnOutlineDone(func(ctx context.Context, tenantID, projectID, taskID string, succeeded bool) {
-		var n int
-		var err error
-		if succeeded {
-			n, err = tpSvc.SyncOutlineFromArtifacts(ctx, tenantID, projectID, taskID, artifactSvc, d.Logger)
-		}
-		if err != nil {
-			d.Logger.Warn("目录回写失败", slog.String("task_id", taskID), slog.String("error", err.Error()))
+	outlineRunner.SetOnOutlineDone(func(ctx context.Context, tenantID, projectID, taskID, finalHash string, failure error) error {
+		if failure == nil {
+			var n int
+			n, failure = tpSvc.SyncOutlineFromArtifacts(ctx, tenantID, projectID, taskID, artifactSvc, d.Logger)
+			if failure == nil && n == 0 {
+				failure = errors.New("未得到有效目录")
+			}
 		}
 		status := "success"
-		if !succeeded || err != nil || n == 0 {
+		deferred := false
+		if failure != nil {
 			status = "error"
-			msg := "目录生成失败：未得到有效目录"
-			if err != nil {
-				msg = "目录生成失败：" + err.Error()
+			failureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if finalHash != "" && !errors.Is(failure, service.ErrOutlineSelectionChanged) {
+				var deferErr error
+				deferred, deferErr = tpSvc.DeferGeneratedOutline(failureCtx, tenantID, projectID, taskID, finalHash)
+				if deferErr != nil {
+					// A temporary database outage must not release a verified final workspace.
+					deferred = true
+					d.Logger.Warn("保存目录恢复状态失败", slog.String("error", deferErr.Error()))
+				}
 			}
-			if markErr := tpSvc.MarkOutlineFailed(ctx, tenantID, projectID, taskID, msg); markErr != nil {
+			if deferred {
+				failure = fmt.Errorf("%w: %w", agent.ErrCommitDeferred, failure)
+			} else if markErr := tpSvc.MarkOutlineFailed(failureCtx, tenantID, projectID, taskID, failure.Error()); markErr != nil {
 				d.Logger.Warn("写入目录失败状态失败", slog.String("error", markErr.Error()))
 			}
+			ctx = failureCtx
 		}
 		if taskH != nil {
 			taskH.MarkDone(taskID, status)
@@ -289,7 +301,7 @@ func New(d Deps) (*echo.Echo, func()) {
 		state, loadErr := tpSvc.LoadState(ctx, tenantID, projectID)
 		if loadErr != nil {
 			d.Logger.Warn("目录完成后读状态失败", slog.String("error", loadErr.Error()))
-			return
+			return failure
 		}
 		taskPayload := state.OutlineGenerationTask
 		if taskPayload == nil {
@@ -304,6 +316,7 @@ func New(d Deps) (*echo.Echo, func()) {
 				"outlineWordControlSnapshot": state.OutlineWordControlSnapshot,
 			},
 		})
+		return failure
 	})
 	contentRunner := content.NewRunner(agentSvc, artifactSvc, d.Logger)
 	// 正文产物入库后写进节点表，否则前端看不到生成内容。

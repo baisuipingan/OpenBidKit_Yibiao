@@ -65,85 +65,69 @@ export function createAskUserTool(ctx) {
     },
 
     execute: async (_toolCallId, params) => {
-      const questionId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-      const question = {
-        questionId,
-        sessionId: ctx.sessionId || '',
-        question: String(params?.question || ''),
-        options: Array.isArray(params?.options) ? params.options.map(String) : [],
-        defaultAnswer: params?.defaultAnswer ? String(params.defaultAnswer) : '',
-        reason: params?.reason ? String(params.reason) : '',
-        askedAt: new Date().toISOString(),
-      };
-
-      if (!question.question) {
+      if (!String(params?.question || '')) {
         return {
           content: [{ type: 'text', text: '提问失败：question 不能为空' }],
           isError: true,
         };
       }
+      const result = await askUser(ctx, params);
+      return {
+        content: [{ type: 'text', text: result.timedOut
+          ? (result.text ? '用户未在时限内回答，按默认值继续：' + result.text
+            : '用户未在时限内回答。请按你的专业判断继续，并在结果中说明这个假设。')
+          : (result.text || '（用户未填写内容）') }],
+        details: result.timedOut
+          ? { questionId: result.questionId, timedOut: true, usedDefault: Boolean(result.text) }
+          : { questionId: result.questionId, answered: true },
+      };
+    },
+  };
+}
 
-      // 建一个挂起的 Promise，等待用户回答
-      let resolveFn;
-      let rejectFn;
-      const answerPromise = new Promise((resolve, reject) => {
-        resolveFn = resolve;
-        rejectFn = reject;
-      });
-
-      pendingQuestions.set(questionId, { question, resolve: resolveFn, reject: rejectFn });
-
-      // 推给前端
+// Program-owned questions share the pending-question store with Agent tools.
+export async function askUser(ctx, params, signal, onAnswer) {
+  const questionId = params.questionId || 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const question = {
+    questionId,
+    sessionId: ctx.sessionId || '',
+    question: String(params?.question || ''),
+    options: Array.isArray(params?.options) ? params.options.map(String) : [],
+    defaultAnswer: params?.defaultAnswer ? String(params.defaultAnswer) : '',
+    reason: params?.reason ? String(params.reason) : '',
+    ...(params?.customOption ? { customOption: String(params.customOption) } : {}),
+    askedAt: new Date().toISOString(),
+  };
+  let timer;
+  let abort;
+  const response = new Promise((resolve, reject) => {
+    pendingQuestions.set(questionId, { question, resolve, reject, onAnswer });
+    const wait = params.deadlineMs ? Math.max(0, params.deadlineMs - Date.now()) : QUESTION_TIMEOUT_MS;
+    timer = setTimeout(() => resolve({ timedOut: true }), wait);
+    abort = () => reject(new Error('问题已取消'));
+  });
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    if (signal?.aborted) abort();
+    else {
       try {
         ctx.emit?.('user_question', question);
       } catch {
-        /* 忽略 */
+        // Delivery failure does not change the question timeout.
       }
+    }
+    const result = await response;
+    return {
+      questionId,
+      text: result.timedOut ? question.defaultAnswer : String(result.answer ?? ''),
+      timedOut: Boolean(result.timedOut),
+    };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    pendingQuestions.delete(questionId);
+  }
 
-      console.log(`[ask_user] 提问 ${questionId}: ${question.question.slice(0, 60)}`);
-
-      // 等待回答（带超时）
-      let timer;
-      const timeoutPromise = new Promise((resolve) => {
-        timer = setTimeout(() => {
-          resolve({ __timeout: true });
-        }, QUESTION_TIMEOUT_MS);
-      });
-
-      try {
-        const result = await Promise.race([answerPromise, timeoutPromise]);
-
-        if (result && result.__timeout) {
-          const fallback = question.defaultAnswer;
-          console.log(`[ask_user] 提问 ${questionId} 超时${fallback ? `，使用默认值：${fallback}` : ''}`);
-
-          return {
-            content: [
-              {
-                type: 'text',
-                text: fallback
-                  ? `用户未在时限内回答，按默认值继续：${fallback}`
-                  : '用户未在时限内回答。请按你的专业判断继续，并在结果中说明这个假设。',
-              },
-            ],
-            details: { questionId, timedOut: true, usedDefault: Boolean(fallback) },
-          };
-        }
-
-        const answer = String(result?.answer ?? '');
-        console.log(`[ask_user] 提问 ${questionId} 已回答: ${answer.slice(0, 60)}`);
-
-        return {
-          content: [{ type: 'text', text: answer || '（用户未填写内容）' }],
-          details: { questionId, answered: true },
-        };
-      } finally {
-        clearTimeout(timer);
-        pendingQuestions.delete(questionId);
-      }
-    },
-  };
 }
 
 /**
@@ -151,14 +135,22 @@ export function createAskUserTool(ctx) {
  *
  * @returns {{ok: boolean, error?: string}}
  */
-export function answerQuestion(questionId, answer) {
+export async function answerQuestion(questionId, answer) {
   const pending = pendingQuestions.get(questionId);
   if (!pending) {
     return { ok: false, error: '问题不存在或已超时' };
   }
 
+  const text = String(answer ?? '');
+  if (pending.onAnswer) {
+    try {
+      await pending.onAnswer(text);
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
+  }
   pendingQuestions.delete(questionId);
-  pending.resolve({ answer: String(answer ?? '') });
+  pending.resolve({ answer: text });
   return { ok: true };
 }
 

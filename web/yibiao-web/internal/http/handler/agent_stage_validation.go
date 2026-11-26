@@ -15,12 +15,24 @@ func RegisterAgentStageValidation(e *echo.Echo, agents *agent.Service, internalT
 			return httpx.Unauthorized("内部令牌无效")
 		}
 		var req struct {
-			SessionID string `json:"sessionId"`
-			TaskID    string `json:"taskId"`
-			StageID   string `json:"stageId"`
+			SessionID string             `json:"sessionId"`
+			TaskID    string             `json:"taskId"`
+			StageID   string             `json:"stageId"`
+			Prepare   bool               `json:"prepare"`
+			Answer    *agent.StageAnswer `json:"answer"`
 		}
 		if err := c.Bind(&req); err != nil || req.SessionID == "" || req.TaskID == "" || req.StageID == "" {
 			return httpx.BadRequest("缺少阶段校验信息")
+		}
+		if req.Prepare {
+			result, err, ok := agents.PrepareStage(c.Request().Context(), req.SessionID, req.TaskID, req.StageID, req.Answer)
+			if !ok {
+				return httpx.Forbidden("阶段准备不可用")
+			}
+			if err != nil {
+				return httpx.Fail(c, "STAGE_PREPARATION_FAILED", err.Error())
+			}
+			return httpx.OK(c, result)
 		}
 		err, ok := agents.ValidateStage(c.Request().Context(), req.SessionID, req.TaskID, req.StageID)
 		if !ok {

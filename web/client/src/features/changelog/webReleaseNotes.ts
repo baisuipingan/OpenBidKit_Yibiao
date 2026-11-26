@@ -6,6 +6,14 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.52-web',
+    changes: [
+      '目录小节数量与字数目标不一致时，可以保留当前目录，让 AI 调整，或补充自己的要求。',
+      '生成中的目录字数调整可以在刷新或服务重启后继续。回答超时后保留当前目录。',
+      '废标检查的 Excel 报告列出三类检查状态、失败原因和实际检查的投标文件。',
+    ],
+  },
+  {
     version: '0.1.51-web',
     changes: [
       '废标项检查支持分批追加招标原件，刷新后可逐份查看和移除。',

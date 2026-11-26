@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/patrick/yibiao-web/internal/service/agent/outline"
 	"github.com/patrick/yibiao-web/internal/store"
 )
 
@@ -59,85 +61,85 @@ func (s *TechnicalPlanService) MarkOutlineFailed(
 	if err != nil {
 		return err
 	}
-	meta, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
-		ProjectID: pid, TenantID: tid,
-	})
-	if err != nil {
-		return err
-	}
-	extra := map[string]any{}
-	if len(meta.Extra) > 0 {
-		_ = json.Unmarshal(meta.Extra, &extra)
-	}
-	if extra == nil {
-		extra = map[string]any{}
-	}
 	if message == "" {
 		message = "目录生成失败"
 	}
-	previous, _ := extra["outlineGenerationTask"].(map[string]any)
-	delete(extra, "outlineRecovery")
-	failed := map[string]any{
-		"task_id":      taskID,
-		"type":         "outline-generation",
-		"status":       "error",
-		"progress":     0,
-		"error":        message,
-		"message":      message,
-		"logs":         []string{message},
-		"completed_at": time.Now().UTC().Format(time.RFC3339),
-	}
-	if previous["task_id"] == taskID && previous["stats"] != nil {
-		failed["stats"] = previous["stats"]
-	}
-	extra["outlineGenerationTask"] = failed
-	raw, _ := json.Marshal(extra)
-	if err := s.q.UpdateTechnicalPlanExtra(ctx, store.UpdateTechnicalPlanExtraParams{
-		TenantID: tid, ProjectID: pid, Extra: raw,
-	}); err != nil {
+	_, err = s.pool.Exec(ctx, `
+UPDATE technical_plan_meta
+SET extra = jsonb_set(extra - 'outlineRecovery', '{outlineGenerationTask}',
+      extra->'outlineGenerationTask' ||
+      jsonb_build_object('status', 'error', 'progress', 0, 'error', $4::text,
+        'message', $4::text, 'logs', jsonb_build_array($4::text), 'completed_at', now())),
+    updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2
+  AND extra #>> '{outlineGenerationTask,task_id}' = $3
+  AND extra #>> '{outlineGenerationTask,status}' = 'running'`, tid, pid, taskID, message)
+	if err != nil {
 		return fmt.Errorf("写入目录失败状态失败: %w", err)
 	}
 	return nil
 }
 
-// PersistOutlineGenerationSuccess 在节点落库后写入 success 任务态。
-func (s *TechnicalPlanService) PersistOutlineGenerationSuccess(
-	ctx context.Context,
-	tenantID, projectID, taskID string,
-	nodeCount int,
-) error {
+// DeferGeneratedOutline records a storage failure while retaining the validated final artifact.
+func (s *TechnicalPlanService) DeferGeneratedOutline(ctx context.Context, tenantID, projectID, taskID, finalHash string) (bool, error) {
+	if finalHash == "" {
+		return false, nil
+	}
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {
+		return false, err
+	}
+	const message = "目录已生成，保存失败。服务重启后将继续保存。"
+	result, err := s.pool.Exec(ctx, `
+UPDATE technical_plan_meta
+SET extra=jsonb_set(extra, '{outlineGenerationTask}', extra->'outlineGenerationTask' ||
+    jsonb_build_object('message', $5::text,
+      'logs', coalesce(extra #> '{outlineGenerationTask,logs}', '[]'::jsonb) || jsonb_build_array($5::text))),
+    updated_at=now()
+WHERE tenant_id=$1 AND project_id=$2
+  AND extra #>> '{outlineGenerationTask,task_id}'=$3
+  AND extra #>> '{outlineGenerationTask,status}'='running'
+  AND extra #>> '{outlineRecovery,word_adjustment,finalHash}'=$4`, tid, pid, taskID, finalHash, message)
+	return err == nil && result.RowsAffected() == 1, err
+}
+
+func completeGeneratedOutline(ctx context.Context, tx pgx.Tx, tenant, project uuid.UUID, taskID string, nodeCount int) error {
+	q := store.New(tx)
+	if _, err := q.EnsureGenerationConfig(ctx, store.EnsureGenerationConfigParams{
+		ProjectID: project, TenantID: tenant,
+	}); err != nil {
 		return err
 	}
-	meta, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
-		ProjectID: pid, TenantID: tid,
-	})
+	message := fmt.Sprintf("目录生成完成（%d 个节点）", nodeCount)
+	result, err := tx.Exec(ctx, `
+UPDATE technical_plan_meta m
+SET extra = jsonb_set(m.extra - 'outlineRecovery', '{outlineGenerationTask}',
+      jsonb_build_object('task_id', $3::text, 'type', 'outline-generation', 'status', 'success',
+        'progress', 100, 'message', $4::text, 'logs', jsonb_build_array($4::text), 'completed_at', now())
+      || CASE WHEN m.extra #> '{outlineGenerationTask,stats,outline}' IS NULL THEN '{}'::jsonb
+              ELSE jsonb_build_object('stats', jsonb_build_object('outline', m.extra #> '{outlineGenerationTask,stats,outline}')) END),
+    outline_word_control_snapshot = jsonb_build_object(
+      'minimumWords', coalesce(m.extra #> '{outlineRecovery,minimum_words}', to_jsonb(c.minimum_words)),
+      'maximumWords', coalesce(m.extra #> '{outlineRecovery,maximum_words}', to_jsonb(c.maximum_words)),
+      'sectionWords', coalesce(m.extra #> '{outlineRecovery,section_words}', to_jsonb(c.section_words))),
+    updated_at = now()
+FROM technical_plan_generation_config c
+WHERE m.tenant_id = $1 AND m.project_id = $2
+  AND c.tenant_id = m.tenant_id AND c.project_id = m.project_id
+  AND m.extra #>> '{outlineGenerationTask,task_id}' = $3`,
+		tenant, project, taskID, message)
 	if err != nil {
-		return err
+		return fmt.Errorf("保存目录完成状态失败: %w", err)
 	}
-	extra := map[string]any{}
-	if len(meta.Extra) > 0 {
-		_ = json.Unmarshal(meta.Extra, &extra)
+	if result.RowsAffected() != 1 {
+		return ErrOutlineSelectionChanged
 	}
-	if extra == nil {
-		extra = map[string]any{}
-	}
-	msg := fmt.Sprintf("目录生成完成（%d 个节点）", nodeCount)
-	delete(extra, "outlineRecovery")
-	extra["outlineGenerationTask"] = map[string]any{
-		"task_id":      taskID,
-		"type":         "outline-generation",
-		"status":       "success",
-		"progress":     100,
-		"message":      msg,
-		"logs":         []string{msg},
-		"completed_at": time.Now().UTC().Format(time.RFC3339),
-	}
-	raw, _ := json.Marshal(extra)
-	return s.q.UpdateTechnicalPlanExtra(ctx, store.UpdateTechnicalPlanExtraParams{
-		TenantID: tid, ProjectID: pid, Extra: raw,
-	})
+	_, err = tx.Exec(ctx, `
+UPDATE task_runs
+SET status='success', error='', finished_at=now(), heartbeat_at=now()
+WHERE tenant_id=$1 AND project_id=$2 AND task_id::text=$3 AND kind='outline-generation'`,
+		tenant, project, taskID)
+	return err
 }
 
 // LoadOutlineRuntime 读取目录任务态，供最终 SSE 使用。
@@ -157,50 +159,6 @@ func (s *TechnicalPlanService) LoadOutlineRuntime(ctx context.Context, tenantID,
 		_ = json.Unmarshal(raw, &out)
 	}
 	return out, nil
-}
-
-// PersistOutlineWordControlSnapshot 把当前生成配置的字数选项写入 meta 快照列。
-//
-// 桌面版在目录生成完成时固化这份配置；前端用它判断「下一步」是否可点，
-// 以及字数设置是否相对目录已过期。
-func (s *TechnicalPlanService) PersistOutlineWordControlSnapshot(
-	ctx context.Context,
-	tenantID, projectID string,
-) (map[string]any, error) {
-	tid, pid, err := s.resolve(tenantID, projectID)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.q.EnsureGenerationConfig(ctx, store.EnsureGenerationConfigParams{
-		ProjectID: pid, TenantID: tid,
-	}); err != nil {
-		return nil, fmt.Errorf("初始化生成配置失败: %w", err)
-	}
-	cfg, err := s.q.GetGenerationConfig(ctx, store.GetGenerationConfigParams{
-		ProjectID: pid, TenantID: tid,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("读取生成配置失败: %w", err)
-	}
-	snapshot := map[string]any{
-		"minimumWords": cfg.MinimumWords,
-		"maximumWords": cfg.MaximumWords,
-		"sectionWords": cfg.SectionWords,
-	}
-	raw, err := json.Marshal(snapshot)
-	if err != nil {
-		return nil, err
-	}
-	_, err = s.pool.Exec(ctx, `
-UPDATE technical_plan_meta
-   SET outline_word_control_snapshot = $3::jsonb, updated_at = now()
- WHERE project_id = $1 AND tenant_id = $2`,
-		pid, tid, raw,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("保存字数控制快照失败: %w", err)
-	}
-	return snapshot, nil
 }
 
 // PersistContentGenerationStart 写入正文生成 running 态。
@@ -281,6 +239,39 @@ WHERE tenant_id = $1 AND project_id = $2
   AND extra->'outlineGenerationTask'->>'status' = 'running'
 RETURNING extra->'outlineGenerationTask'
 `, tid, pid, taskID, progress, message).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var task map[string]any
+	err = json.Unmarshal(raw, &task)
+	return task, err
+}
+
+func (s *TechnicalPlanService) PersistOutlineWordAdjustment(
+	ctx context.Context, tenantID, projectID, taskID string, status outline.WordAdjustmentStatus,
+) (map[string]any, error) {
+	tid, pid, err := s.resolve(tenantID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	stats, err := json.Marshal(status)
+	if err != nil {
+		return nil, err
+	}
+	var raw []byte
+	err = s.pool.QueryRow(ctx, `
+UPDATE technical_plan_meta
+SET extra = jsonb_set(extra, '{outlineGenerationTask,stats}',
+    coalesce(extra #> '{outlineGenerationTask,stats}', '{}'::jsonb) || jsonb_build_object('outline', $4::jsonb)),
+    updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2
+  AND extra #>> '{outlineGenerationTask,task_id}' = $3
+  AND extra #>> '{outlineGenerationTask,status}' = 'running'
+RETURNING extra->'outlineGenerationTask'
+`, tid, pid, taskID, stats).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

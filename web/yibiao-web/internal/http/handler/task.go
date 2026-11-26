@@ -336,6 +336,15 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		KnowledgeHashes:      knowledgeHashes,
 		Ready:                ready,
 		OnEvent:              onEvent,
+		SaveWordCheckpoint: func(ctx context.Context, id, sessionID string, state *outline.WordAdjustmentCheckpoint) error {
+			if explicitProvider {
+				return nil
+			}
+			return t.tpSvc.SaveOutlineWordAdjustmentCheckpoint(ctx, tenantID, projectID, id, sessionID, state)
+		},
+		OnWordAdjustment: func(ctx context.Context, id string, status outline.WordAdjustmentStatus) error {
+			return t.publishOutlineWordAdjustment(ctx, tenantID, projectID, userID, id, status)
+		},
 		ReviewSelection: func(ctx context.Context, taskID string, selection outline.Selection) (outline.Selection, error) {
 			var checkpoint *service.OutlineRecoveryPlan
 			if !explicitProvider && t.textAgent != nil {

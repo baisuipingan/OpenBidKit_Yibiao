@@ -13,6 +13,7 @@
  */
 
 import path from 'node:path';
+import { rm as removeOutput } from 'node:fs/promises';
 import { createSubmissionPolicy, buildSubmissionRepairPrompt, buildExecutionRetryPrompt } from './submission.mjs';
 import { createStallDetector, buildStallNudge } from './stall.mjs';
 
@@ -261,7 +262,13 @@ export async function runTask(opts) {
         continue;
       }
 
-      let stagePrompt = stage.prompt;
+      const preparation = await stage.prepare?.(emit);
+      throwIfAborted();
+      if (preparation?.skip) {
+        emit('stage_end', { stageId: state.stageId, stageIndex, retries: 0 });
+        continue;
+      }
+      let stagePrompt = preparation?.prompt || stage.prompt;
 
       /** 把待注入的空转提示拼到 prompt 前面 */
       const applyStallNudges = (base) => {
@@ -271,7 +278,7 @@ export async function runTask(opts) {
         return `${prefix}\n\n---\n\n${base}`;
       };
       let executionRetries = 0;
-      const maxExecutionRetries = stage.maxRetries ?? 3;
+      const maxExecutionRetries = stage.fallbackOnError ? 0 : (stage.maxRetries ?? 3);
       let stageDone = false;
 
       // 阶段内循环
@@ -357,6 +364,15 @@ export async function runTask(opts) {
           if (error.aborted || signal?.aborted) {
             throwIfAborted();
             throw error;
+          }
+
+          if (stage.fallbackOnError) {
+            // The stage validator selects the saved draft and ignores a failed partial output.
+            const outputPath = path.join(workspaceDir, stage.outputFile);
+            await removeOutput(outputPath, { force: true });
+            report = await stage.validate({ stageId: state.stageId, taskId });
+            if (report.issues.some((issue) => issue.severity === 'blocking')) throw error;
+            break;
           }
 
           // 执行异常：有次数上限

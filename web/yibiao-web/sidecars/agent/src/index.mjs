@@ -11,7 +11,7 @@
  */
 
 import { createServer } from 'node:http';
-import { answerQuestion, listPendingQuestions, clearSessionQuestions } from './askuser.mjs';
+import { answerQuestion, askUser, listPendingQuestions, clearSessionQuestions } from './askuser.mjs';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -314,9 +314,33 @@ async function handleRun(req, res, sessionId) {
     entry.session.setIdentity(sessionId, taskId);
   }
 
+  async function prepareStage(stage, emit, answer) {
+    const response = await fetch(stage.prepareUrl, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(INTERNAL_TOKEN ? { Authorization: 'Bearer ' + INTERNAL_TOKEN } : {}),
+      },
+      body: JSON.stringify({ prepare: true, taskId, sessionId, stageId: stage.id, answer }),
+    });
+    if (!response.ok) throw new Error('阶段准备失败: HTTP ' + response.status);
+    const payload = await response.json();
+    if (!payload.ok) throw new Error(payload.error?.message || '阶段准备返回失败');
+    const preparation = payload.data;
+    if (!preparation?.question) return preparation;
+    if (answer) throw new Error('当前阶段已经收到用户回答');
+    const result = await askUser({ sessionId, emit }, preparation.question, controller.signal,
+      (text) => prepareStage(stage, emit, { text, persistOnly: true }));
+
+    emit('tool_end', { toolName: 'ask_user', result: { details: { questionId: result.questionId } } });
+    return prepareStage(stage, emit, { text: result.text, timedOut: result.timedOut });
+  }
+
   // 把 HTTP 回调形式的校验包装成 runTask 需要的函数
   const wrappedStages = stages.map((stage) => ({
     ...stage,
+    prepare: stage.prepareUrl ? (emit) => prepareStage(stage, emit) : undefined,
     validate: stage.validateUrl
       ? async (ctx) => {
           const resp = await fetch(stage.validateUrl, {
@@ -490,7 +514,7 @@ async function handleAnswer(req, res, sessionId) {
   if (!listPendingQuestions(sessionId).some((question) => question.questionId === questionId)) {
     return fail(res, 404, 'QUESTION_NOT_FOUND', '该会话没有这个待答问题');
   }
-  const result = answerQuestion(questionId, answer);
+  const result = await answerQuestion(questionId, answer);
   if (!result.ok) {
     return fail(res, 404, 'QUESTION_NOT_FOUND', result.error || '问题不存在');
   }

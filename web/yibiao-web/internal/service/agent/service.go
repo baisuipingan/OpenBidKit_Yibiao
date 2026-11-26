@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -32,6 +33,7 @@ type TaskSpec struct {
 	// Stages 阶段定义，由业务层构造（含 Prompt）
 	Stages          []Stage
 	StageValidators map[string]StageValidator
+	StagePreparers  map[string]StagePreparer
 
 	// WorkspaceInstructions 工作区约定（AGENTS.md 内容）
 	WorkspaceInstructions string
@@ -57,7 +59,9 @@ type TaskSpec struct {
 	// 这是「沙箱 → 资产库」的唯一出口。调研结论：
 	// Agent 写文件 ≠ 用户能拿到文件，必须有显式的登记步骤。
 	OnComplete func(ctx context.Context, workspaceDir string, taskID string, succeeded bool) error
-	OnPause    func(ctx context.Context, workspaceDir string, taskID string) error
+	// FinishAfterCommit keeps the task recoverable until its business state is saved.
+	FinishAfterCommit bool
+	OnPause           func(ctx context.Context, workspaceDir string, taskID string) error
 
 	// ResumeFrom 从旧任务恢复时指定。
 	//
@@ -69,6 +73,9 @@ type TaskSpec struct {
 
 	Timeout time.Duration
 }
+
+// ErrCommitDeferred retains a completed task workspace for replay.
+var ErrCommitDeferred = errors.New("task commit deferred")
 
 // ResumeSpec 是任务恢复参数。
 type ResumeSpec struct {
@@ -112,6 +119,7 @@ type SessionContext struct {
 	SessionFile     string
 	StartedAt       time.Time
 	stageValidators map[string]StageValidator
+	stagePreparers  map[string]StagePreparer
 }
 
 // Service 编排 Agent 任务。
@@ -343,12 +351,15 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 	if len(spec.Stages) == 0 {
 		return nil, fmt.Errorf("任务至少需要一个阶段")
 	}
-	if len(spec.StageValidators) > 0 {
+	if len(spec.StageValidators) > 0 || len(spec.StagePreparers) > 0 {
 		if s.stageCallbackURL == "" {
 			return nil, fmt.Errorf("Agent 阶段校验回调尚未配置")
 		}
 		spec.Stages = append([]Stage(nil), spec.Stages...)
 		for i := range spec.Stages {
+			if spec.StagePreparers[spec.Stages[i].ID] != nil {
+				spec.Stages[i].PrepareURL = s.stageCallbackURL
+			}
 			if spec.StageValidators[spec.Stages[i].ID] != nil {
 				spec.Stages[i].ValidateURL = s.stageCallbackURL
 			}
@@ -440,6 +451,7 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 		SessionFile:     created.SessionFile,
 		StartedAt:       time.Now(),
 		stageValidators: spec.StageValidators,
+		stagePreparers:  spec.StagePreparers,
 	})
 
 	// 持久化任务记录（失败不影响任务本身）
@@ -594,33 +606,11 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 					Question      string   `json:"question"`
 					Options       []string `json:"options"`
 					DefaultAnswer string   `json:"defaultAnswer"`
-					Reason        string   `json:"reason"`
+					CustomOption  string   `json:"customOption"`
 				}
 				_ = json.Unmarshal(raw, &q)
 
-				// 转成前端 AgentQuestion 结构
-				opts := make([]map[string]any, 0, len(q.Options))
-				recommended := ""
-				for i, option := range q.Options {
-					if i == 0 || option == q.DefaultAnswer {
-						recommended = option
-					}
-				}
-				for i, o := range q.Options {
-					opts = append(opts, map[string]any{
-						"id":          fmt.Sprintf("opt-%d", i+1),
-						"label":       o,
-						"description": "",
-						"recommended": o == recommended,
-						"custom":      false,
-					})
-				}
-				if len(opts) == 0 {
-					opts = append(opts, map[string]any{
-						"id": "custom", "label": "自行输入",
-						"description": "", "recommended": false, "custom": true,
-					})
-				}
+				opts, recommended := QuestionOptions(q.Options, q.DefaultAnswer, q.CustomOption)
 
 				scope := EventScope{
 					TenantID:  spec.TenantID,
@@ -737,17 +727,20 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 		paused := pauseRequested && !succeeded
 		pauseMu.Unlock()
 
-		// 持久化任务终态（用独立 ctx，主 ctx 可能已取消）
-		if s.taskRuns != nil && !paused {
-			// 用真实失败原因，不要笼统写「任务失败」
-			// 此时 wg.Wait() 已返回，failureReason 无并发写
-			errMsg := failureReason
-			if !succeeded && errMsg == "" {
-				errMsg = "任务未成功完成（原因未知）"
+		finish := func() {
+			if s.taskRuns == nil || paused {
+				return
 			}
-			s.taskRuns.Finish(context.Background(), taskID, succeeded, errMsg)
+			if !succeeded && failureReason == "" {
+				failureReason = "任务未成功完成（原因未知）"
+			}
+			s.taskRuns.Finish(context.Background(), taskID, succeeded, failureReason)
+		}
+		if !spec.FinishAfterCommit {
+			finish()
 		}
 
+		commitDeferred := false
 		// 关键：先把产物提交到资产库，再清理。
 		// 顺序不能反，否则产物就丢了。
 		if !paused && spec.OnComplete != nil {
@@ -757,8 +750,18 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 					slog.String("task_id", taskID),
 					slog.String("error", err.Error()),
 				)
+				if spec.FinishAfterCommit {
+					commitDeferred = errors.Is(err, ErrCommitDeferred)
+					if succeeded || failureReason == "" {
+						failureReason = truncateErr(err.Error())
+					}
+					succeeded = false
+				}
 			}
 			commitCancel()
+		}
+		if spec.FinishAfterCommit {
+			finish()
 		}
 
 		// 清理 sidecar 会话
@@ -782,11 +785,13 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 			if pauseErr != nil && s.taskRuns != nil {
 				s.taskRuns.Finish(context.Background(), taskID, false, truncateErr(pauseErr.Error()))
 			}
-		} else if err := s.ws.Release(taskID, succeeded); err != nil {
-			s.log.Warn("标记工作区回收失败",
-				slog.String("task_id", taskID),
-				slog.String("error", err.Error()),
-			)
+		} else if !commitDeferred {
+			if err := s.ws.Release(taskID, succeeded); err != nil {
+				s.log.Warn("标记工作区回收失败",
+					slog.String("task_id", taskID),
+					slog.String("error", err.Error()),
+				)
+			}
 		}
 
 		s.notifyMonitor(spec)

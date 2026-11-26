@@ -14,6 +14,8 @@ const (
 	confirmedInitialFile = "outline-confirmed.json"
 	allocationFile       = "outline-allocation.md"
 	expandedFile         = "outline-expanded.json"
+	wordAdjustmentID     = "word-adjustment"
+	wordAdjustedFile     = "outline-word-adjusted.json"
 	defaultSectionWords  = 3000
 )
 
@@ -96,6 +98,9 @@ rule-page 叶子附加 rule_basis，为 technical、business 或 both。商务�
 		"读取 "+initialInput+"。为各需撰写正文的章节拟定叶子分布，结合已配置字数、内容分量和评分覆盖，不改变商务模版结构。输出 Markdown。"+scoreNote+fixed+technicalExpansion)
 	add("children-generation", expandedFile,
 		"读取 "+initialInput+" 和 outline-allocation.md，按分配生成实际子目录。保持各类投标文件的既定版式要求。"+scoreNote+"\n"+schema+fixed+technicalExpansion)
+	if opts.hasWordAdjustment() {
+		stages = append(stages, agent.Stage{ID: wordAdjustmentID, OutputFile: wordAdjustedFile, MaxRetries: 0, FallbackOnError: true})
+	}
 	add("outline-review", OutlineFile,
 		"读取 outline-expanded.json，对照招标原文复核章节、覆盖、正文方式和层级。修正重复或遗漏，写出完整最终目录。"+scoreNote+"\n"+schema+fixed+technicalExpansion)
 	return stages
@@ -131,6 +136,8 @@ func StageTitle(id string) string {
 		return "分配正文小节"
 	case "children-generation":
 		return "编制子目录"
+	case wordAdjustmentID:
+		return "核对 AI 小节数量"
 	case "outline-review":
 		return "复核完整目录"
 	default:
@@ -146,15 +153,20 @@ func NormalizeLevels(levels int) int {
 }
 
 func validateFinalOutline(workspace string, maxLevels int) error {
-	raw, err := readWorkspaceFile(workspace, OutlineFile)
+	_, err := readStageOutline(workspace, OutlineFile, maxLevels)
+	return err
+}
+
+func readStageOutline(workspace, name string, maxLevels int) ([]rawNode, error) {
+	raw, err := readWorkspaceFile(workspace, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var payload struct {
 		Outline []rawNode `json:"outline"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return fmt.Errorf("目录 JSON 无法读取: %w", err)
+		return nil, fmt.Errorf("目录 JSON 无法读取: %w", err)
 	}
 	var validate func([]rawNode, int) error
 	validate = func(nodes []rawNode, level int) error {
@@ -172,7 +184,7 @@ func validateFinalOutline(workspace string, maxLevels int) error {
 		return nil
 	}
 	if len(payload.Outline) == 0 {
-		return fmt.Errorf("目录为空")
+		return nil, fmt.Errorf("目录为空")
 	}
-	return validate(payload.Outline, 1)
+	return payload.Outline, validate(payload.Outline, 1)
 }

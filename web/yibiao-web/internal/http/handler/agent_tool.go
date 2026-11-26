@@ -405,41 +405,12 @@ func (h *AgentTool) GetPendingQuestion(c echo.Context) error {
 		return httpx.OKNull(c)
 	}
 
-	defaultAnswer := ""
 	rawOpts, _ := raw["options"].([]any)
-	for i, option := range rawOpts {
-		label := strOf(option)
-		if i == 0 || label == strOf(raw["defaultAnswer"]) {
-			defaultAnswer = label
-		}
+	labels := make([]string, 0, len(rawOpts))
+	for _, option := range rawOpts {
+		labels = append(labels, strOf(option))
 	}
-	// sidecar 的结构转成前端要的结构
-	opts := make([]map[string]any, 0, 4)
-	for i, o := range rawOpts {
-		label := ""
-		if s, ok := o.(string); ok {
-			label = s
-		}
-		opts = append(opts, map[string]any{
-			"id":          fmt.Sprintf("opt-%d", i+1),
-			"label":       label,
-			"description": "",
-			// 第一个选项作为推荐（通常是用户最可能选的）
-			"recommended": label == defaultAnswer,
-			"custom":      false,
-		})
-	}
-
-	// 没有选项时给一个「自由输入」选项，前端会渲染输入框
-	if len(opts) == 0 {
-		opts = append(opts, map[string]any{
-			"id":          "custom",
-			"label":       "自行输入",
-			"description": "",
-			"recommended": false,
-			"custom":      true,
-		})
-	}
+	opts, _ := agent.QuestionOptions(labels, strOf(raw["defaultAnswer"]), strOf(raw["customOption"]))
 
 	result := map[string]any{
 		"question_id": strOf(raw["questionId"]),

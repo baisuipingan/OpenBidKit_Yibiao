@@ -151,3 +151,17 @@ func (t *Task) SuppressInitialOutlineAutoConfirmation(c echo.Context) error {
 	}
 	return httpx.OK(c, map[string]bool{"success": true})
 }
+
+func (t *Task) publishOutlineWordAdjustment(ctx context.Context, tenantID, projectID, ownerID, taskID string, status outline.WordAdjustmentStatus) error {
+	task, err := t.tpSvc.PersistOutlineWordAdjustment(ctx, tenantID, projectID, taskID, status)
+	if err != nil {
+		return err
+	}
+	if task != nil && status.Phase != "done" {
+		t.publishTask(tenantID, ownerID, projectID, map[string]any{
+			"projectId": projectID, "task": task,
+			"technicalPlanPatch": map[string]any{"outlineGenerationTask": task},
+		})
+	}
+	return nil
+}

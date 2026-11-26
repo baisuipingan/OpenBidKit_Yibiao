@@ -38,6 +38,9 @@ func TestMixedOutlineExpansionPromptPreservesTenderAndOriginalStructure(t *testi
 		},
 	}
 	for _, stage := range generationStages(opts) {
+		if stage.ID == wordAdjustmentID {
+			continue // Its prompt is produced after validating the expanded tree and receiving the answer.
+		}
 		if !strings.Contains(stage.Prompt, "最少 300 字，最多 1200 字，每个 AI 小节计划 180 字") {
 			t.Errorf("%s is missing saved word limits", stage.ID)
 		}
@@ -83,7 +86,11 @@ func TestConfirmedOutlineMayKeepTechnicalLeaf(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(workspace, OutlineFile), []byte(tc.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := validateConfirmedOutline(workspace, confirmed); (err != nil) != tc.wantError {
+			nodes, err := readStageOutline(workspace, OutlineFile, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateConfirmedNodes(confirmed.SelectedItems(), nodes); (err != nil) != tc.wantError {
 				t.Fatalf("validate confirmed outline = %v, want error: %t", err, tc.wantError)
 			}
 		})

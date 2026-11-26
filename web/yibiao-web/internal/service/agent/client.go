@@ -102,12 +102,14 @@ type CreateSessionResult struct {
 
 // Stage 是任务的一个阶段。
 type Stage struct {
-	ID         string   `json:"id"`
-	Prompt     string   `json:"prompt"`
-	Tools      []string `json:"tools,omitempty"`
-	MaxRetries int      `json:"maxRetries,omitempty"`
-	OutputFile string   `json:"outputFile,omitempty"`
-	SkipPrompt bool     `json:"skipPrompt,omitempty"`
+	ID              string   `json:"id"`
+	Prompt          string   `json:"prompt"`
+	Tools           []string `json:"tools,omitempty"`
+	MaxRetries      int      `json:"maxRetries,omitempty"`
+	OutputFile      string   `json:"outputFile,omitempty"`
+	FallbackOnError bool     `json:"fallbackOnError,omitempty"`
+	PrepareURL      string   `json:"prepareUrl,omitempty"`
+	SkipPrompt      bool     `json:"skipPrompt,omitempty"`
 	// ValidateURL 是校验回调地址（Go 侧实现）。sidecar 每轮结束会 POST 到这里。
 	ValidateURL string `json:"validateUrl,omitempty"`
 	// BuildRepairPromptURL 是修复提示词回调地址。

@@ -1006,8 +1006,17 @@ func (s *TechnicalPlanService) saveOutline(
 		if previous.TaskID == applied.TaskID {
 			var count int
 			err := tx.QueryRow(ctx, `SELECT count(*) FROM technical_plan_outline_nodes WHERE tenant_id=$1 AND project_id=$2`, tid, pid).Scan(&count)
-			if err != nil || count != 0 {
-				return count, err
+			if err != nil {
+				return 0, err
+			}
+			if count != 0 {
+				if runtime.Task.Status == "success" {
+					return count, nil
+				}
+				if err := completeGeneratedOutline(ctx, tx, tid, pid, applied.TaskID, count); err != nil {
+					return 0, err
+				}
+				return count, tx.Commit(ctx)
 			}
 		}
 		if runtime.Task.Status != "running" && runtime.Task.Status != "error" && runtime.Task.Status != "success" {
@@ -1084,11 +1093,17 @@ func (s *TechnicalPlanService) saveOutline(
 		}
 	}
 
+	count := countOutlineNodes(nodes)
+	if applied.TaskID != "" {
+		if err := completeGeneratedOutline(ctx, tx, tid, pid, applied.TaskID, count); err != nil {
+			return 0, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("提交事务失败: %w", err)
 	}
 
-	return countOutlineNodes(nodes), nil
+	return count, nil
 }
 
 func saveAppliedOutline(ctx context.Context, tx pgx.Tx, tenant, project uuid.UUID, applied appliedOutline) error {
