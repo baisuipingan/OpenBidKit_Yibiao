@@ -16,6 +16,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/export"
+	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/store"
 )
 
@@ -174,8 +175,16 @@ func (h *Export) ExportWord(c echo.Context) error {
 			if len(format) == 0 {
 				format = json.RawMessage("{}")
 			}
-			failure, captureErr := h.planSvc.CaptureDocumentExportFailure(c.Request().Context(),
-				tenantID, projectID, plan, err.Error(), sectionID, plan.ExportTemplateScope, format)
+			snapshot := service.DocumentExportFailure{Message: err.Error(), SectionID: sectionID, Scope: plan.ExportTemplateScope, Format: format}
+			var exportFailure *export.Failure
+			if errors.As(err, &exportFailure) {
+				snapshot.Phase, snapshot.Markup = exportFailure.Phase, exportFailure.HTML
+			}
+			var helperFailure *openxml.ActionError
+			if errors.As(err, &helperFailure) {
+				snapshot.Helper = &service.ExportHelperFailure{Action: helperFailure.Action, Kind: helperFailure.Kind}
+			}
+			failure, captureErr := h.planSvc.CaptureDocumentExportFailure(c.Request().Context(), tenantID, projectID, plan, snapshot)
 			if captureErr == nil {
 				return httpx.OK(c, wordExportResponse{Success: false, Message: err.Error(), AdjustmentFailureID: failure.ID})
 			}

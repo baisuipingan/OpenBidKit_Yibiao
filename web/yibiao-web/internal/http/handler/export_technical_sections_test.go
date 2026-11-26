@@ -200,6 +200,32 @@ func TestTechnicalWordUsesOutlinePlaceholdersAndSelectedPreviewTemplate(t *testi
 		!strings.Contains(strings.Join(output.Warnings, "\n"), "共 5 处“待填写”") {
 		t.Fatalf("unexpected Word export metadata: %+v", output)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE technical_plan_meta SET extra=extra || '{"documentAdjustmentEnabled":true}'::jsonb
+WHERE tenant_id=$1 AND project_id=$2`, tenant, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE technical_plan_outline_nodes SET content=$1 WHERE node_id=$2`,
+		openxml.RestrictedBodyPrefix+"<p>YIBIAOTOC</p><p>YIBIAOTOC</p>", sampleID); err != nil {
+		t.Fatal(err)
+	}
+	var failed wordExportResponse
+	call("/export/word", `{"export_format":{"page":{"page_number_start":21}}}`, &failed)
+	if failed.Success || failed.AdjustmentFailureID == "" || !strings.Contains(failed.Message, "只能生成一个目录") {
+		t.Fatalf("expected a repairable helper failure, got %+v", failed)
+	}
+	state, err := plan.LoadState(ctx, tenant, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure, err := plan.DocumentExportFailure(ctx, tenant, project, failed.AdjustmentFailureID, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failure.Phase != "convert" || failure.Helper == nil || failure.Helper.Action != "render-restricted-html-docx" ||
+		!strings.Contains(failure.Markup, "已完成技术章") || strings.Count(failure.Markup, "YIBIAOTOC") < 2 ||
+		!bytes.Contains(failure.Format, []byte(`"page_number_start": 21`)) {
+		t.Fatalf("failed to retain helper and assembled document evidence: %+v", failure)
+	}
 
 	// Use the same C# fixture rendering for an imported business cover and an
 	// existing filled rule chapter. The final range applies heading formatting

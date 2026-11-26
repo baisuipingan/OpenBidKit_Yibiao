@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
+import { getProjectId, loadWebTechnicalPlan, onWebEventReconnect } from '../../../shared/bridge/web';
 import { DEFAULT_OUTLINE_WORD_CONTROL_OPTIONS } from '../../../shared/types';
 import { technicalPlanStorage } from '../services/technicalPlanStorage';
 import type { TechnicalPlanState } from '../types';
@@ -44,8 +45,13 @@ const initialState: TechnicalPlanState = {
 };
 
 export function useTechnicalPlanWorkflow() {
-  const [state, setState] = useState<TechnicalPlanState>(initialState);
+  const [state, setStateValue] = useState<TechnicalPlanState>(initialState);
   const [hydrated, setHydrated] = useState(false);
+  const revision = useRef(0);
+  const setState = useCallback((update: SetStateAction<TechnicalPlanState>) => {
+    revision.current += 1;
+    setStateValue(update);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -87,7 +93,42 @@ export function useTechnicalPlanWorkflow() {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [setState]);
+
+  useEffect(() => {
+    if (!hydrated || window.yibiao?.platform !== 'web') return;
+    let pending: AbortController | undefined;
+    let retry: number | undefined;
+    const cancel = () => {
+      pending?.abort();
+      window.clearTimeout(retry);
+    };
+    const refresh = () => {
+      cancel();
+      const projectId = getProjectId();
+      if (!projectId) return;
+      const controller = new AbortController();
+      pending = controller;
+      const requestedRevision = revision.current;
+      void loadWebTechnicalPlan<TechnicalPlanState>(projectId, controller.signal).then(snapshot => {
+        if (controller.signal.aborted || getProjectId() !== projectId) return;
+        // A newer UI change or task event may already be applied. Read again
+        // once the updates settle instead of overwriting them with this reply.
+        if (revision.current !== requestedRevision) {
+          retry = window.setTimeout(refresh, 350);
+          return;
+        }
+        setState({ ...initialState, ...snapshot });
+      }).catch(error => {
+        if (!controller.signal.aborted) console.warn('重连后读取投标文件状态失败', error);
+      });
+    };
+    const unsubscribe = onWebEventReconnect(refresh);
+    return () => {
+      unsubscribe();
+      cancel();
+    };
+  }, [hydrated, setState]);
 
   return {
     hydrated,

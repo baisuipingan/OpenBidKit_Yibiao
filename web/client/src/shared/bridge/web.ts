@@ -67,6 +67,7 @@ export function clearTokens() {
   // 退出登录必须断开 SSE，否则会用旧 token 继续收事件
   eventSource?.close();
   eventSource = null;
+  eventStreamOpened = false;
 }
 
 /** 当前项目 ID。技术方案等业务接口需要它做作用域隔离。 */
@@ -561,6 +562,17 @@ type Listener = (data: any) => void;
 const listeners = new Map<string, Set<Listener>>();
 let eventSource: EventSource | null = null;
 let connectedTopics = new Set<string>();
+let eventStreamOpened = false;
+const eventReconnectListeners = new Set<() => void>();
+
+export function onWebEventReconnect(listener: () => void): () => void {
+  eventReconnectListeners.add(listener);
+  return () => { eventReconnectListeners.delete(listener); };
+}
+
+export function loadWebTechnicalPlan<T>(projectId: string, signal: AbortSignal): Promise<T> {
+  return request<T>('/technical-plan/load-state', {}, { projectId, signal });
+}
 
 function topicKey(topic: string) {
   return topic;
@@ -583,6 +595,8 @@ function ensureEventSource() {
   eventSource.onopen = () => {
     // 连上后才算真正订阅成功
     console.log('[bridge] SSE 已连接，topics:', topics.join(','));
+    if (eventStreamOpened) eventReconnectListeners.forEach(listener => listener());
+    eventStreamOpened = true;
   };
 
   eventSource.onmessage = () => {

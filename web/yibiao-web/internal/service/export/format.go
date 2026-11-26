@@ -114,7 +114,7 @@ func (s *Service) exportFormatted(ctx context.Context, req Request, html string,
 	if req.BusinessTemplate != nil {
 		input, err := s.stageBusinessDocument(ctx, req, folder, &opts)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, &Failure{Phase: "business", HTML: html, Cause: err}
 		}
 		business = &input
 	}
@@ -127,7 +127,7 @@ func (s *Service) exportFormatted(ctx context.Context, req Request, html string,
 	}
 	data, result, err := s.renderDocx(ctx, html, req.Format, true, opts, business, tocPath)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, &Failure{Phase: "convert", HTML: html, Cause: err}
 	}
 	if !measurePageFields {
 		return data, result, nil, nil
@@ -136,7 +136,10 @@ func (s *Service) exportFormatted(ctx context.Context, req Request, html string,
 		req.OnProgress(75, "正在计算目录及引用页码")
 	}
 	filled, warnings, err := s.fillPageFields(ctx, folder, data, tocPath, req.Format, result)
-	return filled, result, warnings, err
+	if err != nil {
+		return nil, nil, nil, &Failure{Phase: "page-numbers", HTML: html, Cause: err}
+	}
+	return filled, result, warnings, nil
 }
 
 func (s *Service) stageProjectFigures(ctx context.Context, req Request, refs []string, folder string) map[string]string {

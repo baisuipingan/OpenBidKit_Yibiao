@@ -254,6 +254,9 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 		if err != nil {
 			return nil, httpx.Internal(err)
 		}
+		if failure.Markup != "" {
+			files["export-failure-assembled.html"] = []byte(failure.Markup)
+		}
 	}
 
 	var mu sync.Mutex

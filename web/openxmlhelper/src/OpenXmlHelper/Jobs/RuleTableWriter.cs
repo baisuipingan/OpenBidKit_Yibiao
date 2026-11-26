@@ -12,7 +12,6 @@ namespace Yibiao.OpenXmlHelper.Jobs;
 /// </summary>
 static class RuleTableWriter
 {
-    const string Word2010Namespace = "http://schemas.microsoft.com/office/word/2010/wordml";
     const int DefaultContentWidthTwips = 9638;
 
     public static IReadOnlyList<OpenXmlElement> Fill(
@@ -91,7 +90,7 @@ static class RuleTableWriter
                 continue;
             }
             var clone = (Wp.TableRow)templates[index - 1].CloneNode(true);
-            RemoveRevisionIds(clone);
+            WordClone.ClearParagraphIds(clone);
             // 克隆行里的书签会与样板行重名，去掉。
             WordStructure.RemoveBookmarks(clone.Descendants<Wp.BookmarkStart>().ToList());
             // 样板行若参与纵向合并，克隆会让合并错位，新增行一律不合并。
@@ -290,16 +289,6 @@ static class RuleTableWriter
     {
         var tag = control.GetFirstChild<Wp.SdtProperties>()?.GetFirstChild<Wp.Tag>()?.Val?.Value ?? "";
         return tag.StartsWith(TemplateFieldSdtWriter.TagPrefix, StringComparison.Ordinal) ? tag[TemplateFieldSdtWriter.TagPrefix.Length..] : "";
-    }
-
-    /// <summary>克隆行去掉 w14:paraId / w14:textId，避免与原文重复，由 Word 重新生成。</summary>
-    static void RemoveRevisionIds(OpenXmlElement root)
-    {
-        foreach (var element in root.Descendants().Prepend(root))
-        {
-            element.RemoveAttribute("paraId", Word2010Namespace);
-            element.RemoveAttribute("textId", Word2010Namespace);
-        }
     }
 
     /// <summary>新建表格的列宽按最后一节的版心宽度均分，表宽另以百分比铺满。</summary>

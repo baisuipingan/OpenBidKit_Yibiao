@@ -10,13 +10,15 @@ import (
 )
 
 type ParagraphEdit struct {
-	ChapterID string `json:"chapter_id"`
-	Block     *int   `json:"block"`
-	Operation string `json:"op"`
-	Text      string `json:"text,omitempty"`
-	Row       *int   `json:"row,omitempty"`
-	Column    *int   `json:"column,omitempty"`
-	Expected  string `json:"expected,omitempty"`
+	ChapterID     string   `json:"chapter_id"`
+	Block         *int     `json:"block"`
+	Operation     string   `json:"op"`
+	Text          string   `json:"text,omitempty"`
+	Row           *int     `json:"row,omitempty"`
+	Column        *int     `json:"column,omitempty"`
+	Expected      string   `json:"expected,omitempty"`
+	ExpectedCells []string `json:"expected_cells,omitempty"`
+	Cells         []string `json:"cells,omitempty"`
 }
 
 // EditParagraphs edits a candidate Word base and returns the adjusted chapter ranges.

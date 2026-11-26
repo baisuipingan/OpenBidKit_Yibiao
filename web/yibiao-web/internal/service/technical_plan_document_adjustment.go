@@ -33,13 +33,21 @@ import (
 var ErrDocumentAdjustmentStale = errors.New("投标文件已经变化，请重新提交调整或重新导出")
 
 type DocumentExportFailure struct {
-	ID         string          `json:"id"`
-	SourceHash string          `json:"sourceHash"`
-	Message    string          `json:"message"`
-	SectionID  string          `json:"sectionId,omitempty"`
-	Format     json.RawMessage `json:"format"`
-	Scope      string          `json:"scope"`
-	Time       time.Time       `json:"time"`
+	ID         string               `json:"id"`
+	SourceHash string               `json:"sourceHash"`
+	Message    string               `json:"message"`
+	SectionID  string               `json:"sectionId,omitempty"`
+	Format     json.RawMessage      `json:"format"`
+	Scope      string               `json:"scope"`
+	Time       time.Time            `json:"time"`
+	Phase      string               `json:"phase,omitempty"`
+	Helper     *ExportHelperFailure `json:"helper,omitempty"`
+	Markup     string               `json:"-"`
+}
+
+type ExportHelperFailure struct {
+	Action string `json:"action"`
+	Kind   string `json:"kind,omitempty"`
 }
 
 type DocumentAdjustmentSession struct {
@@ -127,16 +135,21 @@ func DocumentAdjustmentReady(state *PlanState) bool {
 	return true
 }
 
-func (s *TechnicalPlanService) CaptureDocumentExportFailure(ctx context.Context, tenant, project string, state *PlanState, message, sectionID, scope string, format json.RawMessage) (*DocumentExportFailure, error) {
+func (s *TechnicalPlanService) CaptureDocumentExportFailure(ctx context.Context, tenant, project string, state *PlanState, failure DocumentExportFailure) (*DocumentExportFailure, error) {
 	tid, pid, err := s.resolve(tenant, project)
 	if err != nil {
 		return nil, err
 	}
-	failure := &DocumentExportFailure{
-		ID: uuid.NewString(), SourceHash: DocumentAdjustmentSourceHash(state), Message: message, SectionID: sectionID,
-		Scope: scope, Format: format, Time: time.Now().UTC(),
+	failure.ID, failure.SourceHash, failure.Time = uuid.NewString(), DocumentAdjustmentSourceHash(state), time.Now().UTC()
+	const maxMarkup = 1 << 20
+	if len(failure.Markup) > maxMarkup {
+		failure.Markup = ""
 	}
-	raw, err := json.Marshal(failure)
+	stored := struct {
+		DocumentExportFailure
+		AssembledHTML string `json:"assembledHtml,omitempty"`
+	}{failure, failure.Markup}
+	raw, err := json.Marshal(stored)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +157,7 @@ func (s *TechnicalPlanService) CaptureDocumentExportFailure(ctx context.Context,
 UPDATE technical_plan_meta
 SET extra = jsonb_set(extra, '{documentExportFailure}', $3::jsonb, true)
 WHERE tenant_id = $1 AND project_id = $2`, tid, pid, raw)
-	return failure, err
+	return &failure, err
 }
 
 func (s *TechnicalPlanService) DocumentExportFailure(ctx context.Context, tenant, project, failureID string, state *PlanState) (*DocumentExportFailure, error) {
@@ -157,13 +170,17 @@ func (s *TechnicalPlanService) DocumentExportFailure(ctx context.Context, tenant
 		return nil, err
 	}
 	var value struct {
-		Failure *DocumentExportFailure `json:"documentExportFailure"`
+		Failure *struct {
+			DocumentExportFailure
+			AssembledHTML string `json:"assembledHtml"`
+		} `json:"documentExportFailure"`
 	}
 	if json.Unmarshal(raw, &value) != nil || value.Failure == nil || value.Failure.ID != failureID ||
 		value.Failure.SourceHash != DocumentAdjustmentSourceHash(state) {
 		return nil, ErrDocumentAdjustmentStale
 	}
-	return value.Failure, nil
+	value.Failure.Markup = value.Failure.AssembledHTML
+	return &value.Failure.DocumentExportFailure, nil
 }
 
 func (s *TechnicalPlanService) SetDocumentAdjustmentState(ctx context.Context, tenant, project, expectedTask string, enable bool, task map[string]any, session *DocumentAdjustmentSession) error {

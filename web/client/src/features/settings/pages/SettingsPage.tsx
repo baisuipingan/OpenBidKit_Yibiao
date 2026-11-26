@@ -7,6 +7,7 @@ import { showUpdateReadyToast } from '../../../shared/updateToast';
 import type { FloatingToolbarGroup } from '../../../shared/ui';
 import type { AgentSelfCheckResult, AgentSelfCheckStepStatus, AiRequestMode, ClientConfig, ComponentsConfig, FileParserProvider, ImageModelConfig, ImageModelProfiles, ImageModelProvider, ImageModelRatio, ImageModelSize, ImageModelStatus, LicenseRuntimeStatus, TextModelConfig, TextModelProfiles, TextModelProvider, UpdateChannel } from '../../../shared/types';
 import type { SettingsPageRequest, SettingsPageState, SettingsTab } from '../types';
+import WebChangelogDialog from '../../changelog/WebChangelogDialog';
 import OfficialAccountControls from '../components/OfficialAccountControls';
 import OfficialInvoicePanel from '../components/OfficialInvoicePanel';
 import OfficialOrdersPanel from '../components/OfficialOrdersPanel';
@@ -750,6 +751,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
   const textModelBusy = loadingModels === 'text' || loadingModelInfo || testingTextModel;
   const [imageTestPreview, setImageTestPreview] = useState<{ src: string; title: string } | null>(null);
   const [appVersion, setAppVersion] = useState('');
+  const [changelogOpen, setChangelogOpen] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
   const [updatePercent, setUpdatePercent] = useState(0);
   const [updateVersion, setUpdateVersion] = useState('');
@@ -2961,11 +2963,16 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                   <span className="about-links-value">账号密码（由管理员分配）</span>
                 </li>
               </ul>
-              {isWebBridge && <WebSourceLink />}
-              {isWebBridge && !isDemoAuthBypass() && (
-                <button type="button" className="secondary-action" onClick={() => {
-                  void logoutWeb().catch((error) => showToast(error instanceof Error ? error.message : '退出登录失败', 'error'));
-                }}>退出工作台</button>
+              {isWebBridge && (
+                <div className="about-update-actions">
+                  <button type="button" className="about-changelog-link" onClick={() => setChangelogOpen(true)}>查看更新日志</button>
+                  <WebSourceLink />
+                  {!isDemoAuthBypass() && (
+                    <button type="button" className="secondary-action" onClick={() => {
+                      void logoutWeb().catch((error) => showToast(error instanceof Error ? error.message : '退出登录失败', 'error'));
+                    }}>退出工作台</button>
+                  )}
+                </div>
               )}
             </article>
           </div>
@@ -2973,9 +2980,18 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             <div className="privacy-statement-head">
               <span>Privacy</span>
               <strong>隐私声明</strong>
-              <p>本工具尽量把数据处理留在本机和你自行选择的服务商之间，只保留运行所必需的最少信息。</p>
+              <p>{isWebBridge ? 'Web 工作台在部署方服务器上处理并保存项目数据。' : '本工具尽量把数据处理留在本机和你自行选择的服务商之间，只保留运行所必需的最少信息。'}</p>
             </div>
-            <div className="privacy-list">
+            {isWebBridge ? <div className="privacy-list">
+              <article className="privacy-item">
+                <strong>工作区存储</strong>
+                <p>上传文件、解析结果、正文和导出文档保存于服务器工作区。模型密钥由服务器加密保存。</p>
+              </article>
+              <article className="privacy-item">
+                <strong>外部服务</strong>
+                <p>启用在线模型、MinerU 等服务时，服务器会将该操作所需的内容发送给对应服务商。</p>
+              </article>
+            </div> : <div className="privacy-list">
               <article className="privacy-item">
                 <span>01</span>
                 <strong>你的业务数据不会被我收集</strong>
@@ -2991,7 +3007,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <strong>匿名埋点只用于了解功能使用情况</strong>
                 <p>为了判断开源项目是否有人使用、哪些功能更常用，应用会把匿名页面访问和功能使用次数上报到 Cloudflare。统计不包含文档内容、文件名、本地路径、API Key、用户输入、生成结果或任何可还原业务内容的信息。</p>
               </article>
-            </div>
+            </div>}
           </div>
         </section>
       )}
@@ -3018,6 +3034,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
         onActivated={setLicenseStatus}
       />
       {storageDialogOpen && <StorageSpaceDialog onClose={() => setStorageDialogOpen(false)} />}
+      {isWebBridge && <WebChangelogDialog open={changelogOpen} onOpenChange={setChangelogOpen} />}
       <FloatingToolbar groups={settingsToolbarGroups} label="设置保存工具条" />
     </div>
   );

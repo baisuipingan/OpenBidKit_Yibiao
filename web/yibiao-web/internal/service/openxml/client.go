@@ -375,7 +375,8 @@ func (p *helperProc) execute(ctx context.Context, req map[string]any, timeout ti
 			// 读 result.json 拿具体错误
 			res, readErr := readResult(jobDir)
 			if readErr == nil && res.Error != "" {
-				return nil, fmt.Errorf("助手返回失败: %s", res.Error)
+				action, _ := req["action"].(string)
+				return nil, &ActionError{Action: action, Kind: res.ErrorKind, Message: res.Error}
 			}
 			return nil, err
 		}
@@ -469,6 +470,15 @@ type Result struct {
 	// Raw 是原始 JSON，便于取特定字段
 	Raw json.RawMessage `json:"-"`
 }
+
+// ActionError retains the helper action and result after the temporary job expires.
+type ActionError struct {
+	Action  string
+	Kind    string
+	Message string
+}
+
+func (e *ActionError) Error() string { return "助手返回失败: " + e.Message }
 
 // readResult 读 result.json。
 func readResult(jobDir string) (*Result, error) {

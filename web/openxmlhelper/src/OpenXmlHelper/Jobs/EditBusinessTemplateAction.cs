@@ -26,6 +26,9 @@ sealed class BusinessParagraphEdit
     public int? Row { get; set; }
     public int? Column { get; set; }
     public string Expected { get; set; } = "";
+    [JsonPropertyName("expected_cells")]
+    public List<string>? ExpectedCells { get; set; }
+    public List<string>? Cells { get; set; }
 }
 
 static class EditBusinessTemplateAction
@@ -61,6 +64,11 @@ static class EditBusinessTemplateAction
                 foreach (var (block, operation) in operations)
                 {
                     var edit = operation.Edit;
+                    if (operation.Row is { } row)
+                    {
+                        ApplyRowEdit(row, edit);
+                        continue;
+                    }
                     if (operation.CellText is { } text)
                     {
                         text.Text = edit.Text;
@@ -123,7 +131,7 @@ static class EditBusinessTemplateAction
         return chapters;
     }
 
-    sealed record ValidatedEdit(BusinessParagraphEdit Edit, Wp.Text? CellText = null);
+    sealed record ValidatedEdit(BusinessParagraphEdit Edit, Wp.Text? CellText = null, Wp.TableRow? Row = null);
 
     static SortedDictionary<int, ValidatedEdit> ValidateOperations(
         List<BusinessParagraphEdit> edits, Dictionary<string, TemplateChapterRange> chapters,
@@ -134,12 +142,16 @@ static class EditBusinessTemplateAction
         {
             if (!chapters.TryGetValue(edit.ChapterId, out var chapter) || chapter.RulePage == true ||
                 edit.Block is not int block || block < chapter.StartBlock || block >= chapter.EndBlock ||
-                edit.Op is not ("insert_after" or "replace" or "delete" or "replace_cell") || operations.ContainsKey(block))
+                edit.Op is not ("insert_after" or "replace" or "delete" or "replace_cell" or "insert_row_after" or "delete_row") || operations.ContainsKey(block))
                 throw new InvalidOperationException("商务底稿调整引用了受保护、越界或重复的正文块");
             if (protectedRanges.Contains(block))
                 throw new InvalidOperationException($"商务底稿第 {block} 块包含字段、书签或其他特殊内容");
-            if (edit.Op != "delete" && (string.IsNullOrWhiteSpace(edit.Text) || edit.Text.Length > 2000 ||
-                edit.Text.Any(char.IsControl) || edit.Text.Contains("{{YBPAGE", StringComparison.OrdinalIgnoreCase)))
+            if (edit.Op is "insert_row_after" or "delete_row")
+            {
+                operations.Add(block, new(edit, Row: RequireEditableRow(blocks[block], edit)));
+                continue;
+            }
+            if (edit.Op != "delete" && (string.IsNullOrWhiteSpace(edit.Text) || !ValidStaticText(edit.Text)))
                 throw new InvalidOperationException("新增或替换内容应是 1 至 2000 字的单段文字");
             if (edit.Op == "replace_cell")
             {
@@ -156,35 +168,120 @@ static class EditBusinessTemplateAction
         return operations;
     }
 
-    static Wp.Text RequireEditableCell(OpenXmlElement block, BusinessParagraphEdit edit)
+    static List<TemplateFieldScanner.TableRowInfo> ReadOrdinaryTableRows(OpenXmlElement block)
     {
-        if (block is not Wp.Table table || edit.Row is not int rowIndex || rowIndex < 0 ||
-            edit.Column is not int column || column < 0)
-            throw new InvalidOperationException("单元格调整需要有效的表格块、行和网格列");
+        if (block is not Wp.Table table)
+            throw new InvalidOperationException("调整目标必须是商务底稿中的普通表格");
         if (table.ChildElements.Any(node => node is not (Wp.TableProperties or Wp.TableGrid or Wp.TableRow)) ||
             table.Elements<Wp.TableRow>().Any(row => row.ChildElements.Any(node => node is not (Wp.TableRowProperties or Wp.TableCell))))
             throw new InvalidOperationException("该表格包含特殊行、书签或控件，请保留原有结构");
+        return TemplateFieldScanner.BuildTableRows(table);
+    }
 
-        var rows = TemplateFieldScanner.BuildTableRows(table);
+    static bool IsMerged(TemplateFieldScanner.TableCellInfo cell) =>
+        cell.ColumnSpan != 1 || cell.Cell.TableCellProperties is { } props &&
+        (props.VerticalMerge is not null || props.GetFirstChild<Wp.HorizontalMerge>() is not null);
+
+    static bool ValidStaticText(string? text) =>
+        text is not null && text.Length <= 2000 && !text.Any(char.IsControl) &&
+        !text.Contains("{{YBPAGE", StringComparison.OrdinalIgnoreCase);
+
+    static Wp.Text RequireEditableCell(OpenXmlElement block, BusinessParagraphEdit edit)
+    {
+        if (edit.Row is not int rowIndex || rowIndex < 0 || edit.Column is not int column || column < 0)
+            throw new InvalidOperationException("单元格调整需要有效的行和网格列");
+        var rows = ReadOrdinaryTableRows(block);
         var cell = rows.ElementAtOrDefault(rowIndex)?.Cells.SingleOrDefault(cell => cell.ColumnStart == column);
         if (cell is null)
             throw new InvalidOperationException("找不到网格列起点对应的实际单元格");
-        if (cell.ColumnSpan != 1 || cell.Cell.TableCellProperties is { } props &&
-            (props.VerticalMerge is not null || props.GetFirstChild<Wp.HorizontalMerge>() is not null))
+        if (IsMerged(cell))
             throw new InvalidOperationException("不能修改合并单元格");
 
         var cells = rows.SelectMany(row => row.Cells).Select(item => (OpenXmlElement)item.Cell).ToArray();
         if (ProtectedRanges(cells).Contains(Array.IndexOf(cells, cell.Cell)))
             throw new InvalidOperationException("该单元格处于字段或书签范围内");
-        if (cell.Cell.ChildElements.Any(node => node is not (Wp.TableCellProperties or Wp.Paragraph)) ||
-            cell.Cell.Elements<Wp.Paragraph>().ToArray() is not [var paragraph] || !IsEditable(paragraph, false) ||
-            paragraph.Descendants<Wp.Text>().ToArray() is not [var text])
-            throw new InvalidOperationException("单元格必须是单个静态文字片段，不能包含字段或其他内容");
+        var text = RequireStaticCellText(cell.Cell);
         if (!string.Equals(text.Text, edit.Expected, StringComparison.Ordinal))
             throw new InvalidOperationException("单元格内容与 expected 不符，请读取当前表格后重试");
         if (text.Text.Contains("{{YBPAGE", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("不能修改包含页码引用的单元格");
         return text;
+    }
+
+    static Wp.TableRow RequireEditableRow(OpenXmlElement block, BusinessParagraphEdit edit)
+    {
+        var rows = ReadOrdinaryTableRows(block);
+        if (edit.Row is not int rowIndex || rowIndex < 0 || rowIndex >= rows.Count ||
+            edit.Column is not null || edit.ExpectedCells is null)
+            throw new InvalidOperationException("增删表格行需要有效行号和该行全部原文");
+        var row = rows[rowIndex];
+        var grid = ((Wp.Table)block).GetFirstChild<Wp.TableGrid>()?.Elements<Wp.GridColumn>().Count() ?? 0;
+        if (rowIndex == 0 || row.Row.TableRowProperties?.GetFirstChild<Wp.TableHeader>() is not null ||
+            (edit.Op == "delete_row" && rows.Count <= 1))
+            throw new InvalidOperationException("保留表头及表格的唯一一行");
+        if (grid == 0 || row.Cells.Count != grid || row.Cells[0].ColumnStart != 0 ||
+            row.Cells.Any(IsMerged) || row.Row.TableRowProperties?.GetFirstChild<Wp.GridAfter>()?.Val?.Value > 0)
+            throw new InvalidOperationException("增删行仅支持占满网格、没有合并格的普通数据行");
+        if (ProtectedRanges(rows.Select(item => (OpenXmlElement)item.Row).ToArray()).Contains(rowIndex))
+            throw new InvalidOperationException("该行处于跨行字段、书签或其他受保护范围内");
+        if (row.Row.Descendants().Any(node => node.LocalName.EndsWith("Change", StringComparison.Ordinal) ||
+            node.LocalName is "ins" or "del" or "cellMerge" or "cellIns" or "cellDel" or "numPr"))
+            throw new InvalidOperationException("该行包含修订或自动编号");
+        if (rows.Skip(rowIndex + 1).Any(item => item.Row.Descendants<Wp.SdtElement>().Any()))
+            throw new InvalidOperationException("该操作会改变后续表单字段的行号");
+        // A continuation below this boundary could join a different vertical merge after deletion.
+        if (rows.ElementAtOrDefault(rowIndex + 1)?.Cells.Any(cell =>
+            cell.Cell.TableCellProperties?.VerticalMerge is { } merge && merge.Val?.Value != Wp.MergedCellValues.Restart) == true)
+            throw new InvalidOperationException("该操作会影响相邻纵向合并单元格");
+
+        var source = row.Cells.Select(cell =>
+        {
+            var paragraph = RequirePlainCellParagraph(cell.Cell);
+            return paragraph.Descendants<Wp.Text>().SingleOrDefault()?.Text ?? "";
+        }).ToArray();
+        if (source.Any(cell => !ValidStaticText(cell)) || !source.SequenceEqual(edit.ExpectedCells, StringComparer.Ordinal))
+            throw new InvalidOperationException("表格行的原文与 expected_cells 不符，请读取当前表格后重试");
+        if (edit.Op == "insert_row_after" && (edit.Cells is null || edit.Cells.Count != grid || edit.Cells.Any(cell => !ValidStaticText(cell))))
+            throw new InvalidOperationException("新增行需按网格顺序提供每个单元格的单段文字");
+        return row.Row;
+    }
+
+    static Wp.Paragraph RequirePlainCellParagraph(Wp.TableCell cell)
+    {
+        if (cell.ChildElements.Any(node => node is not (Wp.TableCellProperties or Wp.Paragraph)) ||
+            cell.Elements<Wp.Paragraph>().ToArray() is not [var paragraph] || !IsEditable(paragraph, false) ||
+            paragraph.Descendants<Wp.Text>().Skip(1).Any())
+            throw new InvalidOperationException("单元格必须是单个静态文字片段，不能包含字段或其他内容");
+        return paragraph;
+    }
+
+    static Wp.Text RequireStaticCellText(Wp.TableCell cell) =>
+        RequirePlainCellParagraph(cell).Descendants<Wp.Text>().SingleOrDefault()
+            ?? throw new InvalidOperationException("单元格必须包含一个静态文字片段");
+
+    static void ApplyRowEdit(Wp.TableRow row, BusinessParagraphEdit edit)
+    {
+        if (edit.Op == "delete_row")
+        {
+            WordStructure.Remove(row);
+            return;
+        }
+        var clone = (Wp.TableRow)row.CloneNode(true);
+        WordClone.ClearParagraphIds(clone);
+        foreach (var (cell, value) in clone.Elements<Wp.TableCell>().Zip(edit.Cells!))
+        {
+            var paragraph = cell.Elements<Wp.Paragraph>().Single();
+            var text = paragraph.Descendants<Wp.Text>().SingleOrDefault();
+            if (text is null)
+            {
+                if (value.Length == 0) continue;
+                var run = paragraph.Elements<Wp.Run>().FirstOrDefault() ?? paragraph.AppendChild(new Wp.Run());
+                text = run.AppendChild(new Wp.Text());
+            }
+            text.Text = value;
+            text.Space = SpaceProcessingModeValues.Preserve;
+        }
+        row.InsertAfterSelf(clone);
     }
 
     static HashSet<int> ProtectedRanges(OpenXmlElement[] blocks)

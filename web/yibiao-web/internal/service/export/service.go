@@ -102,6 +102,16 @@ type Result struct {
 	Warning string `json:"warning,omitempty"`
 }
 
+// Failure describes the failed stage and the actual document markup used there.
+type Failure struct {
+	Phase string
+	HTML  string
+	Cause error
+}
+
+func (e *Failure) Error() string { return e.Cause.Error() }
+func (e *Failure) Unwrap() error { return e.Cause }
+
 // ExportWord 导出 Word 文档。
 func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) {
 	var html string
@@ -123,7 +133,7 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 			html, stats, err = s.buildHTML(req.Sections)
 		}
 		if err != nil {
-			return nil, err
+			return nil, &Failure{Phase: "inspect", Cause: err}
 		}
 	}
 
@@ -178,7 +188,7 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("保存导出文件失败: %w", err)
+		return nil, &Failure{Phase: "save", HTML: html, Cause: fmt.Errorf("保存导出文件失败: %w", err)}
 	}
 
 	s.log.Info("Word 导出完成",
