@@ -255,6 +255,14 @@ def run_mode(client, mode, output, parse_only):
         selection = (task.get("stats") or {}).get("outline_selection") or {}
         if selection.get("items") and not selection.get("confirmed"):
             check(selection.get("selected_ids"), f"{mode} outline has no selected IDs")
+            if mode != "technical":
+                selected = set(selection["selected_ids"])
+                proposals = [
+                    node for node in leaves(selection["items"])
+                    if node["id"] in selected and node.get("title", "").strip() == RULES
+                ]
+                check(len(proposals) == 1 and proposals[0].get("content_mode") == "rule-page",
+                      f"{mode} model did not classify the original response table as a rule page")
             client.post("/tasks/confirm-outline-selection", {
                 "taskId": outline_id, "items": selection["items"], "selectedIds": selection["selected_ids"]})
 
@@ -300,7 +308,9 @@ def run_mode(client, mode, output, parse_only):
     if mode != "technical":
         check(confirmed, f"{mode} skipped business review")
         rule = (current.get("contentGenerationRuntime") or {}).get("rule_page") or {}
-        check(rule.get("status") == "success" and rule.get("table_count", 0) > 0,
+        rule_task = current.get("rulePageCompileTask") or {}
+        check(rule_task.get("status") == "success" and rule.get("status") == "success"
+              and rule.get("table_count", 0) > 0,
               f"{mode} rule-page compilation incomplete")
     if has_ai:
         check(any(node.get("content") for node in leaves(current["outlineData"]["outline"])),
@@ -319,6 +329,11 @@ def run_mode(client, mode, output, parse_only):
         check(CONFIRMED in text and root.find(f".//{{{W}}}tbl") is not None,
               f"{mode} missing confirmed business table")
         check("{{页码:" not in text, f"{mode} raw page marker leaked")
+    if mode == "full":
+        field_instructions = [part.text or "" for part in root.iter(f"{{{W}}}instrText")]
+        field_instructions += [part.get(f"{{{W}}}instr", "") for part in root.iter(f"{{{W}}}fldSimple")]
+        check(any(re.search(r"\bTOC\b", instruction) for instruction in field_instructions),
+              "full Word export has no TOC field")
     (output / f"合成投标-{mode}.docx").write_bytes(document)
     print(f"PASS {mode}: exported DOCX XML", flush=True)
 
@@ -395,6 +410,7 @@ def main():
     client = Client(args.base, args.password_file.read_text().strip())
     if model is not None:
         client.post("/config/save-text", model)
+        client.post("/auto-confirmation/set-enabled", {"enabled": False})
     cases = MODES if args.case == "all" else {args.case: MODES[args.case]}
     for mode in cases:
         if args.seed_demos:

@@ -31,7 +31,11 @@ func (s *Service) ForwardOfficialModel(ctx context.Context, key string, payload 
 	if err != nil {
 		return nil, "", "", err
 	}
-	if !s.validOfficialSession(current) || current.ModelKey == "" {
+	current, err = s.ensureOfficialSession(ctx, tenantID, current)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if current == nil || current.ProxyKey != key || !s.validOfficialSession(current) || current.ModelKey == "" {
 		return nil, "", "", ErrOfficialLoginRequired
 	}
 	endpoint := "/chat/completions"

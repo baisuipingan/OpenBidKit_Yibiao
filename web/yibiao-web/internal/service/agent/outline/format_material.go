@@ -8,21 +8,31 @@ import (
 )
 
 const tenderWordBlocksFile = "tender-word-blocks.txt"
+const tenderMarkdownLinesFile = "tender-markdown-lines.txt"
+
+type MarkdownSource struct {
+	SourceID string
+	End      int
+	Entries  []FormatSourceEntry
+	Excluded map[int]bool
+	Text     string
+}
 
 type formatMaterial struct {
 	sources  FormatSources
 	hashes   map[string]string
 	excluded map[string]map[int]bool
-	text     []byte
+	files    map[string][]byte
 }
 
-func newFormatMaterial(words []businesstemplate.WordSourceBlocks) *formatMaterial {
-	if len(words) == 0 {
+func newFormatMaterial(words []businesstemplate.WordSourceBlocks, lines []MarkdownSource) *formatMaterial {
+	if len(words) == 0 && len(lines) == 0 {
 		return nil
 	}
 	material := &formatMaterial{
 		sources: make(FormatSources), hashes: make(map[string]string),
 		excluded: make(map[string]map[int]bool),
+		files:    make(map[string][]byte),
 	}
 	var text strings.Builder
 	for _, word := range words {
@@ -44,7 +54,19 @@ func newFormatMaterial(words []businesstemplate.WordSourceBlocks) *formatMateria
 		material.hashes[word.SourceID] = word.ContentHash
 		material.excluded[word.SourceID] = excluded
 	}
-	material.text = []byte(text.String())
+	if len(words) != 0 {
+		material.files[tenderWordBlocksFile] = []byte(text.String())
+	}
+	if len(lines) != 0 {
+		var markdown strings.Builder
+		for _, source := range lines {
+			material.sources[source.SourceID] = FormatSource{Start: 1, End: source.End, Entries: source.Entries}
+			material.excluded[source.SourceID] = source.Excluded
+			markdown.WriteString(source.Text)
+			markdown.WriteByte('\n')
+		}
+		material.files[tenderMarkdownLinesFile] = []byte(markdown.String())
+	}
 	return material
 }
 

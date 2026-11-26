@@ -92,6 +92,9 @@ func businessTemplateInputs(state *PlanState) businessTemplateInput {
 				visit(node.Children)
 				continue
 			}
+			if state.OutlineMarkdownNodes[node.ID] {
+				continue
+			}
 			source := state.OutlineWordSources[node.ID]
 			if node.ContentMode == "template-fill" || node.ContentMode == "manual-fill" || node.ContentMode == "rule-page" ||
 				(node.ContentMode == "other" && source != nil) {

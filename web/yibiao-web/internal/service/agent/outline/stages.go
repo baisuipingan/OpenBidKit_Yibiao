@@ -63,7 +63,15 @@ rule-page 叶子附加 rule_basis，为 technical、business 或 both。商务�
 	}
 	if len(opts.WordSources) != 0 {
 		formatRules += `
-另读 tender-word-blocks.txt，使用其中的来源 ID 和 Word 块号定位原件。发现原件给出的投标格式时，输出 basis: "format-template" 和 format_scope 数组。每个范围使用 {"source":"来源 ID","start":起始块号,"end":结束后第一个块号}。每个目录条目都给出同样结构的 source，start 指到标题。父子范围包含，同级范围互不重叠。只有原件中没有投标格式时，输出 basis: "response-requirements"、format_scope: null 和平铺的一级目录，省略 source 和 post_award。`
+另读 tender-word-blocks.txt，使用其中的来源 ID 和 Word 块号定位原件。`
+	}
+	if len(opts.MarkdownSources) != 0 {
+		formatRules += `
+另读 tender-markdown-lines.txt。PDF 等没有 Word 原件的来源以 L 标记原文行号，取 L 后的整数作为位置。`
+	}
+	if len(opts.WordSources) != 0 || len(opts.MarkdownSources) != 0 {
+		formatRules += `
+发现原件给出的投标格式时，输出 basis: "format-template" 和 format_scope 数组，每个范围用 {"source":"来源 ID","start":起始位置,"end":结束后第一个位置}。每个目录条目都给出同样结构的 source，start 指到标题。父子范围包含，同级范围互不重叠。只有原件中没有投标格式时，输出 basis: "response-requirements"、format_scope: null 和平铺的一级目录，省略 source 和 post_award。`
 	}
 	if opts.ReviewSelection != nil {
 		initialInput = confirmedInitialFile

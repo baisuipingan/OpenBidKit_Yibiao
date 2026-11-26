@@ -77,20 +77,18 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 		return errors.New("文本模型地址已变化")
 	}
 	var wordSources []businesstemplate.WordSourceBlocks
-	if plan.HasWordSources {
-		if t.rulePageWord == nil {
-			return errors.New("Word 助手未就绪")
-		}
+	var markdownSources []outline.MarkdownSource
+	if plan.HasWordSources || plan.HasMarkdownSources {
 		state, err := t.tpSvc.LoadState(ctx, task.TenantID, task.ProjectID)
 		if err != nil {
 			return err
 		}
-		wordSources, err = t.tpSvc.ListTenderWordBlocks(ctx, t.rulePageWord, task.TenantID, task.ProjectID, state)
+		wordSources, markdownSources, err = t.outlineSources(ctx, task.TenantID, task.ProjectID, state)
 		if err != nil {
 			return err
 		}
-		if len(wordSources) == 0 {
-			return errors.New("缺少原始招标 Word 文件")
+		if (len(wordSources) > 0) != plan.HasWordSources || (len(markdownSources) > 0) != plan.HasMarkdownSources {
+			return errors.New("缺少上次生成一级目录时使用的原始招标文件")
 		}
 	}
 	if err := t.tpSvc.PrepareOutlineRestart(ctx, task); err != nil {
@@ -110,9 +108,10 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 		Mode: plan.Mode, ProjectName: plan.ProjectName, MaxLevels: plan.MaxLevels,
 		MinimumWords: plan.MinimumWords, MaximumWords: plan.MaximumWords, SectionWords: plan.SectionWords,
 		OriginalMarkdownPath: originalPath, NoTechnicalScoreMode: plan.NoTechnicalScores,
-		WordSources: wordSources,
-		Resume:      &agent.ResumeSpec{TaskID: task.TaskID, WorkspaceDir: task.WorkspaceDir, SessionFile: plan.SessionFile},
-		Ready:       ready,
+		WordSources:     wordSources,
+		MarkdownSources: markdownSources,
+		Resume:          &agent.ResumeSpec{TaskID: task.TaskID, WorkspaceDir: task.WorkspaceDir, SessionFile: plan.SessionFile},
+		Ready:           ready,
 		ReviewSelection: func(ctx context.Context, taskID string, selection outline.Selection) (outline.Selection, error) {
 			return t.waitForOutlineSelection(ctx, task.TenantID, task.ProjectID, task.OwnerID, taskID, selection, plan)
 		},

@@ -235,7 +235,7 @@ func (s *Service) ImageModels(ctx context.Context, tenantID string) (ImageModel,
 
 func (s *Service) effectiveOfficialImage(ctx context.Context, tenantID string, model ImageModel) (ImageModel, error) {
 	model.BaseURL, model.Model, model.RequestMode = s.officialModelURL(), "IMAGE_GENERATION", "stream"
-	key, err := s.officialTextKey(ctx, tenantID)
+	key, err := s.officialTextKey(ctx, tenantID, true)
 	if err != nil && !errors.Is(err, ErrOfficialLoginRequired) {
 		return ImageModel{}, err
 	}

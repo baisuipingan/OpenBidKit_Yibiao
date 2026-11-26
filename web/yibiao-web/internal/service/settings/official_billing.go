@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const officialRechargePath = "/anonymous/yibiao/recharge"
@@ -27,24 +28,46 @@ type OfficialBilling struct {
 }
 
 func (s *Service) OfficialBilling(ctx context.Context, tenantID, userID string) (*OfficialBilling, error) {
-	session, err := s.readOfficialSession(ctx, tenantID)
+	session, err := s.readOfficialSession(ctx, s.pool, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	if session == nil || !s.validOfficialSession(session) {
+	if session == nil {
 		return nil, ErrOfficialLoginRequired
 	}
 	if session.owner.String() != userID {
 		return nil, ErrOfficialAccountOwner
+	}
+	session, err = s.ensureOfficialSession(ctx, tenantID, session)
+	if err != nil {
+		return nil, err
+	}
+	if session == nil || !s.validOfficialSession(session) || session.owner.String() != userID {
+		return nil, ErrOfficialLoginRequired
 	}
 	return &OfficialBilling{service: s, session: session, tenantID: uuid.MustParse(tenantID)}, nil
 }
 
 func (b *OfficialBilling) request(ctx context.Context, method, path string, payload, result any) error {
 	err := b.service.official.request(ctx, method, path, b.session, payload, result)
-	if errors.Is(err, ErrOfficialLoginRequired) {
-		_, _ = b.service.pool.Exec(ctx, `DELETE FROM official_account_sessions WHERE tenant_id=$1 AND revision=$2`, b.tenantID, b.session.revision)
+	if !errors.Is(err, ErrOfficialLoginRequired) {
+		return err
 	}
+	if b.session.isAnonymous() {
+		// Recover the token for the next call. Replaying a billing mutation could duplicate it.
+		if _, refreshErr := b.service.RefreshOfficialBalance(ctx, b.tenantID.String(), b.session.owner.String()); refreshErr == nil {
+			return errors.New("官方账号已重新连接，请重试")
+		}
+		return errors.New("官方匿名账号暂时无法连接，请刷新余额后重试")
+	}
+	// Use the same session lock as bind and refresh to avoid deleting a replaced session.
+	_, _ = b.service.updateOfficialAccount(ctx, b.tenantID.String(), b.session.owner.String(), func(tx pgx.Tx, current *officialSession) (*officialSession, error) {
+		if current == nil || current.revision != b.session.revision {
+			return nil, nil
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM official_account_sessions WHERE tenant_id=$1 AND revision=$2`, b.tenantID, b.session.revision)
+		return nil, err
+	})
 	return err
 }
 

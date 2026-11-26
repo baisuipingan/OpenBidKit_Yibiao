@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -245,13 +244,11 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 	t.mu.RUnlock()
 
 	var wordSources []businesstemplate.WordSourceBlocks
-	hasNonWordSource := slices.ContainsFunc(state.TenderFiles, func(file service.TenderFile) bool {
-		return file.SourceDocxPath == ""
-	})
-	if t.rulePageWord != nil && !hasNonWordSource && (state.OutlineMode == "response-file" || state.OutlineMode == "standalone-business") &&
+	var markdownSources []outline.MarkdownSource
+	if (state.OutlineMode == "response-file" || state.OutlineMode == "standalone-business") &&
 		(state.OutlineExpansionMode != "original-only" || originalPath == "") {
 		// The project reservation keeps the original files and selected lot stable during inspection.
-		wordSources, err = t.tpSvc.ListTenderWordBlocks(ctx, t.rulePageWord, tenantID, projectID, state)
+		wordSources, markdownSources, err = t.outlineSources(ctx, tenantID, projectID, state)
 		if err != nil {
 			return httpx.Fail(c, "OUTLINE_SOURCE_UNAVAILABLE", err.Error())
 		}
@@ -264,7 +261,8 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		MaximumWords:      pickInt(state.OutlineWordControlOptions, "maximumWords"),
 		SectionWords:      pickInt(state.OutlineWordControlOptions, "sectionWords"),
 		NoTechnicalScores: req.NoTechnicalScoreMode, HasOriginal: originalPath != "",
-		HasWordSources: len(wordSources) > 0,
+		HasWordSources:     len(wordSources) > 0,
+		HasMarkdownSources: len(markdownSources) > 0,
 	}
 	// One-off request credentials are not retained or replaced with a different configured provider after restart.
 	explicitProvider := req.Provider != nil && req.Provider.BaseURL != "" && req.Provider.APIKey != ""
@@ -309,6 +307,7 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		SectionWords:         pickInt(state.OutlineWordControlOptions, "sectionWords"),
 		OriginalMarkdownPath: originalPath,
 		WordSources:          wordSources,
+		MarkdownSources:      markdownSources,
 		Ready:                ready,
 		OnEvent:              onEvent,
 		ReviewSelection: func(ctx context.Context, taskID string, selection outline.Selection) (outline.Selection, error) {

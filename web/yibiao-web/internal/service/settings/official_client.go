@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	officialOrigin      = "https://v3.yibiao.pro"
-	officialAccountPath = "/qhp-yibiao"
-	officialOpenPath    = "/anonymous/yibiao/open"
-	officialKeyName     = "标书工作台开源版"
+	officialOrigin               = "https://v3.yibiao.pro"
+	officialAccountPath          = "/qhp-yibiao"
+	officialOpenPath             = "/anonymous/yibiao/open"
+	officialKeyName              = "标书工作台开源版"
+	officialAnonymousTokenTTL    = 15 * time.Minute
+	officialAnonymousRefreshLead = 3 * time.Minute
 )
 
 type officialClient struct {
@@ -67,13 +69,13 @@ func normalizeOfficialEmail(email string) (string, error) {
 	return email, nil
 }
 
-func (o *officialClient) sendEmailCode(ctx context.Context, email string) error {
+func (o *officialClient) sendEmailCode(ctx context.Context, email, purpose string) error {
 	email, err := normalizeOfficialEmail(email)
 	if err != nil {
 		return err
 	}
 	return o.request(ctx, http.MethodPost, officialOpenPath+"/email-codes", nil,
-		map[string]string{"email": email, "purpose": "LOGIN"}, nil)
+		map[string]string{"email": email, "purpose": purpose}, nil)
 }
 
 type officialTokenResponse struct {
@@ -102,7 +104,7 @@ func (o *officialClient) acceptToken(session *officialSession, response official
 	return nil
 }
 
-func (o *officialClient) login(ctx context.Context, email, code string) (*officialSession, error) {
+func (o *officialClient) emailSession(ctx context.Context, previous *officialSession, email, code string) (*officialSession, error) {
 	email, err := normalizeOfficialEmail(email)
 	if err != nil {
 		return nil, err
@@ -111,8 +113,12 @@ func (o *officialClient) login(ctx context.Context, email, code string) (*offici
 	if code == "" || len(code) > 32 {
 		return nil, errors.New("请填写邮箱验证码")
 	}
+	endpoint := officialOpenPath + "/email/login"
+	if previous != nil {
+		endpoint = officialOpenPath + "/email/bind"
+	}
 	var token officialTokenResponse
-	if err := o.request(ctx, http.MethodPost, officialOpenPath+"/email/login", nil,
+	if err := o.request(ctx, http.MethodPost, endpoint, previous,
 		map[string]string{"email": email, "code": code}, &token); err != nil {
 		return nil, err
 	}
@@ -122,20 +128,40 @@ func (o *officialClient) login(ctx context.Context, email, code string) (*offici
 	if err := o.acceptToken(session, token); err != nil {
 		return nil, err
 	}
-	if err := o.refreshAccount(ctx, session); err != nil {
-		return nil, err
-	}
-	if err := o.syncAPIKey(ctx, session); err != nil {
-		if errors.Is(err, ErrOfficialLoginRequired) {
-			return nil, err
-		}
-		session.State.Error = "已登录，但暂时无法获取官方模型 API Key"
-	}
 	return session, nil
 }
 
+func (o *officialClient) loginAnonymous(ctx context.Context, clientID string, session *officialSession) error {
+	var token string
+	if err := o.request(ctx, http.MethodPost, officialOpenPath+"/clients/login", nil,
+		map[string]string{"clientId": clientID}, &token); err != nil {
+		return err
+	}
+	return o.acceptAnonymousToken(session, token)
+}
+
+func (o *officialClient) acceptAnonymousToken(session *officialSession, token string) error {
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return errors.New("官方账号服务未返回有效的匿名会话")
+	}
+	session.Token, session.RefreshedAt = token, o.now()
+	session.ExpiresAt = session.RefreshedAt.Add(officialAnonymousTokenTTL)
+	return nil
+}
+
 func (o *officialClient) refresh(ctx context.Context, session *officialSession) error {
-	if o.now().Sub(session.RefreshedAt) >= time.Hour || session.ExpiresAt.Sub(o.now()) <= 5*time.Minute {
+	remaining := session.ExpiresAt.Sub(o.now())
+	if session.isAnonymous() {
+		if remaining <= officialAnonymousRefreshLead {
+			var token string
+			if err := o.request(ctx, http.MethodPost, officialOpenPath+"/tokens/refresh", session, nil, &token); err != nil {
+				return err
+			}
+			if err := o.acceptAnonymousToken(session, token); err != nil {
+				return err
+			}
+		}
+	} else if o.now().Sub(session.RefreshedAt) >= time.Hour || remaining <= 5*time.Minute {
 		var token officialTokenResponse
 		if err := o.request(ctx, http.MethodGet, "/openUser/refresh-token", session, nil, &token); err != nil {
 			return err
@@ -209,7 +235,11 @@ type officialModelKey struct {
 
 func (o *officialClient) syncAPIKey(ctx context.Context, session *officialSession) error {
 	var existing []officialModelKey
-	if err := o.request(ctx, http.MethodGet, "/yibiao/api-keys", session, nil, &existing); err != nil {
+	listPath := "/yibiao/api-keys"
+	if session.isAnonymous() {
+		listPath = officialOpenPath + "/api-keys"
+	}
+	if err := o.request(ctx, http.MethodGet, listPath, session, nil, &existing); err != nil {
 		return err
 	}
 	if existing == nil {
@@ -255,7 +285,11 @@ func (o *officialClient) request(ctx context.Context, method, path string, sessi
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if session != nil {
-		req.Header.Set("Authorization", session.HeaderPrefix+" "+session.Token)
+		if session.isAnonymous() {
+			req.Header.Set("X-Yibiao-Open-Token", session.Token)
+		} else {
+			req.Header.Set("Authorization", session.HeaderPrefix+" "+session.Token)
+		}
 	}
 	response, err := o.http.Do(req)
 	if err != nil {

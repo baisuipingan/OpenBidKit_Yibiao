@@ -312,7 +312,8 @@ func (s *TechnicalPlanService) SyncOutlineFromArtifacts(
 	}
 	if selected.Basis == outline.FormatBasisTemplate {
 		applied.WordSources = make(map[string]*businesstemplate.SourceRange)
-		if err := attachConfirmedWordSources(selected.SelectedItems(), nodes, applied.WordSources); err != nil {
+		applied.MarkdownNodes = make(map[string]bool)
+		if err := attachConfirmedSources(selected.SelectedItems(), nodes, &applied); err != nil {
 			return 0, err
 		}
 	}
@@ -334,7 +335,7 @@ func (s *TechnicalPlanService) SyncOutlineFromArtifacts(
 	return total, nil
 }
 
-func attachConfirmedWordSources(confirmed []*outline.SelectionItem, nodes []*outline.Node, sources map[string]*businesstemplate.SourceRange) error {
+func attachConfirmedSources(confirmed []*outline.SelectionItem, nodes []*outline.Node, applied *appliedOutline) error {
 	if len(confirmed) != len(nodes) {
 		return errors.New("最终目录与确认的章节数量不符")
 	}
@@ -344,7 +345,7 @@ func attachConfirmedWordSources(confirmed []*outline.SelectionItem, nodes []*out
 			return errors.New("最终目录与确认的章节标题或顺序不符")
 		}
 		if len(selected.Children) > 0 {
-			if err := attachConfirmedWordSources(selected.Children, node.Children, sources); err != nil {
+			if err := attachConfirmedSources(selected.Children, node.Children, applied); err != nil {
 				return err
 			}
 			continue
@@ -357,13 +358,17 @@ func attachConfirmedWordSources(confirmed []*outline.SelectionItem, nodes []*out
 			return fmt.Errorf("最终目录与确认的章节「%s」处理方式或应答依据不符", node.Title)
 		}
 		anchor := selected.Source
-		if anchor == nil || anchor.ContentHash == "" || !supportsBusinessWordAnchor(node.ContentMode) {
+		if anchor == nil || !supportsBusinessWordAnchor(node.ContentMode) {
 			continue
 		}
 		if anchor.Source == "" || anchor.Start < 0 || anchor.End <= anchor.Start {
 			return fmt.Errorf("已确认的章节「%s」缺少有效 Word 原文位置", node.Title)
 		}
-		sources[node.ID] = &businesstemplate.SourceRange{
+		if anchor.ContentHash == "" {
+			applied.MarkdownNodes[node.ID] = true
+			continue
+		}
+		applied.WordSources[node.ID] = &businesstemplate.SourceRange{
 			SourceID: anchor.Source, ContentHash: anchor.ContentHash, StartBlock: anchor.Start, EndBlock: anchor.End,
 		}
 	}

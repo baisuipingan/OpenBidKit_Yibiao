@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.32-web',
+    changes: [
+      'Word 与 PDF 一起导入时，目录可按 Word 块号或 PDF 正文行号定位，商务模版按确认来源提取。',
+      '官方账户设置提供匿名开户和绑定邮箱入口。',
+    ],
+  },
+  {
     version: '0.1.31-web',
     changes: [
       '商务标和整本投标的 Word 目录按原文件与块位置核对，支持从多份同名原件抽取确定的表单。',

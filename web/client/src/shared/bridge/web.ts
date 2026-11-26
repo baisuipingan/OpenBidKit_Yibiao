@@ -1033,6 +1033,8 @@ async function downloadCheckWorkbook(path: string, filename: string, payload: un
 }
 
 const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
+  'officialAccount.enableAnonymous': () => changeOfficialAccount('/official-account/enable-anonymous'),
+  'officialAccount.bindEmail': (input: OfficialEmailCredentials) => changeOfficialAccount('/official-account/bind-email', input),
   'officialAccount.loginWithEmail': (input: OfficialEmailCredentials) => changeOfficialAccount('/official-account/login-with-email', input),
   'officialAccount.refreshBalance': () => changeOfficialAccount('/official-account/refresh-balance'),
   'officialAccount.logout': () => changeOfficialAccount('/official-account/logout'),

@@ -184,6 +184,7 @@ type PlanState struct {
 	ContentTechnicalStatus   string                                   `json:"-"`
 	RulePageRun              *RulePageRun                             `json:"-"`
 	OutlineWordSources       map[string]*businesstemplate.SourceRange `json:"-"`
+	OutlineMarkdownNodes     map[string]bool                          `json:"-"`
 
 	// ContentGenerationRuntime 是正文生成运行时状态。
 	// 前端从这里读 section_words 显示每节字数。
@@ -581,7 +582,9 @@ func toPlanState(
 		})
 	}
 	st.ContentTechnicalStatus, _ = st.ContentGenerationTask["status"].(string)
-	st.OutlineWordSources = readAppliedOutline(meta.Extra).WordSources
+	applied := readAppliedOutline(meta.Extra)
+	st.OutlineWordSources = applied.WordSources
+	st.OutlineMarkdownNodes = applied.MarkdownNodes
 	applyBusinessTemplateState(st, meta.Extra)
 	applyRulePageTaskState(st, meta.Extra)
 	return st
@@ -948,8 +951,9 @@ func (s *TechnicalPlanService) SaveOutline(
 }
 
 type appliedOutline struct {
-	TaskID      string                                   `json:"task_id"`
-	WordSources map[string]*businesstemplate.SourceRange `json:"word_sources,omitempty"`
+	TaskID        string                                   `json:"task_id"`
+	WordSources   map[string]*businesstemplate.SourceRange `json:"word_sources,omitempty"`
+	MarkdownNodes map[string]bool                          `json:"markdown_nodes,omitempty"`
 }
 
 func readAppliedOutline(extra []byte) appliedOutline {
@@ -1200,6 +1204,7 @@ WHERE tenant_id=$1 AND project_id=$2 AND node_id=$3`,
 					}
 					if branch || !supportsBusinessWordAnchor(node.ContentMode) {
 						delete(sourceMap.WordSources, id.String())
+						delete(sourceMap.MarkdownNodes, id.String())
 					}
 				default:
 					if err := q.InsertOutlineNode(ctx, store.InsertOutlineNodeParams{
@@ -1228,6 +1233,7 @@ WHERE tenant_id=$1 AND project_id=$2 AND node_id=$3`,
 				if !seen[id] {
 					invalidated = append(invalidated, id)
 					delete(sourceMap.WordSources, id.String())
+					delete(sourceMap.MarkdownNodes, id.String())
 				}
 			}
 			if _, err := tx.Exec(ctx, `DELETE FROM technical_plan_outline_nodes

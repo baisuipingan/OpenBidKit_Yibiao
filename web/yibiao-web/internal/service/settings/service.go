@@ -149,7 +149,7 @@ func (s *Service) GetView(ctx context.Context, tenantID string) (*View, error) {
 		key := usableModelKey(profileKeys[provider], s.effectiveTextBase(profile.BaseURL))
 		if provider == "official" {
 			profile = s.officialTextProfile(profile)
-			key, err = s.officialTextKey(ctx, tenantID)
+			key, err = s.officialTextKey(ctx, tenantID, false)
 			if err != nil && !errors.Is(err, ErrOfficialLoginRequired) && !errors.Is(err, secret.ErrDecryptFailed) {
 				return nil, err
 			}
@@ -369,7 +369,7 @@ func (s *Service) Provider(ctx context.Context, tenantID string) (agent.Provider
 	profile := profiles[provider]
 	if provider == "official" {
 		profile = s.officialTextProfile(profile)
-		key, err := s.officialTextKey(ctx, tenantID)
+		key, err := s.officialTextKey(ctx, tenantID, true)
 		if err != nil {
 			return agent.Provider{}, agent.ModelConfig{}, err
 		}

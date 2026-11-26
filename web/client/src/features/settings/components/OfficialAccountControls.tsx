@@ -26,6 +26,7 @@ export default function OfficialAccountControls({ onViewOrders, rechargeRequeste
   const [rechargeOpen, setRechargeOpen] = useState(false);
   const [refreshingBalance, setRefreshingBalance] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [enablingAnonymous, setEnablingAnonymous] = useState(false);
   const balanceRefreshPending = useRef(false);
   const rechargeAfterLogin = useRef(false);
   const rechargeButton = useRef<HTMLButtonElement>(null);
@@ -91,6 +92,20 @@ export default function OfficialAccountControls({ onViewOrders, rechargeRequeste
       rechargeAfterLogin.current = true;
       setCode('');
       setPurpose('LOGIN');
+    }
+  };
+
+  const enableAnonymous = async () => {
+    const enable = window.yibiao.officialAccount.enableAnonymous;
+    if (!enable || enablingAnonymous) return;
+    setEnablingAnonymous(true);
+    try {
+      await enable();
+      showToast('已启用官方匿名账户', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '启用官方匿名账户失败', 'error');
+    } finally {
+      setEnablingAnonymous(false);
     }
   };
 
@@ -163,17 +178,24 @@ export default function OfficialAccountControls({ onViewOrders, rechargeRequeste
       <div className="settings-row">
         <div className="settings-row-copy"><strong>账号</strong></div>
         <div className="official-api-account-row" ref={accountRow} tabIndex={-1}>
-          <span className="official-api-account">{account.status === 'signed-in' && account.identityType === 'email' ? account.email : account.clientId || '—'}</span>
+          <span className="official-api-account">{account.status === 'signed-in' && account.identityType === 'email' ? account.email :
+            web && account.identityType === 'anonymous' ? '匿名账户' : account.clientId || '—'}</span>
           {!(account.status === 'signed-in' && account.identityType === 'email') && (
             <button
               type="button"
               className="inline-action"
               ref={accountButton}
-              disabled={account.status === 'loading'}
+              disabled={account.status === 'loading' || enablingAnonymous}
               onClick={() => { setCode(''); setPurpose(account.identityType === 'anonymous' ? 'BIND' : 'LOGIN'); }}
             >
               {account.status === 'loading' && <InlineSpinner />}
               {account.identityType === 'anonymous' ? '绑定邮箱' : '登陆'}
+            </button>
+          )}
+          {web && account.canEnableAnonymous && (
+            <button type="button" className="inline-action" disabled={enablingAnonymous} onClick={() => void enableAnonymous()}>
+              {enablingAnonymous && <InlineSpinner />}
+              启用匿名账户
             </button>
           )}
           {web && account.status === 'signed-in' && (

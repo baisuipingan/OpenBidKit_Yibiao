@@ -95,6 +95,13 @@ func (t *Task) ConfirmInitialOutline(c echo.Context) error {
 		return httpx.BadRequest("缺少一级目录确认结果")
 	}
 	ctx := c.Request().Context()
+	if t.outlineRecoveryDone != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.outlineRecoveryDone:
+		}
+	}
 	entry, err := t.tpSvc.LoadOutlineSelection(ctx, tenantID, pid, request.TaskID)
 	if errors.Is(err, service.ErrOutlineSelectionChanged) {
 		return httpx.Conflict("TASK_NOT_REVIEWING", err.Error())

@@ -30,7 +30,9 @@ func (h *OfficialAccount) Register(group *echo.Group) {
 	allowed := middleware.RequireRole("owner", "admin")
 	group.POST("/official-account/get-state", h.state)
 	group.POST("/official-account/send-email-code", h.sendEmailCode, allowed)
-	group.POST("/official-account/login-with-email", h.login, allowed)
+	group.POST("/official-account/enable-anonymous", h.enableAnonymous, allowed)
+	group.POST("/official-account/login-with-email", h.emailSession(false), allowed)
+	group.POST("/official-account/bind-email", h.emailSession(true), allowed)
 	group.POST("/official-account/refresh-balance", h.refresh, allowed)
 	group.POST("/official-account/logout", h.logout, allowed)
 	h.registerBilling(group, allowed)
@@ -67,34 +69,49 @@ func (h *OfficialAccount) sendEmailCode(c echo.Context) error {
 		Email   string `json:"email"`
 		Purpose string `json:"purpose"`
 	}
-	if c.Bind(&input) != nil || input.Purpose != "LOGIN" {
-		return httpx.BadRequest("请提交官方账号的登录邮箱")
+	if c.Bind(&input) != nil || input.Purpose != "LOGIN" && input.Purpose != "BIND" {
+		return httpx.BadRequest("请提交邮箱和验证用途")
 	}
 	tenant, user := identity(c)
-	if err := h.settings.SendOfficialEmailCode(c.Request().Context(), tenant, user, input.Email); err != nil {
+	if err := h.settings.SendOfficialEmailCode(c.Request().Context(), tenant, user, input.Email, input.Purpose); err != nil {
 		return officialAccountFailure(c, err)
 	}
 	return httpx.OK(c, true)
 }
 
-func (h *OfficialAccount) login(c echo.Context) error {
+func (h *OfficialAccount) enableAnonymous(c echo.Context) error {
 	if !h.allowAccounts {
 		return httpx.Forbidden("当前工作台未启用官方账号登录")
 	}
-	var input struct {
-		Email string `json:"email"`
-		Code  string `json:"code"`
-	}
-	if c.Bind(&input) != nil {
-		return httpx.BadRequest("请提交邮箱和验证码")
-	}
 	tenant, user := identity(c)
-	state, err := h.settings.LoginOfficialAccount(c.Request().Context(), tenant, user, input.Email, input.Code)
+	state, err := h.settings.EnableOfficialAnonymous(c.Request().Context(), tenant, user)
 	if err != nil {
 		return officialAccountFailure(c, err)
 	}
 	h.publish(tenant, user, state)
 	return httpx.OK(c, state)
+}
+
+func (h *OfficialAccount) emailSession(bind bool) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if !h.allowAccounts {
+			return httpx.Forbidden("当前工作台未启用官方账号登录")
+		}
+		var input struct {
+			Email string `json:"email"`
+			Code  string `json:"code"`
+		}
+		if c.Bind(&input) != nil {
+			return httpx.BadRequest("请提交邮箱和验证码")
+		}
+		tenant, user := identity(c)
+		state, err := h.settings.LoginOfficialAccount(c.Request().Context(), tenant, user, input.Email, input.Code, bind)
+		if err != nil {
+			return officialAccountFailure(c, err)
+		}
+		h.publish(tenant, user, state)
+		return httpx.OK(c, state)
+	}
 }
 
 func (h *OfficialAccount) refresh(c echo.Context) error {
@@ -121,7 +138,10 @@ func (h *OfficialAccount) logout(c echo.Context) error {
 	if err := h.settings.LogoutOfficialAccount(c.Request().Context(), tenant, user); err != nil {
 		return httpx.Internal(err)
 	}
-	state := settings.SignedOutOfficialAccount()
+	state, err := h.settings.OfficialAccount(c.Request().Context(), tenant, user)
+	if err != nil {
+		return httpx.Internal(err)
+	}
 	h.publish(tenant, user, state)
 	return httpx.OK(c, state)
 }
@@ -138,6 +158,10 @@ func officialAccountFailure(c echo.Context, err error) error {
 		return httpx.Conflict("OFFICIAL_ACCOUNT_OWNER", err.Error())
 	case errors.Is(err, settings.ErrOfficialLoginRequired):
 		return httpx.Conflict("OFFICIAL_LOGIN_REQUIRED", err.Error())
+	case errors.Is(err, settings.ErrOfficialBindRequired):
+		return httpx.Conflict("OFFICIAL_BIND_REQUIRED", err.Error())
+	case errors.Is(err, settings.ErrOfficialAccountActive):
+		return httpx.Conflict("OFFICIAL_ACCOUNT_ACTIVE", err.Error())
 	case errors.Is(err, settings.ErrOfficialSessionChanged):
 		return httpx.Conflict("OFFICIAL_SESSION_CHANGED", err.Error())
 	default:

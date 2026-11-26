@@ -10,17 +10,18 @@ import (
 )
 
 type OutlineRecoveryPlan struct {
-	SessionFile       string `json:"session_file"`
-	ProviderEndpoint  string `json:"provider_endpoint"`
-	Mode              string `json:"mode"`
-	ProjectName       string `json:"project_name,omitempty"`
-	MaxLevels         int    `json:"max_levels"`
-	MinimumWords      int    `json:"minimum_words"`
-	MaximumWords      int    `json:"maximum_words"`
-	SectionWords      int    `json:"section_words"`
-	NoTechnicalScores bool   `json:"no_technical_scores"`
-	HasOriginal       bool   `json:"has_original"`
-	HasWordSources    bool   `json:"has_word_sources,omitempty"`
+	SessionFile        string `json:"session_file"`
+	ProviderEndpoint   string `json:"provider_endpoint"`
+	Mode               string `json:"mode"`
+	ProjectName        string `json:"project_name,omitempty"`
+	MaxLevels          int    `json:"max_levels"`
+	MinimumWords       int    `json:"minimum_words"`
+	MaximumWords       int    `json:"maximum_words"`
+	SectionWords       int    `json:"section_words"`
+	NoTechnicalScores  bool   `json:"no_technical_scores"`
+	HasOriginal        bool   `json:"has_original"`
+	HasWordSources     bool   `json:"has_word_sources,omitempty"`
+	HasMarkdownSources bool   `json:"has_markdown_sources,omitempty"`
 }
 
 type OutlineRestartTask struct {
