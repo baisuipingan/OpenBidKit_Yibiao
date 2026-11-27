@@ -78,7 +78,7 @@ func (s *Service) buildBusinessSections(sections []Section, chapters []businesst
 		}
 		var stats HTMLStats
 		if !section.Business {
-			body, sectionStats, err := s.buildSectionHTML(group, layout)
+			body, sectionStats, err := s.buildSectionHTML(group, layout, false)
 			var invalid *InvalidSectionBodyError
 			if errors.As(err, &invalid) {
 				issues = append(issues, invalid.Issues...)

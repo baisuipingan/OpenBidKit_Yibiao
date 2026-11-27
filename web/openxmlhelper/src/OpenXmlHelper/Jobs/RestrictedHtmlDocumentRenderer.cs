@@ -241,7 +241,7 @@ static class RestrictedHtmlDocumentRenderer
                 var rangeFormat = range.GetAttribute("data-yb-export-template") == "true" ? format : basic;
                 WordStructure.ClearContent(body);
                 body.AppendChild(section.CloneNode(true));
-                var prepared = PrepareHtml(range.InnerHtml, rangeFormat, outlineOnly: true);
+                var prepared = PrepareHtml(range.InnerHtml, rangeFormat, outlineOnly: true, feasibility: feasibility is not null);
                 blockCount += RestrictedHtmlWordInserter.InsertIntoContent(assetRoot, mainPart, body,
                     rangeFormat.Number(rangeFormat.Section("image"), "max_width_percent", 90), prepared.Document, assets, cacheAssets: true);
                 ApplyLayoutBookmarks(body, result.Concat(pageElements).SelectMany(item => item.Descendants<Wp.BookmarkStart>()).Count());
@@ -498,7 +498,7 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     /// <summary>给标题、列表和图表标题加入临时标记，供 Word 后处理精确识别。</summary>
-    static PreparedHtml PrepareHtml(string html, FormatReader format, bool outlineOnly = false)
+    static PreparedHtml PrepareHtml(string html, FormatReader format, bool outlineOnly = false, bool feasibility = false)
     {
         var document = ParseHtml(html);
         var counters = new int[6];
@@ -524,7 +524,7 @@ static class RestrictedHtmlDocumentRenderer
             item.InsertBefore(document.CreateTextNode(marker), item.FirstChild);
         }
 
-        var tables = document.QuerySelectorAll("table").Select(ReadTableSpec).ToList();
+        var tables = document.QuerySelectorAll("table").Select(table => ReadTableSpec(table, feasibility)).ToList();
         foreach (var table in document.QuerySelectorAll("table").ToList())
         {
             var caption = table.Children.FirstOrDefault(item => item.LocalName == "caption");
@@ -544,8 +544,17 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     /// <summary>记录每张源表格的行列角色，转换后据此设置单元格样式。</summary>
-    static TableSpec ReadTableSpec(IElement table)
+    static TableSpec ReadTableSpec(IElement table, bool feasibility)
     {
+        ImageGuidanceSpec? guidance = null;
+        if (feasibility && table.GetAttribute("data-yb-feasibility-image-guidance") == "true"
+            && table.QuerySelectorAll("tr").Length == 1
+            && table.QuerySelectorAll("td").Length == 1
+            && table.QuerySelector("td")?.Children is { Length: 2 } paragraphs
+            && paragraphs.All(paragraph => paragraph.LocalName == "p"))
+        {
+            guidance = new ImageGuidanceSpec(paragraphs[0].TextContent, paragraphs[1].TextContent);
+        }
         var rows = new List<(IElement Row, bool IsHeaderRow)>();
         foreach (var child in table.Children)
         {
@@ -562,7 +571,7 @@ static class RestrictedHtmlDocumentRenderer
             new TableRowSpec(source.IsHeaderRow, source.Row.Children
                 .Where(item => item.LocalName is "th" or "td")
                 .Select(cell => ResolveCellRole(cell, source.IsHeaderRow))
-                .ToList())).ToList());
+                .ToList())).ToList(), guidance);
     }
 
     static CellRole ResolveCellRole(IElement cell, bool isHeaderRow)
@@ -1169,10 +1178,10 @@ static class RestrictedHtmlDocumentRenderer
             if (paragraph.Ancestors<Wp.TableCell>().Any()) continue;
             ApplyParagraph(paragraph, format);
         }
-        ApplyTables(content, format, tableSpecs);
+        var imageGuidance = ApplyTables(content, format, tableSpecs);
         ApplyNumbering(mainPart, format, rangeOnly ? IsolateNumbering(mainPart, content) : null);
         // 页框和一级标题通栏沿用现有互斥规则；整本导出的分栏在页面范围合并后应用。
-        if (ChapterFrameEnabled(format)) ApplyChapterFrames(content, format, tableCaptions);
+        if (ChapterFrameEnabled(format)) ApplyChapterFrames(content, format, tableCaptions, imageGuidance);
         else if (!rangeOnly) ApplyTwoColumnHeadingSections(mainPart, content, format);
         if (!rangeOnly) RemoveLeadingPageBreak(content);
         mainPart.Document.Save();
@@ -1307,16 +1316,26 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     /// <summary>按源 HTML 的表格顺序设置边框、宽度、内边距和单元格角色。</summary>
-    static void ApplyTables(
+    static HashSet<Wp.Table> ApplyTables(
         Wp.Body content,
         FormatReader format,
         IReadOnlyList<TableSpec> tableSpecs)
     {
         var tables = content.Descendants<Wp.Table>().ToList();
+        var imageGuidance = new HashSet<Wp.Table>();
         for (var tableIndex = 0; tableIndex < tables.Count; tableIndex += 1)
         {
             var table = tables[tableIndex];
             var spec = tableIndex < tableSpecs.Count ? tableSpecs[tableIndex] : null;
+            if (spec?.Guidance is { } guidance)
+            {
+                var box = FeasibilityReportMatter.ImageGuidance(guidance.Title, guidance.Description, ContentWidthTwips(format));
+                table.InsertBeforeSelf(box);
+                table.InsertBeforeSelf(FeasibilityReportMatter.ImageGuidanceSpacer());
+                WordStructure.Remove(table);
+                imageGuidance.Add(box);
+                continue;
+            }
             ApplyTableProperties(table, format);
             var rows = table.Elements<Wp.TableRow>().ToList();
             for (var rowIndex = 0; rowIndex < rows.Count; rowIndex += 1)
@@ -1344,6 +1363,7 @@ static class RestrictedHtmlDocumentRenderer
                 }
             }
         }
+        return imageGuidance;
     }
 
     /// <summary>覆盖 HTML 转换器的默认表格轮廓，使用模板配置。</summary>
@@ -1775,7 +1795,7 @@ static class RestrictedHtmlDocumentRenderer
     const uint ChapterFrameLineSpacePt = 1;
 
     /// <summary>标题保留在正文顶层；标题、分节或样式范围之间的内容共用一张平面表格。</summary>
-    static void ApplyChapterFrames(Wp.Body content, FormatReader format, HashSet<Wp.Paragraph> tableCaptions)
+    static void ApplyChapterFrames(Wp.Body content, FormatReader format, HashSet<Wp.Paragraph> tableCaptions, HashSet<Wp.Table> imageGuidance)
     {
         var border = format.Section("heading_border");
         var color = Color(format.Text(border, "border_color", "#cfd8ee"), "CFD8EE");
@@ -1816,7 +1836,8 @@ static class RestrictedHtmlDocumentRenderer
                     bottomLineSpacePt: headingBottomBorderSpacePt);
                 if (!includeHeadings) WordStructure.RemoveChildren<Wp.ParagraphBorders>(paragraph.ParagraphProperties!);
             }
-            else if (element is Wp.Paragraph { ParagraphProperties.SectionProperties: not null }
+            else if ((element is Wp.Table table && imageGuidance.Contains(table))
+                || element is Wp.Paragraph { ParagraphProperties.SectionProperties: not null }
                 || element is not (Wp.Paragraph or Wp.Table)) FlushContent();
             else pending.Add(element);
         }
@@ -2348,7 +2369,8 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     sealed record PreparedHtml(IDocument Document, IReadOnlyList<TableSpec> Tables);
-    sealed record TableSpec(IReadOnlyList<TableRowSpec> Rows);
+    sealed record TableSpec(IReadOnlyList<TableRowSpec> Rows, ImageGuidanceSpec? Guidance);
+    sealed record ImageGuidanceSpec(string Title, string Description);
     sealed record TableRowSpec(bool IsHeaderRow, IReadOnlyList<CellRole> Cells);
     enum CellRole { Header, FirstColumn, Body }
 

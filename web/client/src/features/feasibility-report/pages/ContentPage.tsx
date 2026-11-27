@@ -291,7 +291,7 @@ function ContentPage({
         <div>
           <span className="section-kicker">STEP 06</span>
           <strong>正文生成</strong>
-          <p>{web ? '按叶子章节生成并保存初稿，随后自动审校本次生成的章节。' : '按叶子章节增量生成正文，完成后自动自然化审校。选址、工艺、环保、进度类章节会插入插图指引框。'}</p>
+          <p>按叶子章节生成正文并自动审校。选址、工艺、环保、进度等章节会插入可编辑的插图指引。</p>
         </div>
         <div className="content-generation-stats" aria-label="正文生成统计">
           <span><strong>{leaves.length}</strong> 个章节</span>

@@ -27,6 +27,7 @@ import (
 
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
+	"github.com/patrick/yibiao-web/internal/service/feasibility"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/service/render"
 	"github.com/patrick/yibiao-web/internal/service/storage"
@@ -139,7 +140,7 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 			}
 			html, stats, err = s.buildBusinessHTML(req.Sections, chapters)
 		} else {
-			html, stats, err = s.buildHTML(req.Sections)
+			html, stats, err = s.buildSectionHTML(req.Sections, nil, req.Feasibility != nil)
 		}
 		if err != nil {
 			return nil, &Failure{Phase: "inspect", Cause: err}
@@ -285,10 +286,10 @@ func (*InvalidSectionBodyError) Unwrap() error { return ErrInvalidSectionBody }
 
 // buildHTML 把正文小节拼成受限 HTML。
 func (s *Service) buildHTML(sections []Section) (string, HTMLStats, error) {
-	return s.buildSectionHTML(sections, nil)
+	return s.buildSectionHTML(sections, nil, false)
 }
 
-func (s *Service) buildSectionHTML(sections []Section, layout *layoutSources) (string, HTMLStats, error) {
+func (s *Service) buildSectionHTML(sections []Section, layout *layoutSources, feasibilityReport bool) (string, HTMLStats, error) {
 	var sb strings.Builder
 	var stats HTMLStats
 	var issues []SectionBodyIssue
@@ -343,27 +344,45 @@ func (s *Service) buildSectionHTML(sections []Section, layout *layoutSources) (s
 			continue
 		}
 
-		blocks := openxml.ParseMarkdown(sec.Content)
-		sb.WriteString(openxml.RenderSection(sec.NodeID, blocks))
+		writeMarkdownSection(&sb, sec, &stats, feasibilityReport)
 		writeRulePageAnchors(&sb, "E", sec.PageEnds)
-
-		stats.Paragraphs += len(blocks.Paragraphs)
-		stats.Tables += len(blocks.Tables)
-		stats.Figures += len(blocks.Figures)
-		stats.Chars += len([]rune(sec.Content))
-
-		// 收集图片引用
-		for _, f := range blocks.Figures {
-			if f.AssetRef != "" {
-				stats.AssetRefs = append(stats.AssetRefs, f.AssetRef)
-			}
-		}
 	}
 
 	if len(issues) != 0 {
 		return "", HTMLStats{}, &InvalidSectionBodyError{Issues: issues}
 	}
 	return sb.String(), stats, nil
+}
+
+func writeMarkdownSection(output *strings.Builder, section Section, stats *HTMLStats, feasibilityReport bool) {
+	segments := []string{section.Content}
+	var guidance []feasibility.ImageGuidance
+	if feasibilityReport {
+		segments, guidance = feasibility.SplitImageGuidance(section.Content)
+	}
+	stats.Chars += len([]rune(section.Content))
+	for i, segment := range segments {
+		blocks := openxml.ParseMarkdown(segment)
+		id := section.NodeID
+		if i > 0 {
+			id = fmt.Sprintf("%s_part_%d", id, i+1)
+		}
+		output.WriteString(openxml.RenderSection(id, blocks))
+		stats.Paragraphs += len(blocks.Paragraphs)
+		stats.Tables += len(blocks.Tables)
+		stats.Figures += len(blocks.Figures)
+		for _, figure := range blocks.Figures {
+			if figure.AssetRef != "" {
+				stats.AssetRefs = append(stats.AssetRefs, figure.AssetRef)
+			}
+		}
+		if i < len(guidance) {
+			box := guidance[i]
+			fmt.Fprintf(output, "<!-- yibiao:block -->\n<table data-yb-feasibility-image-guidance=\"true\"><tbody><tr><td><p>%s</p><p>%s</p></td></tr></tbody></table>\n",
+				html.EscapeString(box.Title), html.EscapeString(box.Description))
+			stats.Tables++
+		}
+	}
 }
 
 // prepareTemplate 准备导出模板源文件。

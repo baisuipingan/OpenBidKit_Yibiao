@@ -1,4 +1,5 @@
 using DocumentFormat.OpenXml;
+using System.Globalization;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
 namespace Yibiao.OpenXmlHelper.Jobs;
@@ -90,6 +91,36 @@ sealed class FeasibilityReportMatter
     static string[] PeriodRow(string name, string value, string description) => string.IsNullOrWhiteSpace(value)
         ? [name, "—", "—", description]
         : [name, $"{value.Trim()} 年", "年", description];
+
+    internal static Wp.Table ImageGuidance(string title, string description, int widthTwips)
+    {
+        var titleParagraph = Paragraph($"【插图指引】：{title}", 21, "100", Accent, Wp.JustificationValues.Left, bold: true);
+        titleParagraph.InsertBefore(RestrictedHtmlDocumentRenderer.CreateRun("📸 ", "Segoe UI Emoji", 21, "000000", false, false), titleParagraph.GetFirstChild<Wp.Run>()!);
+        var details = Paragraph($"规格建议：横版 16:9 / 建议居中排版 插图说明：{description}", 18, "60", "475569",
+            Wp.JustificationValues.Left, italic: true);
+        var cell = new Wp.TableCell(new Wp.TableCellProperties(
+            new Wp.TableCellWidth { Type = Wp.TableWidthUnitValues.Pct, Width = "5000" },
+            new Wp.TableCellBorders(
+                new Wp.TopBorder { Val = Wp.BorderValues.Single, Size = 6, Color = "C7DCEA" },
+                new Wp.LeftBorder { Val = Wp.BorderValues.Single, Size = 18, Color = Accent },
+                new Wp.BottomBorder { Val = Wp.BorderValues.Single, Size = 6, Color = "C7DCEA" },
+                new Wp.RightBorder { Val = Wp.BorderValues.Single, Size = 6, Color = "C7DCEA" }),
+            new Wp.Shading { Val = Wp.ShadingPatternValues.Clear, Fill = "F0F6FF" },
+            new Wp.TableCellMargin(
+                new Wp.TopMargin { Width = "120", Type = Wp.TableWidthUnitValues.Dxa },
+                new Wp.LeftMargin { Width = "200", Type = Wp.TableWidthUnitValues.Dxa },
+                new Wp.BottomMargin { Width = "120", Type = Wp.TableWidthUnitValues.Dxa },
+                new Wp.RightMargin { Width = "200", Type = Wp.TableWidthUnitValues.Dxa })),
+            titleParagraph, details);
+        return new Wp.Table(
+            new Wp.TableProperties(
+                new Wp.TableWidth { Type = Wp.TableWidthUnitValues.Pct, Width = "5000" },
+                new Wp.TableLayout { Type = Wp.TableLayoutValues.Fixed }),
+            new Wp.TableGrid(new Wp.GridColumn { Width = widthTwips.ToString(CultureInfo.InvariantCulture) }),
+            new Wp.TableRow(new Wp.TableRowProperties(new Wp.CantSplit()), cell));
+    }
+
+    internal static Wp.Paragraph ImageGuidanceSpacer() => Paragraph("", 12, "150", TextColor, Wp.JustificationValues.Left);
 
     static Wp.Paragraph Paragraph(string text, int size, string after, string color, Wp.JustificationValues alignment,
         bool bold = false, bool italic = false, bool pageBreakBefore = false, bool keepNext = false)

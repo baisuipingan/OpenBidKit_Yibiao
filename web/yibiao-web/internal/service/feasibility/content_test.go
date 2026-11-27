@@ -1,9 +1,43 @@
 package feasibility
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestSplitImageGuidance(t *testing.T) {
+	const title = "> 📸 **【插图指引】：总平面 <布置> 图**"
+	const description = "> *说明：请插入实测图 & 标明入口。*"
+	for _, test := range []struct {
+		name, markdown string
+		want           bool
+	}{
+		{"standalone", "前文\n\n" + title + "\n" + description + "\n\n后文", true},
+		{"CRLF", "前文\r\n\r\n" + title + "\r\n" + description + "\r\n\r\n后文", true},
+		{"ordinary quote", "> 编制依据\n> 普通说明", false},
+		{"missing description", title, false},
+		{"empty description", title + "\n> *说明： *", false},
+		{"quote with additional context", "> 例子\n" + title + "\n" + description, false},
+		{"backtick code", "```markdown\n" + title + "\n" + description + "\n```", false},
+		{"tilde code", "~~~~ markdown\n~~~\n" + title + "\n" + description + "\n~~~~", false},
+		{"indented code", "    " + title + "\n    " + description, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parts, guides := SplitImageGuidance(test.markdown)
+			if !test.want {
+				if len(guides) != 0 || !slices.Equal(parts, []string{test.markdown}) {
+					t.Fatalf("non-guidance Markdown was changed: %v, %v", parts, guides)
+				}
+				return
+			}
+			want := []ImageGuidance{{Title: "总平面 <布置> 图", Description: "请插入实测图 & 标明入口。"}}
+			if !slices.Equal(guides, want) || len(parts) != 2 || strings.TrimSpace(parts[0]) != "前文" || strings.TrimSpace(parts[1]) != "后文" {
+				t.Fatalf("unexpected guidance order or content: %v, %v", parts, guides)
+			}
+		})
+	}
+}
 
 func TestFormatChapterKnowledgeSelectsExplicitOrRankedFullItems(t *testing.T) {
 	items := []KnowledgeContent{

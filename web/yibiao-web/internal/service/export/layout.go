@@ -31,7 +31,7 @@ func (s *Service) MeasureLayout(ctx context.Context, req Request, renderer *rend
 		}
 		markup, stats, err = s.buildBusinessSections(req.Sections, chapters, layout)
 	} else {
-		markup, stats, err = s.buildSectionHTML(req.Sections, layout)
+		markup, stats, err = s.buildSectionHTML(req.Sections, layout, req.Feasibility != nil)
 	}
 	if err != nil {
 		return nil, err

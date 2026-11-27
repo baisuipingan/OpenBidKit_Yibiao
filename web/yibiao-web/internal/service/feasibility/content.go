@@ -84,7 +84,11 @@ func GenerateChapter(ctx context.Context, svc *agent.Service, spec agent.TextTas
 章节写作重点：%s
 参考目标字数：约 %d 字。
 
-只写当前章节正文，直接输出 Markdown，无需重复章节标题。可以使用小标题、列表和必要表格。没有依据的关键数据写【待补充】，相互冲突的资料写【待确认】。不得虚构金额、地点、期限、政策、设备和财务指标，不得把建议写成已完成的事实。适用时可在相关工程章节写明建议插入的工程图名称与内容。
+只写当前章节正文，直接输出 Markdown，无需重复章节标题。可以使用小标题、列表和必要表格。没有依据的关键数据写【待补充】，相互冲突的资料写【待确认】。不得虚构金额、地点、期限、政策、设备和财务指标，不得把建议写成已完成的事实。
+若章节内容涉及项目选址与建设条件、总图布置、工艺流程、环保设施或实施进度等工程技术，请在合适位置插入且仅插入一处插图指引。指引前后留空行，使用以下两行 Markdown 引用格式，替换图片名称和说明。其他章节不加指引。
+
+> 📸 **【插图指引】：图片名称**
+> *说明：此处请插入…*
 `, project, analysis, parameters, chapter.Path, chapter.Description, words)
 	if references := formatChapterKnowledge(chapter, knowledge); references != "" {
 		spec.Prompt += "\n可吸收的知识库素材如下。请改写到本项目语境，不要提及“知识库”“历史文档”或资料来源：\n\n" + references
