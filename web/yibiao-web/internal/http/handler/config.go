@@ -53,8 +53,40 @@ func (c *Config) Register(g *echo.Group) {
 	g.POST("/config/list-models", c.ListModels)
 	g.POST("/config/get-model-info", c.GetModelInfo)
 	g.POST("/config/list-system-fonts", c.ListSystemFonts)
+	g.POST("/config/web-pet", c.GetWebPet)
+	g.POST("/config/web-pet/update", c.UpdateWebPet)
 	g.POST("/auto-confirmation/get-state", c.GetAutoAnswer)
 	g.POST("/auto-confirmation/set-enabled", c.SetAutoAnswer)
+}
+
+func (c *Config) GetWebPet(e echo.Context) error {
+	tenantID, _ := identity(e)
+	pet, err := c.svc.GetWebPet(e.Request().Context(), tenantID)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	return httpx.OK(e, pet)
+}
+
+func (c *Config) UpdateWebPet(e echo.Context) error {
+	tenantID, _ := identity(e)
+	var change settings.WebPetChange
+	if err := e.Bind(&change); err != nil {
+		return httpx.BadRequest("桌宠设置无效")
+	}
+	pet, err := c.svc.UpdateWebPet(e.Request().Context(), tenantID, change)
+	switch {
+	case errors.Is(err, settings.ErrWebPetChange):
+		return httpx.BadRequest(err.Error())
+	case errors.Is(err, settings.ErrWebPetNotInstalled):
+		return httpx.Conflict("WEB_PET_NOT_INSTALLED", err.Error())
+	case err != nil:
+		return httpx.Internal(err)
+	}
+	if c.bus != nil {
+		c.bus.Publish("web-pet", events.Scope{TenantID: tenantID}, nil)
+	}
+	return httpx.OK(e, pet)
 }
 
 func (c *Config) GetAutoAnswer(e echo.Context) error {

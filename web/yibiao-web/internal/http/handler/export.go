@@ -158,8 +158,7 @@ func (h *Export) ExportWord(c echo.Context) error {
 		if blocked := service.DocumentAdjustmentBlocker(state); blocked != "" {
 			return httpx.Conflict("TASK_RUNNING", blocked)
 		}
-		if len(req.NodeIDs) == 0 && (req.TargetID == "" || req.TargetID == "technical-plan") &&
-			(service.DocumentAdjustmentReady(state) || state.DocumentAdjustmentEnabled) {
+		if len(req.ExportFormat) == 0 && len(req.NodeIDs) == 0 && (req.TargetID == "" || req.TargetID == "technical-plan") {
 			plan = state
 		}
 		if err := h.prepareTechnicalExport(c.Request().Context(), &exportReq, req, state); err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/patrick/yibiao-web/internal/service/agent/content"
 )
 
 type ContentLayoutProgress struct {
@@ -18,11 +19,42 @@ type ContentLayoutProgress struct {
 	Remaining  int
 }
 
-func (s *TechnicalPlanService) PersistContentLayoutProgress(ctx context.Context, tenantID, projectID, taskID string, progress ContentLayoutProgress) (map[string]any, error) {
-	tid, pid, err := s.resolve(tenantID, projectID)
-	if err != nil {
-		return nil, err
+func (s *TechnicalPlanService) PersistContentWordRepairProgress(ctx context.Context, tenant, project, taskID string, progress content.WordRepairProgress) (map[string]any, error) {
+	message := fmt.Sprintf("当前正文 %d 字，正在校正字数", progress.CurrentWords)
+	percent := 0
+	if progress.Planned > 0 {
+		percent = min(100, progress.Completed*100/progress.Planned)
 	}
+	if progress.Status == "completed" {
+		percent = 100
+		message = fmt.Sprintf("字数校正完成，共 %d 字", progress.CurrentWords)
+		if !progress.InRange {
+			message += "，仍未达到设定范围"
+		}
+	}
+	fields := map[string]any{
+		"phase": "word-adjusting", "minimum_words": progress.MinimumWords, "maximum_words": progress.MaximumWords,
+		"current_words": progress.CurrentWords, "word_repair_error": "",
+		"word_repair": map[string]any{
+			"status": progress.Status, "inRange": progress.InRange, "currentWords": progress.CurrentWords,
+			"initialWords": progress.InitialWords, "round": progress.Round, "rewritten": progress.Rewritten,
+			"failures": progress.Failures,
+		},
+	}
+	detail := map[string]any{
+		"mode": "full", "phase": "word-adjusting", "phase_label": "字数校正",
+		"phase_progress": percent, "step": progress.Status, "step_label": message,
+		"completed": progress.Completed, "total": progress.Planned, "unit": "节", "indeterminate": progress.Planned == 0 && percent == 0,
+	}
+	return s.persistContentPhase(ctx, tenant, project, taskID, message, 91, fields, detail)
+}
+
+func (s *TechnicalPlanService) PersistContentWordRepairFailure(ctx context.Context, tenant, project, taskID, reason string) (map[string]any, error) {
+	return s.persistContentPhase(ctx, tenant, project, taskID, "字数校正失败，可从原进度继续", 91,
+		map[string]any{"phase": "word-adjusting", "word_repair_error": reason}, nil)
+}
+
+func (s *TechnicalPlanService) PersistContentLayoutProgress(ctx context.Context, tenantID, projectID, taskID string, progress ContentLayoutProgress) (map[string]any, error) {
 	fields := map[string]any{
 		"phase": "layout-checking", "layout_status": progress.Status,
 		"layout_total": progress.Total, "layout_completed": progress.Completed,
@@ -48,6 +80,14 @@ func (s *TechnicalPlanService) PersistContentLayoutProgress(ctx context.Context,
 	if progress.Status == "completed" {
 		fields["layout_summary"] = progress.Message
 	}
+	return s.persistContentPhase(ctx, tenantID, projectID, taskID, progress.Message, 90, fields, detail)
+}
+
+func (s *TechnicalPlanService) persistContentPhase(ctx context.Context, tenantID, projectID, taskID, message string, floor int, fields, detail map[string]any) (map[string]any, error) {
+	tid, pid, err := s.resolve(tenantID, projectID)
+	if err != nil {
+		return nil, err
+	}
 	stats, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
@@ -60,7 +100,7 @@ func (s *TechnicalPlanService) PersistContentLayoutProgress(ctx context.Context,
 	err = s.pool.QueryRow(ctx, `
 UPDATE technical_plan_meta
 SET extra = jsonb_set(extra, '{contentGenerationTask}', extra->'contentGenerationTask' ||
-  jsonb_build_object('progress', GREATEST(COALESCE((extra #>> '{contentGenerationTask,progress}')::int, 90), 90),
+  jsonb_build_object('progress', GREATEST(COALESCE((extra #>> '{contentGenerationTask,progress}')::int, $7::int), $7::int),
     'message', $4::text, 'progress_detail', $5::jsonb,
     'logs', (CASE WHEN extra #>> '{contentGenerationTask,message}' = $4::text
       THEN COALESCE(extra #> '{contentGenerationTask,logs}', '[]'::jsonb)
@@ -71,9 +111,9 @@ SET extra = jsonb_set(extra, '{contentGenerationTask}', extra->'contentGeneratio
 WHERE tenant_id = $1 AND project_id = $2
   AND extra #>> '{contentGenerationTask,task_id}' = $3
   AND extra #>> '{contentGenerationTask,status}' = 'running'
-RETURNING extra->'contentGenerationTask'`, tid, pid, taskID, progress.Message, step, stats).Scan(&raw)
+RETURNING extra->'contentGenerationTask'`, tid, pid, taskID, message, step, stats, floor).Scan(&raw)
 	if err == pgx.ErrNoRows {
-		return nil, fmt.Errorf("正文格式自检任务已变更")
+		return nil, fmt.Errorf("正文生成任务已变更")
 	}
 	if err != nil {
 		return nil, err
@@ -81,4 +121,37 @@ RETURNING extra->'contentGenerationTask'`, tid, pid, taskID, progress.Message, s
 	var task map[string]any
 	err = json.Unmarshal(raw, &task)
 	return task, err
+}
+
+func (s *TechnicalPlanService) PersistContentAuditProgress(ctx context.Context, tenant, project, taskID string, progress content.ConsistencyAuditProgress, failure string) (map[string]any, error) {
+	message := progress.Summary
+	if message == "" {
+		message = "正在核对正文事实"
+	}
+	if failure != "" {
+		message = "一致性审计失败，可从原进度继续"
+	}
+	fields := map[string]any{
+		"phase": "auditing", "consistency_status": progress.Status,
+		"consistency_summary": progress.Summary, "consistency_remaining_issues": progress.Remaining,
+		"consistency_extract_completed": progress.Completed, "consistency_extract_total": progress.Total,
+		"consistency_error": failure,
+	}
+	percent := 0
+	switch progress.Status {
+	case "extracting":
+		if progress.Total > 0 {
+			percent = progress.Completed * 50 / progress.Total
+		}
+	case "running":
+		percent = 60
+	case "completed":
+		percent = 100
+	}
+	detail := map[string]any{
+		"mode": "full", "phase": "auditing", "phase_label": "一致性审计",
+		"phase_progress": percent, "step": progress.Status, "step_label": message,
+		"completed": progress.Completed, "total": progress.Total, "unit": "批", "indeterminate": percent == 0,
+	}
+	return s.persistContentPhase(ctx, tenant, project, taskID, message, 93, fields, detail)
 }

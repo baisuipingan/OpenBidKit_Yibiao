@@ -92,11 +92,9 @@ export function createCallbackTool(decl, ctx) {
     description: decl.description || '',
     parameters: jsonSchemaToTypeBox(decl.parameters, T),
 
-    // Pi 的 execute 签名是 (toolCallId, params)，不是 (args)！
-    // 桌面版 piJsonValidationTool 用的就是 (_toolCallId, params)。
-    execute: async (_toolCallId, params) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+    execute: async (_toolCallId, params, signal) => {
+      const timerSignal = AbortSignal.timeout(timeoutMs);
+      const requestSignal = signal ? AbortSignal.any([signal, timerSignal]) : timerSignal;
 
       try {
         const headers = { 'Content-Type': 'application/json' };
@@ -116,7 +114,7 @@ export function createCallbackTool(decl, ctx) {
             sessionId: ctx.sessionId || '',
             taskId: ctx.taskId || '',
           }),
-          signal: controller.signal,
+          signal: requestSignal,
         });
 
         const text = await resp.text();
@@ -147,15 +145,13 @@ export function createCallbackTool(decl, ctx) {
           details: data,
         };
       } catch (e) {
-        const msg = e?.name === 'AbortError'
-          ? `工具调用超时（${Math.round(timeoutMs / 1000)} 秒）`
-          : `工具调用失败：${e?.message || e}`;
+        let msg = `工具调用失败：${e?.message || e}`;
+        if (signal?.aborted) msg = '工具调用已取消';
+        else if (timerSignal.aborted) msg = `工具调用超时（${Math.round(timeoutMs / 1000)} 秒）`;
         return {
           content: [{ type: 'text', text: msg }],
           isError: true,
         };
-      } finally {
-        clearTimeout(timer);
       }
     },
   };

@@ -3,23 +3,122 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
+	"github.com/patrick/yibiao-web/internal/service/imageplan"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"github.com/patrick/yibiao-web/internal/store"
 )
 
+// TargetedContentGeneration records the selected chapters and their retry instruction.
+type TargetedContentGeneration struct {
+	NodeIDs         []string `json:"nodeIds"`
+	Requirement     string   `json:"requirement,omitempty"`
+	RetainedNodeIDs []string `json:"retainedNodeIds,omitempty"`
+}
+
+// RetainsExistingBody keeps an already-written section visible until its replacement is accepted.
+func (t TargetedContentGeneration) RetainsExistingBody(nodeID string) bool {
+	return slices.Contains(t.RetainedNodeIDs, nodeID)
+}
+
+func (t TargetedContentGeneration) DropRetainedSections(sections map[string]any) map[string]any {
+	if len(t.RetainedNodeIDs) == 0 {
+		return sections
+	}
+	filtered := maps.Clone(sections)
+	for _, id := range t.RetainedNodeIDs {
+		delete(filtered, id)
+	}
+	return filtered
+}
+
+// ContentImagePlan keeps the original allocations and HTML image instructions for retries.
+type ContentImagePlan struct {
+	Plan      imageplan.Plan `json:"plan"`
+	HTMLTypes string         `json:"htmlTypes,omitempty"`
+}
+
+type ContentPostprocessing struct {
+	Audit            bool   `json:"audit,omitempty"`
+	TableRequirement string `json:"tableRequirement"`
+}
+
+func SavedContentPostprocessing(task map[string]any) (ContentPostprocessing, bool) {
+	raw, ok := task["postprocessing"].(map[string]any)
+	audit, _ := raw["audit"].(bool)
+	requirement, _ := raw["tableRequirement"].(string)
+	return ContentPostprocessing{Audit: audit, TableRequirement: requirement}, ok
+}
+
+func (p ContentPostprocessing) CleanTables() bool {
+	return p.TableRequirement == "none"
+}
+
+type ContentWordRange struct {
+	Minimum int `json:"minimum,omitempty"`
+	Maximum int `json:"maximum,omitempty"`
+}
+
+func SavedContentWordRange(task map[string]any) ContentWordRange {
+	raw, _ := task["word_range"].(map[string]any)
+	minimum, _ := raw["minimum"].(float64)
+	maximum, _ := raw["maximum"].(float64)
+	return ContentWordRange{Minimum: int(minimum), Maximum: int(maximum)}
+}
+
+func (r ContentWordRange) Enabled() bool {
+	return r.Minimum > 0 || r.Maximum > 0
+}
+
+func SavedContentImagePlan(task map[string]any) (*ContentImagePlan, error) {
+	if task["image_plan"] == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(task["image_plan"])
+	if err != nil {
+		return nil, err
+	}
+	var snapshot ContentImagePlan
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, err
+	}
+	return &snapshot, nil
+}
+
+func ContentGenerationTarget(task map[string]any) TargetedContentGeneration {
+	var target TargetedContentGeneration
+	raw, _ := task["target"].(map[string]any)
+	ids, _ := raw["nodeIds"].([]any)
+	for _, item := range ids {
+		if id, ok := item.(string); ok && id != "" {
+			target.NodeIDs = append(target.NodeIDs, id)
+		}
+	}
+	retained, _ := raw["retainedNodeIds"].([]any)
+	for _, item := range retained {
+		if id, ok := item.(string); ok && slices.Contains(target.NodeIDs, id) {
+			target.RetainedNodeIDs = append(target.RetainedNodeIDs, id)
+		}
+	}
+	target.Requirement, _ = raw["requirement"].(string)
+	return target
+}
+
 // PersistContentGenerationCheckpoint updates the run and its last complete sections together.
 func (s *TechnicalPlanService) PersistContentGenerationCheckpoint(
 	ctx context.Context, tenantID, projectID, taskID, status string, progress int,
 	sections map[string]any, completed map[string]string, restoration *content.OriginalRestorationStats,
-) (map[string]any, error) {
+) (task, sectionState map[string]any, err error) {
 	var message string
 	var allowed []string
 	switch status {
@@ -28,13 +127,12 @@ func (s *TechnicalPlanService) PersistContentGenerationCheckpoint(
 	case "success":
 		message, allowed = "正文生成已完成", []string{"paused", "interrupted", "error"}
 	default:
-		return nil, fmt.Errorf("未知正文生成状态: %s", status)
+		return nil, nil, fmt.Errorf("未知正文生成状态: %s", status)
 	}
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var task map[string]any
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		meta, err := s.q.WithTx(tx).EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
 			ProjectID: pid, TenantID: tid,
@@ -65,7 +163,19 @@ func (s *TechnicalPlanService) PersistContentGenerationCheckpoint(
 			}
 		}
 		setOriginalRestorationStats(task, meta.OriginalPlanMarkdownHash, restoration)
-		extra["contentGenerationSections"] = sections
+		target := ContentGenerationTarget(task)
+		sectionState = sections
+		if status == "paused" {
+			sections = target.DropRetainedSections(sections)
+		}
+		if len(target.NodeIDs) > 0 {
+			sectionState, _ = extra["contentGenerationSections"].(map[string]any)
+			if sectionState == nil {
+				sectionState = make(map[string]any)
+			}
+			maps.Copy(sectionState, sections)
+		}
+		extra["contentGenerationSections"] = sectionState
 		if status == "paused" {
 			if review, ok := extra["businessContentReview"].(map[string]any); ok && review["task_id"] == taskID {
 				delete(review, "auto_answer_at")
@@ -76,6 +186,9 @@ func (s *TechnicalPlanService) PersistContentGenerationCheckpoint(
 			return err
 		}
 		for nodeID, body := range completed {
+			if status == "paused" && target.RetainsExistingBody(nodeID) {
+				continue
+			}
 			if _, err := tx.Exec(ctx, `
 UPDATE technical_plan_outline_nodes SET content = $4, updated_at = now()
 WHERE project_id = $1 AND tenant_id = $2 AND node_id = $3
@@ -97,7 +210,7 @@ WHERE project_id = $1 AND tenant_id = $2 AND task_id = $3 AND kind = 'content-ge
 		}
 		return err
 	})
-	return task, err
+	return task, sectionState, err
 }
 
 func contentTaskLogs(task map[string]any) []string {
@@ -114,23 +227,28 @@ func contentTaskLogs(task map[string]any) []string {
 
 // PersistContentGenerationProgress 增量写入正文进度（小节状态 + 任务进度）。
 //
-// sections 为完整 map（nodeID → {id,title,status,content?}），覆盖写入。
+// sections contains the current run's progress. The result includes all project sections for SSE.
 func (s *TechnicalPlanService) PersistContentGenerationProgress(
 	ctx context.Context,
 	tenantID, projectID, taskID string,
 	progress int,
 	logLine string,
 	sections map[string]any,
-) error {
+) (map[string]any, error) {
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	meta, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	meta, err := s.q.WithTx(tx).EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
 		ProjectID: pid, TenantID: tid,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	extra := map[string]any{}
 	if len(meta.Extra) > 0 {
@@ -142,7 +260,7 @@ func (s *TechnicalPlanService) PersistContentGenerationProgress(
 
 	prev, _ := extra["contentGenerationTask"].(map[string]any)
 	if prev["task_id"] != taskID || prev["status"] != "running" {
-		return nil
+		return nil, nil
 	}
 	logs := contentTaskLogs(prev)
 	if logLine != "" {
@@ -169,13 +287,30 @@ func (s *TechnicalPlanService) PersistContentGenerationProgress(
 	}
 	raw, err := json.Marshal(update)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = s.pool.Exec(ctx, `
-UPDATE technical_plan_meta SET extra = extra || $4::jsonb, updated_at = now()
+	var sectionState []byte
+	err = tx.QueryRow(ctx, `
+UPDATE technical_plan_meta SET extra = extra || $4::jsonb ||
+  CASE WHEN extra #> '{contentGenerationTask,target}' IS NOT NULL AND $4::jsonb ? 'contentGenerationSections'
+    THEN jsonb_build_object('contentGenerationSections',
+      COALESCE(extra->'contentGenerationSections','{}'::jsonb) || ($4::jsonb->'contentGenerationSections'))
+    ELSE '{}'::jsonb END,
+  updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2 AND extra #>> '{contentGenerationTask,task_id}' = $3
-  AND extra #>> '{contentGenerationTask,status}' = 'running'`, tid, pid, taskID, raw)
-	return err
+  AND extra #>> '{contentGenerationTask,status}' = 'running'
+RETURNING COALESCE(extra->'contentGenerationSections','{}'::jsonb)`, tid, pid, taskID, raw).Scan(&sectionState)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var persisted map[string]any
+	if err := json.Unmarshal(sectionState, &persisted); err != nil {
+		return nil, err
+	}
+	return persisted, tx.Commit(ctx)
 }
 
 // PersistContentGenerationSuccess 写入正文成功态与小节 success 映射。
@@ -223,13 +358,25 @@ func (s *TechnicalPlanService) PersistContentGenerationSuccess(
 UPDATE technical_plan_meta
 SET extra = extra || $3::jsonb || jsonb_build_object('contentGenerationTask',
   CASE WHEN extra #>> '{contentGenerationTask,task_id}' = $3::jsonb #>> '{contentGenerationTask,task_id}'
-       AND extra #>> '{contentGenerationTask,layout_enabled}' = 'true'
+       AND (extra #>> '{contentGenerationTask,layout_enabled}' = 'true'
+            OR extra #> '{contentGenerationTask,target}' IS NOT NULL OR extra #> '{contentGenerationTask,image_plan}' IS NOT NULL
+            OR extra #> '{contentGenerationTask,word_range}' IS NOT NULL
+            OR extra #> '{contentGenerationTask,postprocessing}' IS NOT NULL)
     THEN ((extra->'contentGenerationTask') - ARRAY['error', 'progress_detail']::text[]) ||
         ($3::jsonb->'contentGenerationTask') ||
         jsonb_build_object('logs', COALESCE(extra #> '{contentGenerationTask,logs}', '[]'::jsonb) ||
           ($3::jsonb #> '{contentGenerationTask,logs}'))
-    ELSE $3::jsonb->'contentGenerationTask' END), updated_at = now()
-WHERE tenant_id = $1 AND project_id = $2`, tid, pid, raw)
+    ELSE $3::jsonb->'contentGenerationTask' END) ||
+  CASE WHEN extra #>> '{contentGenerationTask,task_id}' = $3::jsonb #>> '{contentGenerationTask,task_id}'
+             AND extra #> '{contentGenerationTask,target}' IS NOT NULL AND $3::jsonb ? 'contentGenerationSections'
+    THEN jsonb_build_object('contentGenerationSections', COALESCE(extra->'contentGenerationSections','{}'::jsonb) ||
+      COALESCE((SELECT jsonb_object_agg(key, value) FROM jsonb_each($3::jsonb->'contentGenerationSections')
+                WHERE (extra #> '{contentGenerationTask,target,nodeIds}') ? key), '{}'::jsonb))
+    ELSE '{}'::jsonb END,
+  updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2
+  AND COALESCE(extra #>> '{contentGenerationTask,task_id}', extra #>> '{contentGenerationTask,taskId}',
+      $3::jsonb #>> '{contentGenerationTask,task_id}') = $3::jsonb #>> '{contentGenerationTask,task_id}'`, tid, pid, raw)
 	return err
 }
 
@@ -237,67 +384,37 @@ WHERE tenant_id = $1 AND project_id = $2`, tid, pid, raw)
 func (s *TechnicalPlanService) PersistContentGenerationInterrupted(
 	ctx context.Context,
 	tenantID, projectID, taskID, message string,
-) error {
+) (bool, error) {
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {
-		return err
-	}
-	meta, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
-		ProjectID: pid, TenantID: tid,
-	})
-	if err != nil {
-		return err
-	}
-	extra := map[string]any{}
-	if len(meta.Extra) > 0 {
-		_ = json.Unmarshal(meta.Extra, &extra)
-	}
-	if extra == nil {
-		extra = map[string]any{}
+		return false, err
 	}
 	if message == "" {
 		message = "正文生成已中断，可重新生成"
 	}
-	next := map[string]any{
-		"task_id":      taskID,
-		"type":         "content-generation",
-		"status":       "interrupted",
-		"progress":     0,
-		"error":        message,
-		"message":      message,
-		"logs":         []string{message},
-		"completed_at": time.Now().UTC().Format(time.RFC3339),
-	}
-	previous, _ := extra["contentGenerationTask"].(map[string]any)
-	if previous["task_id"] == taskID {
-		logs := append(contentTaskLogs(previous), message)
-		for key, value := range next {
-			previous[key] = value
-		}
-		previous["logs"] = logs
-		next = previous
-	}
-	extra["contentGenerationTask"] = next
-	// 把仍标为 running 的空小节改成 pending，避免 UI 永久 0/N 且无法重试感知。
-	if secs, ok := extra["contentGenerationSections"].(map[string]any); ok {
-		for id, raw := range secs {
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			st, _ := m["status"].(string)
-			content, _ := m["content"].(string)
-			if st == "running" && strings.TrimSpace(content) == "" {
-				m["status"] = "pending"
-				secs[id] = m
-			}
-		}
-		extra["contentGenerationSections"] = secs
-	}
-	raw, _ := json.Marshal(extra)
-	return s.q.UpdateTechnicalPlanExtra(ctx, store.UpdateTechnicalPlanExtraParams{
-		TenantID: tid, ProjectID: pid, Extra: raw,
-	})
+	result, err := s.pool.Exec(ctx, `
+UPDATE technical_plan_meta
+SET extra = extra || jsonb_build_object('contentGenerationTask',
+    (extra->'contentGenerationTask') || jsonb_build_object(
+      'task_id', $3::text, 'type', 'content-generation', 'status', 'interrupted', 'progress', 0,
+      'error', $4::text, 'message', $4::text, 'completed_at', $5::text,
+      'logs', CASE WHEN jsonb_typeof(extra #> '{contentGenerationTask,logs}') = 'array'
+                THEN extra #> '{contentGenerationTask,logs}' ELSE '[]'::jsonb END || jsonb_build_array($4::text)
+    )) ||
+  CASE WHEN jsonb_typeof(extra->'contentGenerationSections') = 'object'
+    THEN jsonb_build_object('contentGenerationSections',
+      (extra->'contentGenerationSections') ||
+      COALESCE((SELECT jsonb_object_agg(key, value || '{"status":"pending"}'::jsonb)
+                FROM jsonb_each(extra->'contentGenerationSections')
+                WHERE value->>'status' = 'running' AND COALESCE(value->>'content', '') !~ '[^[:space:]]'
+                  AND (extra #> '{contentGenerationTask,target,nodeIds}' IS NULL
+                    OR (extra #> '{contentGenerationTask,target,nodeIds}') ? key)), '{}'::jsonb))
+    ELSE '{}'::jsonb END,
+  updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2
+  AND COALESCE(extra #>> '{contentGenerationTask,task_id}', extra #>> '{contentGenerationTask,taskId}') = $3
+  AND extra #>> '{contentGenerationTask,status}' IN ('running', 'pausing')`, tid, pid, taskID, message, time.Now().UTC().Format(time.RFC3339))
+	return err == nil && result.RowsAffected() == 1, err
 }
 
 // PersistContentGenerationFailed 写入正文失败态。
@@ -334,13 +451,30 @@ func (s *TechnicalPlanService) PersistContentGenerationFailed(
 UPDATE technical_plan_meta
 SET extra = extra || $3::jsonb || jsonb_build_object('contentGenerationTask',
   CASE WHEN extra #>> '{contentGenerationTask,task_id}' = $3::jsonb #>> '{contentGenerationTask,task_id}'
-       AND extra #>> '{contentGenerationTask,layout_enabled}' = 'true'
+       AND (extra #>> '{contentGenerationTask,layout_enabled}' = 'true'
+            OR extra #> '{contentGenerationTask,target}' IS NOT NULL OR extra #> '{contentGenerationTask,image_plan}' IS NOT NULL
+            OR extra #> '{contentGenerationTask,word_range}' IS NOT NULL
+            OR extra #> '{contentGenerationTask,postprocessing}' IS NOT NULL)
     THEN ((extra->'contentGenerationTask') - ARRAY['error', 'progress_detail']::text[]) ||
         ($3::jsonb->'contentGenerationTask') ||
         jsonb_build_object('logs', COALESCE(extra #> '{contentGenerationTask,logs}', '[]'::jsonb) ||
           ($3::jsonb #> '{contentGenerationTask,logs}'))
-    ELSE $3::jsonb->'contentGenerationTask' END), updated_at = now()
-WHERE tenant_id = $1 AND project_id = $2`, tid, pid, raw)
+    ELSE $3::jsonb->'contentGenerationTask' END) ||
+  CASE WHEN extra #>> '{contentGenerationTask,task_id}' = $3::jsonb #>> '{contentGenerationTask,task_id}'
+             AND extra #> '{contentGenerationTask,target}' IS NOT NULL
+    THEN jsonb_build_object('contentGenerationSections',
+      COALESCE(extra->'contentGenerationSections','{}'::jsonb) ||
+      COALESCE((SELECT jsonb_object_agg(key, value || jsonb_build_object(
+        'status','error', 'error', COALESCE(NULLIF(value->>'error',''), $3::jsonb #>> '{contentGenerationTask,error}')))
+        FROM jsonb_each(COALESCE(extra->'contentGenerationSections','{}'::jsonb))
+        WHERE (extra #> '{contentGenerationTask,target,nodeIds}') ? key
+          AND NOT COALESCE((extra #> '{contentGenerationTask,target,retainedNodeIds}') ? key, false)
+          AND value->>'status' IS DISTINCT FROM 'success'), '{}'::jsonb))
+    ELSE '{}'::jsonb END,
+  updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2
+  AND COALESCE(extra #>> '{contentGenerationTask,task_id}', extra #>> '{contentGenerationTask,taskId}',
+      $3::jsonb #>> '{contentGenerationTask,task_id}') = $3::jsonb #>> '{contentGenerationTask,task_id}'`, tid, pid, raw)
 	return err
 }
 
@@ -442,10 +576,12 @@ func (s *TechnicalPlanService) ListProjectsWithRunningContentTask(ctx context.Co
 	TenantID  string
 	ProjectID string
 	TaskID    string
+	Targeted  bool
 }, error) {
 	rows, err := s.pool.Query(ctx, `
 SELECT tenant_id::text, project_id::text,
-       COALESCE(extra->'contentGenerationTask'->>'task_id', extra->'contentGenerationTask'->>'taskId', '') AS task_id
+       COALESCE(extra->'contentGenerationTask'->>'task_id', extra->'contentGenerationTask'->>'taskId', '') AS task_id,
+       extra #> '{contentGenerationTask,target}' IS NOT NULL AS targeted
   FROM technical_plan_meta
  WHERE extra->'contentGenerationTask'->>'status' IN ('running', 'pausing')
 `)
@@ -457,17 +593,20 @@ SELECT tenant_id::text, project_id::text,
 		TenantID  string
 		ProjectID string
 		TaskID    string
+		Targeted  bool
 	}, 0)
 	for rows.Next() {
 		var tenantID, projectID, taskID string
-		if err := rows.Scan(&tenantID, &projectID, &taskID); err != nil {
+		var targeted bool
+		if err := rows.Scan(&tenantID, &projectID, &taskID, &targeted); err != nil {
 			continue
 		}
 		out = append(out, struct {
 			TenantID  string
 			ProjectID string
 			TaskID    string
-		}{TenantID: tenantID, ProjectID: projectID, TaskID: taskID})
+			Targeted  bool
+		}{TenantID: tenantID, ProjectID: projectID, TaskID: taskID, Targeted: targeted})
 	}
 	return out, rows.Err()
 }
@@ -520,11 +659,11 @@ func setOriginalRestorationStats(task map[string]any, sourceHash string, restora
 		contentStats = make(map[string]any)
 		stats["content"] = contentStats
 	}
-	phase := "generating"
 	if task["status"] == "success" {
-		phase = "done"
+		contentStats["phase"] = "done"
+	} else if contentStats["phase"] == nil {
+		contentStats["phase"] = "generating"
 	}
-	contentStats["phase"] = phase
 	contentStats["original_restoration"] = restoration
 	return true
 }

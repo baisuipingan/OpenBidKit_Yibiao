@@ -95,7 +95,6 @@ sealed class FeasibilityReportMatter
     internal static Wp.Table ImageGuidance(string title, string description, int widthTwips)
     {
         var titleParagraph = Paragraph($"【插图指引】：{title}", 21, "100", Accent, Wp.JustificationValues.Left, bold: true);
-        titleParagraph.InsertBefore(RestrictedHtmlDocumentRenderer.CreateRun("📸 ", "Segoe UI Emoji", 21, "000000", false, false), titleParagraph.GetFirstChild<Wp.Run>()!);
         var details = Paragraph($"规格建议：横版 16:9 / 建议居中排版 插图说明：{description}", 18, "60", "475569",
             Wp.JustificationValues.Left, italic: true);
         var cell = new Wp.TableCell(new Wp.TableCellProperties(

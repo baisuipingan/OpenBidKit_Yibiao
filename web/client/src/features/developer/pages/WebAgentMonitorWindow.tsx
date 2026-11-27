@@ -6,6 +6,7 @@ import {
   getProjectId,
   loadAgentMonitor,
   loadAgentMonitorTask,
+  downloadAgentMonitorOutput,
   PROJECT_KEY,
   subscribeAgentMonitor,
   type AgentMonitorTaskDetail,
@@ -129,6 +130,20 @@ function MonitorTaskDialog({ projectId, taskId, checkedAt, items, onClose }: {
   const [detail, setDetail] = useState<AgentMonitorTaskDetail>();
   const [timeline, setTimeline] = useState<AgentMonitorTimelineEvent[]>([]);
   const [error, setError] = useState('');
+  const [downloadError, setDownloadError] = useState('');
+  const [downloadingOutputId, setDownloadingOutputId] = useState('');
+
+  async function downloadOutput(assetId: string) {
+    setDownloadingOutputId(assetId);
+    setDownloadError('');
+    try {
+      await downloadAgentMonitorOutput(projectId, taskId, assetId);
+    } catch (reason) {
+      setDownloadError(reason instanceof Error ? reason.message : '下载任务产物失败');
+    } finally {
+      setDownloadingOutputId('');
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -168,14 +183,27 @@ function MonitorTaskDialog({ projectId, taskId, checkedAt, items, onClose }: {
 
           <section aria-labelledby="monitor-task-outputs">
             <h2 id="monitor-task-outputs">已登记产物</h2>
+            {downloadError && <p className="web-agent-monitor-download-error" role="alert">{downloadError}</p>}
             {detail.outputs.length === 0 ? <p className="web-agent-monitor-feedback">暂无已登记产物。</p> : (
               <div className="web-agent-monitor-table">
                 <table aria-labelledby="monitor-task-outputs">
-                  <thead><tr><th scope="col">文件</th><th scope="col">类别</th><th scope="col">版本</th><th scope="col">字节</th><th scope="col">登记时间</th></tr></thead>
+                  <thead><tr><th scope="col">文件</th><th scope="col">类别</th><th scope="col">版本</th><th scope="col">字节</th><th scope="col">登记时间</th><th scope="col">操作</th></tr></thead>
                   <tbody>
                     {detail.outputs.map((file) => (
                       <tr key={file.id}>
                         <td>{file.name}</td><td>{outputLabels[file.kind] ?? file.kind}</td><td>{file.version}</td><td>{byteFormat.format(file.sizeBytes)}</td><td>{monitorDateTime(file.createdAt)}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="web-agent-monitor-download"
+                            aria-label={`下载 ${file.name}`}
+                            title={`下载 ${file.name}`}
+                            disabled={Boolean(downloadingOutputId)}
+                            onClick={() => void downloadOutput(file.id)}
+                          >
+                            <span>{downloadingOutputId === file.id ? '下载中' : '下载'}</span>
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

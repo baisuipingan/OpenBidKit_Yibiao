@@ -1,23 +1,4 @@
-// Package imageplan 实现配图编排。
-//
-// 解决的问题：
-//
-//	没有编排时，Agent 想配几张就配几张 —— 有的章节配 5 张、
-//	有的关键章节一张没有，全文配图分布失衡。
-//	桌面版的做法是「主 Agent 先分配全局名额，再交给各节执行」。
-//
-// **Web 版的编排策略**：
-//
-//	不让 LLM 做分配（不稳定、不可复现），改用**确定性算法**：
-//	  1. 按章节层级和标题关键词算「配图适配分」
-//	  2. 按分数排序，把名额分给最需要的章节
-//	  3. 每节拿到明确的配图指令（布局 + 生成方式 + 数量）
-//
-// 为什么用算法而不是 LLM：
-//   - 可复现：同样的目录永远得到同样的分配
-//   - 可解释：能说清「为什么这节分了 2 张」
-//   - 零成本：不消耗 token
-//   - LLM 的优势在内容理解，配图分配是规划问题，算法更合适
+// Package imageplan 按正文编排评分和用户设置分配配图。即时预览和旧任务使用标题关键词评分。
 package imageplan
 
 import (
@@ -58,8 +39,8 @@ var layoutImages = map[string]int{
 type Options struct {
 	// Sections 全部待编排的正文小节
 	Sections []Section
-	// TotalImages 期望的配图总数上限。
-	// 0 表示按章节数自动估算（约每 3 节 1 张）。
+	// TotalImages 期望的配图总数上限；启用 LayoutShares 时表示布局组数。
+	// 旧版编排中 0 表示按章节数自动估算。
 	TotalImages int
 	// EnabledKinds 可用的生成方式。空表示三种都可用。
 	EnabledKinds []string
@@ -68,7 +49,59 @@ type Options struct {
 	AIPercent int
 	// MaxPerSection 单节最多几张（默认 4）
 	MaxPerSection int
+	// LayoutShares 为非 nil 时按桌面设置分配配图组。每个目标小节最多接收一组，组内图片数由布局决定。
+	LayoutShares map[string]int
+	// SuitabilityScores is supplied by validated writing plans. Missing and zero scores are ineligible.
+	SuitabilityScores map[string]int
 }
+
+// ResolveLayoutShares mirrors the desktop image-layout defaults and redistribution rules.
+// Missing enabled values preserve the default-on behavior for older saved configurations.
+func ResolveLayoutShares(imageQuantity int, enabled map[string]bool) map[string]int {
+	defaults := make(map[string]int, len(layoutOrder))
+	switch {
+	case imageQuantity <= 0:
+		// No newly generated images.
+	case imageQuantity >= 60:
+		defaults[LayoutSingle], defaults[LayoutImageText], defaults[LayoutThreeImages], defaults[LayoutFourImages] = 40, 30, 20, 10
+	case imageQuantity >= 40:
+		defaults[LayoutSingle], defaults[LayoutImageText], defaults[LayoutThreeImages] = 50, 30, 20
+	case imageQuantity >= 20:
+		defaults[LayoutSingle], defaults[LayoutImageText] = 80, 20
+	default:
+		defaults[LayoutSingle] = 100
+	}
+
+	result := make(map[string]int, len(layoutOrder))
+	active := make([]string, 0, len(layoutOrder))
+	removed := 0
+	for _, layout := range layoutOrder {
+		share := defaults[layout]
+		isEnabled, exists := enabled[layout]
+		if share == 0 {
+			result[layout] = 0
+		} else if exists && !isEnabled {
+			removed += share
+			result[layout] = 0
+		} else {
+			active = append(active, layout)
+			result[layout] = share
+		}
+	}
+	if len(active) == 0 {
+		return result
+	}
+	base, remainder := removed/len(active), removed%len(active)
+	for index, layout := range active {
+		result[layout] += base
+		if index < remainder {
+			result[layout]++
+		}
+	}
+	return result
+}
+
+var layoutOrder = []string{LayoutSingle, LayoutImageText, LayoutThreeImages, LayoutFourImages}
 
 // Section 是一个待编排的小节。
 type Section struct {
@@ -118,6 +151,43 @@ type Group struct {
 	Kind string `json:"kind"`
 }
 
+// ForSections keeps the saved group assignments for the selected sections.
+func (p *Plan) ForSections(selected map[string]bool) *Plan {
+	var allocations []Allocation
+	for _, allocation := range p.Allocations {
+		if selected[allocation.NodeID] {
+			allocations = append(allocations, allocation)
+		}
+	}
+	return countAllocations(allocations)
+}
+
+// WithRetained keeps accepted groups for chapters outside the current writing batch.
+func (p *Plan) WithRetained(retained *Plan) *Plan {
+	if retained == nil || len(retained.Allocations) == 0 {
+		return p
+	}
+	allocations := make([]Allocation, 0, len(p.Allocations)+len(retained.Allocations))
+	allocations = append(allocations, retained.Allocations...)
+	allocations = append(allocations, p.Allocations...)
+	return countAllocations(allocations)
+}
+
+func countAllocations(allocations []Allocation) *Plan {
+	plan := &Plan{
+		Allocations: allocations, LayoutCounts: make(map[string]int), KindCounts: make(map[string]int),
+	}
+	for _, allocation := range allocations {
+		for _, group := range allocation.Groups {
+			plan.TotalGroups++
+			plan.TotalImages += group.Count
+			plan.LayoutCounts[group.Layout]++
+			plan.KindCounts[group.Kind] += group.Count
+		}
+	}
+	return plan
+}
+
 // Build 执行编排。
 func Build(opts Options) (*Plan, error) {
 	if len(opts.Sections) == 0 {
@@ -137,10 +207,20 @@ func Build(opts Options) (*Plan, error) {
 	// 1. 算每节的适配分
 	scored := make([]scoredSection, 0, len(opts.Sections))
 	for _, s := range opts.Sections {
+		var score float64
+		if opts.SuitabilityScores != nil {
+			score = float64(opts.SuitabilityScores[s.NodeID])
+		} else {
+			score = scoreSection(s)
+		}
 		scored = append(scored, scoredSection{
 			section: s,
-			score:   scoreSection(s),
+			score:   score,
 		})
+	}
+
+	if opts.LayoutShares != nil {
+		return buildWithLayoutShares(scored, opts)
 	}
 
 	// 2. 按分数降序排（同分按原顺序，保持稳定）
@@ -166,19 +246,22 @@ func Build(opts Options) (*Plan, error) {
 	//    策略：优先给高分节，每节最多 maxPerSection
 	allocations := make([]Allocation, 0, len(scored))
 	remaining := total
+	minimumScore := 3.0
+	if opts.SuitabilityScores != nil {
+		minimumScore = 1
+	}
 
 	for _, ss := range scored {
 		if remaining <= 0 {
 			break
 		}
 
-		// 分数太低不给配图（低于 3 分的章节配图价值不大）
-		if ss.score < 3 {
+		if ss.score < minimumScore {
 			continue
 		}
 
 		// 本节名额：高分多给，最多 maxPerSection
-		want := quotaForScore(ss.score)
+		want := max(1, quotaForScore(ss.score))
 		if want > remaining {
 			want = remaining
 		}
@@ -203,7 +286,7 @@ func Build(opts Options) (*Plan, error) {
 			Title:  ss.section.Title,
 			Score:  math.Round(ss.score*10) / 10,
 			Groups: groups,
-			Reason: explainScore(ss.section, ss.score),
+			Reason: allocationReason(opts, ss),
 		})
 		remaining -= imageCount
 	}
@@ -218,25 +301,110 @@ func Build(opts Options) (*Plan, error) {
 	})
 
 	// 6. 统计
-	plan := &Plan{
-		Allocations:  allocations,
-		LayoutCounts: make(map[string]int),
-		KindCounts:   make(map[string]int),
-	}
-	for _, a := range allocations {
-		for _, g := range a.Groups {
-			plan.TotalGroups++
-			plan.LayoutCounts[g.Layout]++
-			plan.KindCounts[g.Kind] += g.Count
-			plan.TotalImages += g.Count
-		}
-	}
+	plan := countAllocations(allocations)
 
 	if plan.TotalImages == 0 {
 		plan.Note = "没有章节适合配图（适配分均低于 3 分），建议补充分节内容或调整配置"
+		if opts.SuitabilityScores != nil {
+			plan.Note = "没有章节适合配图（适配分均为 0），建议补充分节内容或调整配置"
+		}
 	}
 
 	return plan, nil
+}
+
+func buildWithLayoutShares(scored []scoredSection, opts Options) (*Plan, error) {
+	eligible := make([]scoredSection, 0, len(scored))
+	for _, item := range scored {
+		if item.score > 0 {
+			eligible = append(eligible, item)
+		}
+	}
+	sort.SliceStable(eligible, func(i, j int) bool {
+		return eligible[i].score > eligible[j].score
+	})
+	totalGroups := min(max(0, opts.TotalImages), len(eligible))
+	quotas := allocateLayoutGroups(totalGroups, opts.LayoutShares)
+	groupLayouts := make([]string, 0, totalGroups)
+	for _, layout := range layoutOrder {
+		for count := 0; count < quotas[layout]; count++ {
+			groupLayouts = append(groupLayouts, layout)
+		}
+	}
+	assignments := make([]Allocation, 0, len(groupLayouts))
+	for index, layout := range groupLayouts {
+		item := eligible[index]
+		kind := pickKind(item.section, func(candidate string) bool {
+			for _, enabled := range opts.EnabledKinds {
+				if enabled == candidate {
+					return true
+				}
+			}
+			return len(opts.EnabledKinds) == 0
+		})
+		assignments = append(assignments, Allocation{
+			NodeID: item.section.NodeID,
+			Title:  item.section.Title,
+			Score:  math.Round(item.score*10) / 10,
+			Groups: []Group{{Layout: layout, Count: layoutImages[layout], Purpose: purposeFor(item.section), Kind: kind}},
+			Reason: allocationReason(opts, item),
+		})
+	}
+
+	order := make(map[string]int, len(opts.Sections))
+	for index, section := range opts.Sections {
+		order[section.NodeID] = index
+	}
+	sort.SliceStable(assignments, func(i, j int) bool {
+		return order[assignments[i].NodeID] < order[assignments[j].NodeID]
+	})
+	plan := countAllocations(assignments)
+	if len(eligible) == 0 {
+		plan.Note = "没有章节适合配图（适配分均为 0），建议补充分节内容或调整配置"
+	}
+	return plan, nil
+}
+
+func allocationReason(opts Options, section scoredSection) string {
+	if opts.SuitabilityScores != nil {
+		return fmt.Sprintf("正文编排配图适配度 %.0f/10", section.score)
+	}
+	return explainScore(section.section, section.score)
+}
+
+func allocateLayoutGroups(total int, shares map[string]int) map[string]int {
+	layouts := layoutOrder
+	result := make(map[string]int, len(layouts))
+	shareTotal := 0
+	for _, layout := range layouts {
+		shareTotal += max(0, shares[layout])
+	}
+	if total <= 0 || shareTotal == 0 {
+		return result
+	}
+	remaining := total
+	remainders := make([]int, len(layouts))
+	for index, layout := range layouts {
+		share := max(0, shares[layout])
+		result[layout] = total * share / shareTotal
+		remainders[index] = total * share % shareTotal
+		remaining -= result[layout]
+	}
+	for remaining > 0 {
+		best := -1
+		for index := range layouts {
+			if best < 0 || remainders[index] > remainders[best] {
+				best = index
+			}
+		}
+		if best < 0 || remainders[best] < 0 {
+			break
+		}
+		result[layouts[best]]++
+		remaining--
+		remainders[best] = -1
+	}
+	return result
 }
 
 // scoredSection 是带评分的小节。
@@ -627,7 +795,7 @@ func (p *Plan) FormatPrompt() string {
 	sb.WriteString("## 各节配图安排\n\n")
 
 	for _, a := range p.Allocations {
-		sb.WriteString(fmt.Sprintf("### %s\n\n", a.Title))
+		sb.WriteString(fmt.Sprintf("### %s（小节 ID：%s）\n\n", a.Title, a.NodeID))
 		for i, g := range a.Groups {
 			sb.WriteString(fmt.Sprintf("- 第 %d 组：%s（%d 张），生成方式 `%s`\n",
 				i+1, layoutLabel(g.Layout), g.Count, g.Kind))
@@ -646,17 +814,29 @@ func (p *Plan) FormatPrompt() string {
 	return sb.String()
 }
 
+// ContentPrompt returns only a positive allocation, so the writing prompt can preserve original images.
+func (p *Plan) ContentPrompt(htmlTypes string) string {
+	if p == nil || p.TotalGroups == 0 {
+		return ""
+	}
+	prompt := p.FormatPrompt()
+	if p.KindCounts[KindHTML] > 0 && htmlTypes != "" {
+		prompt += "\nHTML 图片允许的类型：" + htmlTypes + "。\n"
+	}
+	return prompt
+}
+
 // layoutLabel 返回布局的中文说明。
 func layoutLabel(layout string) string {
 	switch layout {
 	case LayoutSingle:
 		return "单张图片"
 	case LayoutImageText:
-		return "左图右文"
+		return "左图右文（imageText 图片表格）"
 	case LayoutThreeImages:
-		return "三列图片"
+		return "三列图片（threeImages）"
 	case LayoutFourImages:
-		return "四宫格"
+		return "四宫格（fourImages）"
 	default:
 		return layout
 	}

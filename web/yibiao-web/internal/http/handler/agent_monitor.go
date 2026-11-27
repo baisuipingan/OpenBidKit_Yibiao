@@ -3,6 +3,11 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +17,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service/agent"
+	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/store"
 )
 
@@ -137,4 +143,59 @@ func (h *Agent) MonitorTask(c echo.Context) error {
 	return httpx.OK(c, map[string]any{
 		"task": task, "active": active, "timeline": timeline, "outputs": outputs, "hasMoreOutputs": hasMore,
 	})
+}
+
+func (h *Agent) DownloadMonitorTaskOutput(c echo.Context) error {
+	tenantID, userID := identity(c)
+	ownerID, err := uuid.Parse(userID)
+	if err != nil {
+		return httpx.Unauthorized("登录身份无效")
+	}
+	pid, err := projectID(c)
+	if err != nil {
+		return err
+	}
+	project, err := h.monitorProject(c.Request().Context(), tenantID, pid)
+	if err != nil {
+		return err
+	}
+	taskID, err := uuid.Parse(c.Param("taskId"))
+	if err != nil {
+		return httpx.BadRequest("任务标识非法")
+	}
+	assetID, err := uuid.Parse(c.Param("assetId"))
+	if err != nil {
+		return httpx.BadRequest("产物标识非法")
+	}
+	if _, err := h.taskRuns.GetMonitorTask(c.Request().Context(), project.TenantID, project.ID, ownerID, taskID); errors.Is(err, pgx.ErrNoRows) {
+		return httpx.NotFound("任务不存在或无法访问")
+	} else if err != nil {
+		return httpx.Internal(err)
+	}
+
+	content, asset, err := h.assets.GetAgentTaskOutput(c.Request().Context(), project.TenantID, project.ID, ownerID, taskID, assetID)
+	if errors.Is(err, artifact.ErrAssetNotFound) {
+		return httpx.NotFound("任务产物不存在或无法访问")
+	}
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	defer content.Close()
+
+	filename := asset.Name
+	if index := strings.LastIndexAny(filename, "/\\"); index >= 0 {
+		filename = filename[index+1:]
+	}
+	if filename == "" {
+		filename = "agent-output"
+	}
+	response := c.Response()
+	response.Header().Set(echo.HeaderCacheControl, "no-store")
+	response.Header().Set(echo.HeaderContentType, asset.MimeType)
+	response.Header().Set(echo.HeaderContentLength, strconv.FormatInt(asset.SizeBytes, 10))
+	response.Header().Set(echo.HeaderContentDisposition,
+		fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiFallback(filename), urlEscape(filename)))
+	response.WriteHeader(http.StatusOK)
+	_, err = io.Copy(response, content)
+	return err
 }

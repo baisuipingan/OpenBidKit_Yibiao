@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/patrick/yibiao-web/internal/service"
+	"github.com/patrick/yibiao-web/internal/service/agent/content"
 	"github.com/patrick/yibiao-web/internal/service/imageplan"
 )
 
@@ -45,9 +46,11 @@ func applyContentPlanDefaults(req *generateRequest, state *service.PlanState) st
 		kinds := []struct{ key, kind string }{
 			{"useAiImages", imageplan.KindAI}, {"useMermaidImages", imageplan.KindMermaid}, {"useHtmlImages", imageplan.KindHTML},
 		}
-		for _, entry := range kinds {
-			if enabled, _ := state.ContentGenerationOptions[entry.key].(bool); enabled {
-				req.EnabledImageKinds = append(req.EnabledImageKinds, entry.kind)
+		if req.EnabledImageKinds == nil {
+			for _, entry := range kinds {
+				if enabled, _ := state.ContentGenerationOptions[entry.key].(bool); enabled {
+					req.EnabledImageKinds = append(req.EnabledImageKinds, entry.kind)
+				}
 			}
 		}
 		req.DisableImages = len(req.EnabledImageKinds) == 0
@@ -62,6 +65,87 @@ func imageCountForSections(req generateRequest, sections int) int {
 	}
 	percent := max(0, min(100, *req.ImageQuantityPercent))
 	return sections * percent / 100
+}
+
+func contentSectionSet(sections []content.Section) map[string]bool {
+	selected := make(map[string]bool, len(sections))
+	for _, section := range sections {
+		selected[section.NodeID] = true
+	}
+	return selected
+}
+
+func startContentImagePlan(req generateRequest, state *service.PlanState, sections []content.Section) (*service.ContentImagePlan, error) {
+	if req.UseSavedImageLayouts && !req.DisableImages && len(req.NodeIDs) > 0 {
+		previous, err := service.SavedContentImagePlan(state.ContentGenerationTask)
+		if err != nil {
+			return nil, err
+		}
+		if previous != nil {
+			return previous, nil
+		}
+	}
+	snapshot := &service.ContentImagePlan{HTMLTypes: contentHTMLImageTypes(state)}
+	count := imageCountForSections(req, len(sections))
+	if req.DisableImages || count <= 0 {
+		return snapshot, nil
+	}
+	plan, err := planSectionImages(req, state, sections, count)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.Plan = *plan
+	return snapshot, nil
+}
+
+// 与生成设置页中未保存过图片类型的项目使用同一默认值。
+const defaultHTMLImageTypes = "甘特图、进度网络图、组织架构图、泳道图、RACI 职责矩阵、风险矩阵、系统架构与拓扑图、WBS 工作分解结构图、鱼骨图、柱状图、折线图、饼图"
+
+func sectionImageOptions(req generateRequest, state *service.PlanState, sections []content.Section, count int) imageplan.Options {
+	planSections := make([]imageplan.Section, 0, len(sections))
+	for _, section := range sections {
+		planSections = append(planSections, imageplan.Section{
+			NodeID: section.NodeID, Title: section.Title, Level: section.Level,
+			Description: section.Description, TargetWords: section.TargetWords,
+		})
+	}
+	options := imageplan.Options{
+		Sections: planSections, TotalImages: count, EnabledKinds: req.EnabledImageKinds,
+		AIPercent: req.AIPercent, MaxPerSection: req.MaxImagesPerSection,
+	}
+	if req.UseSavedImageLayouts {
+		quantity := mapInt(state.ContentGenerationOptions, "imageQuantity")
+		if req.ImageQuantityPercent != nil {
+			quantity = *req.ImageQuantityPercent
+		}
+		enabled := make(map[string]bool, 4)
+		for layout, option := range map[string]string{
+			imageplan.LayoutSingle: "useSingleImageLayout", imageplan.LayoutImageText: "useImageTextLayout",
+			imageplan.LayoutThreeImages: "useThreeImagesLayout", imageplan.LayoutFourImages: "useFourImagesLayout",
+		} {
+			if value, ok := state.ContentGenerationOptions[option].(bool); ok {
+				enabled[layout] = value
+			}
+		}
+		options.LayoutShares = imageplan.ResolveLayoutShares(quantity, enabled)
+	}
+	return options
+}
+
+func planSectionImages(req generateRequest, state *service.PlanState, sections []content.Section, count int) (*imageplan.Plan, error) {
+	return imageplan.Build(sectionImageOptions(req, state, sections, count))
+}
+
+func contentHTMLImageTypes(state *service.PlanState) string {
+	types, ok := state.ContentGenerationOptions["htmlImageTypes"].(string)
+	if !ok {
+		types = defaultHTMLImageTypes
+	}
+	return strings.TrimSpace(types)
+}
+
+func contentImagePlanPrompt(plan *imageplan.Plan, types string) string {
+	return plan.ContentPrompt(types)
 }
 
 func formatGlobalFactsMarkdown(facts []any) string {

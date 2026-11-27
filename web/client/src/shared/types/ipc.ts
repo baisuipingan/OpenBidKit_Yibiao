@@ -806,7 +806,7 @@ export interface YibiaoBridge {
   };
   credentialLibrary: {
     load: () => Promise<CredentialLibrarySnapshot>;
-    importTestData: () => Promise<CredentialLibraryImportResult | null>;
+    importTestData: (uploadedFolder?: { manifest: string; files: Record<string, string> }) => Promise<CredentialLibraryImportResult | null>;
     saveProfile: (partial: Partial<CredentialLibraryProfile>) => Promise<CredentialLibrarySnapshot>;
     addProfileImages: (fieldKey: CredentialImageFieldKey, filePaths: string[]) => Promise<CredentialLibrarySnapshot>;
     deleteImage: (imageId: string) => Promise<CredentialLibraryMutationResult>;

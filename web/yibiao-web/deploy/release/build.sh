@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=/opt/openbidkit-web-migration
-release="$root/releases/0.1.53-web"
+release="$root/releases/0.1.65-web"
 source="$release/source"
-previous="$root/releases/0.1.52-web"
-version=0.1.53-web
+previous="$root/releases/0.1.64-web"
+version=0.1.65-web
 test -s "$release/source.tar.gz"
 test -s "$release/web-dist.tar.gz"
 install -d -m 755 "$source" "$release/openxml" "$release/agent/desktop"
 tar -xzf "$release/source.tar.gz" --no-same-owner --warning=no-unknown-keyword -C "$source"
-install -d -m 755 "$release/render/src/chrome"
-install -m 644 "$previous/render/src/word-layout.js" "$release/render/src/word-layout.js"
-install -m 644 "$source/yibiao-web/sidecars/render/src/index.mjs" "$source/yibiao-web/sidecars/render/src/word-chrome.mjs" "$release/render/src/"
-install -m 644 "$source"/client/electron/shared/chrome/*.mjs "$release/render/src/chrome/"
+docker build --target render --tag "openbidkit-migration-render:$version" \
+  --file "$source/yibiao-web/deploy/Dockerfile.web" "$source" \
+  > "$release/render-build.log" 2>&1 || {
+    tail -40 "$release/render-build.log"
+    exit 1
+  }
 cp -al "$previous/agent/node_modules" "$release/agent/"
 cp -a "$source/yibiao-web/sidecars/agent/src" "$source/yibiao-web/sidecars/agent/package.json" "$source/yibiao-web/sidecars/agent/package-lock.json" "$release/agent/"
 cp -a "$source/client/electron/services/"blindCheck{PresetExtraction,Presets,Review,ReviewWorkflow}.cjs "$release/agent/desktop/"

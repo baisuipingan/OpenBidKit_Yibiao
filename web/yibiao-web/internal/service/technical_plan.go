@@ -22,6 +22,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/businesstemplate"
 	"github.com/patrick/yibiao-web/internal/service/docparse"
+	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"github.com/patrick/yibiao-web/internal/store"
 )
@@ -652,8 +653,11 @@ func buildContentRuntime(nodes []store.TechnicalPlanOutlineNode) map[string]any 
 		if n.Content == "" {
 			continue
 		}
-		// 与标书口径一致：去掉 HTML 标签、空白和 Markdown 标记
-		w := textutil.CountReadableWords(n.Content)
+		text := n.Content
+		if body, marked, err := openxml.DecodeRestrictedBody(text); marked && err == nil {
+			text = body.Text
+		}
+		w := textutil.CountReadableWords(text)
 		if w > 0 {
 			sectionWords[n.NodeID.String()] = w
 			totalWords += w
@@ -1086,6 +1090,11 @@ func (s *TechnicalPlanService) saveOutline(
 	}
 
 	if err := insert(nodes, nil, 1); err != nil {
+		return 0, err
+	}
+	// Replacement allocates a new outline. Writing plans refer to the previous nodes.
+	if _, err := tx.Exec(ctx, `UPDATE technical_plan_meta SET extra=extra - 'contentGenerationPlans'
+WHERE tenant_id=$1 AND project_id=$2`, tid, pid); err != nil {
 		return 0, err
 	}
 	if err := saveAppliedOutline(ctx, tx, tid, pid, applied); err != nil {

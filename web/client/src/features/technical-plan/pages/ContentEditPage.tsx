@@ -382,6 +382,7 @@ function ContentEditPage({
   const auditing = phaseVisible && contentStats?.phase === 'auditing';
   const tableCleaning = phaseVisible && contentStats?.phase === 'table-cleaning';
   const layoutChecking = phaseVisible && contentStats?.phase === 'layout-checking';
+  const wordRepairing = phaseVisible && contentStats?.phase === 'word-adjusting';
   const contentCorrecting = auditing || tableCleaning;
   const sectionWords = contentGenerationRuntime?.section_words;
   // 商务模版填写与正文并行；没有 AI 小节时只填写商务模版。
@@ -430,15 +431,17 @@ function ContentEditPage({
   const currentWords = contentStats?.current_words ?? totalWords;
   const retryingTableCleanup = taskFailed && contentStats?.phase === 'table-cleaning';
   const retryingLayoutCheck = taskFailed && contentStats?.phase === 'layout-checking';
+  const retryingWordRepair = taskFailed && contentStats?.phase === 'word-adjusting';
   const exportRepairing = contentStats?.phase === 'export-repair';
   const retryingExportRepair = taskFailed && exportRepairing;
   const exportRepairCompleted = task?.status === 'success' && exportRepairing;
   const retryingWordConversion = taskFailed && ['sections-completed', 'word-converting'].includes(contentStats?.phase || '');
   const retryingConsistency = taskFailed && contentStats?.phase === 'auditing';
-  const retryingGeneration = taskFailed && (contentStats?.phase === 'generating'
+  const retryingGeneration = taskFailed && (contentStats?.phase === 'generating' || (isWebRuntime && contentStats?.phase === 'planning')
     || (isWebRuntime && task.type === 'content-generation' && !contentStats?.phase));
-  const retryingSectionModification = retryingGeneration && Boolean(contentGenerationRuntime?.target_item_id);
-  const retryingBodyGeneration = retryingGeneration && !contentGenerationRuntime?.target_item_id;
+  const targetedGeneration = Boolean(task?.target?.nodeIds?.length || contentGenerationRuntime?.target_item_id);
+  const retryingSectionModification = retryingGeneration && targetedGeneration;
+  const retryingBodyGeneration = retryingGeneration && !targetedGeneration;
   const selectedIsRuleChapter = Boolean(selectedItem && ruleChapterIds.has(selectedItem.id));
   // 规则和页码尚未编制完成时不预览，显示编制状态。
   const selectedIsBusinessWord = Boolean(selectedItem && selectedIsLeaf && selectedItem.content_mode !== 'ai-generate' && businessChapterIds.has(selectedItem.id)
@@ -479,7 +482,7 @@ function ContentEditPage({
       ? `无法确定的字段：\n${businessFill.unresolved.map((item) => `${item.label}：${item.reason}`).join('\n')}`
       : `商务模版的 AI 字段和附件由副 Agent 结合资信库、招标文件${leaves.length ? '和全局事实' : ''}填写，确认后回填 Word；签字和盖章保留人工处理。`;
   const latestTaskLog = task?.logs?.[task.logs.length - 1] || '';
-  const taskErrorMessage = contentStats?.layout_error || task?.error || latestTaskLog || '正文生成任务失败';
+  const taskErrorMessage = contentStats?.layout_error || contentStats?.table_cleanup_error || contentStats?.consistency_error || contentStats?.word_repair_error || task?.error || latestTaskLog || '正文生成任务失败';
   // 单轮审计：先并发核对各小节事实，再由主 Agent 跨节比对并统一修复。
   const consistencyStatus = contentStats?.consistency_status || 'extracting';
   const consistencyExtractCompleted = contentStats?.consistency_extract_completed || 0;
@@ -531,7 +534,7 @@ function ContentEditPage({
     : contentCorrecting
       ? 'sky'
       : 'primary';
-  const progressActive = taskInFlight && (htmlOutputProgress || planning || restoring || contentCorrecting || layoutChecking);
+  const progressActive = taskInFlight && (htmlOutputProgress || planning || restoring || contentCorrecting || layoutChecking || wordRepairing);
   const stepSeconds = currentProgressDetail?.started_at
     ? Math.max(0, Math.floor(((taskInFlight ? progressNow : Date.parse(task?.updated_at || currentProgressDetail.started_at)) - Date.parse(currentProgressDetail.started_at)) / 1000)) : 0;
   const workflowDescription = currentProgressDetail?.started_at ? [
@@ -560,6 +563,8 @@ function ContentEditPage({
     ? `${paused ? '已暂停：' : ''}${workflowDescription}`
     : layoutChecking
     ? `${paused ? '已暂停：' : ''}${currentProgressDetail?.step_label || '正在检测页栏留白'}，补写 ${contentStats?.layout_completed || 0}/${contentStats?.layout_total || 0} 个小节。`
+    : wordRepairing
+    ? `${paused ? '已暂停：' : ''}${currentProgressDetail?.step_label || '正在校正全文字数'}`
     : htmlOutputProgress && currentProgressDetail && ['generating', 'sections-completed', 'word-converting', 'word-completed'].includes(currentProgressDetail.phase)
     ? `${paused ? '已暂停：' : ''}${currentProgressDetail.phase_label}，${currentProgressDetail.phase === 'generating' ? '已保存' : '已完成'} ${currentProgressDetail.completed}/${currentProgressDetail.total} 个小节。`
     : planning
@@ -571,7 +576,7 @@ function ContentEditPage({
     : auditing
       ? `${paused ? '已暂停：' : ''}${consistencyStatus === 'extracting'
         ? `一致性审计：正在并发核对小节事实，已完成 ${consistencyExtractCompleted}/${consistencyExtractTotal} 个小节。`
-        : `一致性审计：主 Agent 跨节比对并统一修复。${contentStats?.consistency_summary || ''}`}`
+        : `正在跨节比对并修复一致性问题。${contentStats?.consistency_summary || ''}`}`
       : tableCleaning
         ? `${paused ? '已暂停：' : ''}将数据表格转换为普通文字，保留图片表格。${tableCleanupTotal ? `已处理 ${tableCleanupCompleted}/${tableCleanupTotal} 个小节。` : '正在检查本次正文。'}`
           : pausing
@@ -603,6 +608,13 @@ function ContentEditPage({
     ...(ruleChapterIds.size ? { rulePage: `规则和页码：${rulePage?.phase === 'completed' ? `已编制 ${rulePage.table_count} 张表，${rulePage.row_count} 行` : rulePageLabel}` } : {}),
   } : null;
   const selectedStatus = selectedItem ? outlineMeta.get(selectedItem.id)?.status || 'idle' : 'idle';
+  const retryableSection = isWebRuntime && !documentAdjustmentEnabled && selectedItem && selectedIsWord
+    && selectedStatus === 'error' && !selectedWebBody.trim() ? selectedItem : null;
+  const regenerationSection = leaves.find((item) => item.id === requirementItem?.id);
+  const replacesBody = Boolean(regenerationSection
+    && (regenerationSection.content || sections[regenerationSection.id]?.content)?.trim());
+  const webRegenerationAllowed = Boolean(regenerationSection && !documentAdjustmentEnabled
+    && !sectionAdjustmentBlocked && (replacesBody || sections[regenerationSection.id]?.status === 'error'));
   useEffect(() => {
     if (!awaitingBusinessReview) {
       setBusinessReviewMode((current) => current === 'confirm' ? null : current);
@@ -666,7 +678,7 @@ function ContentEditPage({
         : retryingExportRepair
           ? '重试导出修复'
         : retryingSectionModification
-          ? '重试小节修改'
+          ? '继续生成小节'
         : retryingBodyGeneration
           ? '重试正文生成'
         : retryingConsistency
@@ -677,6 +689,8 @@ function ContentEditPage({
           ? '重试去表格'
         : retryingLayoutCheck
           ? '重试格式自检'
+        : retryingWordRepair
+          ? '继续字数校正'
         : retryingBusinessFill
           ? '重试商务模版填写'
         : businessOnly
@@ -806,9 +820,9 @@ function ContentEditPage({
 
   // 失败重试续接原正文会话及后处理阶段，转换失败则只续转 Word。
   const retryFailedSections = async () => {
-    if (taskBlocksGeneration || (!retryingWordConversion && !retryingConsistency && !retryingSectionModification && !retryingBodyGeneration && !retryingTableCleanup && !retryingLayoutCheck && !retryingBusinessFill && !retryingExportRepair)) return;
+    if (taskBlocksGeneration || (!retryingWordConversion && !retryingConsistency && !retryingSectionModification && !retryingBodyGeneration && !retryingTableCleanup && !retryingLayoutCheck && !retryingWordRepair && !retryingBusinessFill && !retryingExportRepair)) return;
     try {
-      if (isWebRuntime && (retryingGeneration || retryingLayoutCheck || retryingBusinessFill)) {
+      if (isWebRuntime && (retryingGeneration || retryingConsistency || retryingTableCleanup || retryingLayoutCheck || retryingWordRepair || retryingBusinessFill)) {
         if (!task?.task_id) throw new Error('找不到需要重试的正文任务');
         const result = await window.yibiao.tasks.resumeContentGeneration({ taskId: task.task_id });
         if (result.resumed === false) {
@@ -821,9 +835,11 @@ function ContentEditPage({
       trackConfigUsage({ content_generation_action: 'retry_failed_sections' });
       showToast(retryingExportRepair
         ? '导出修复已从原会话继续'
+        : retryingWordRepair
+        ? '字数校正已从原进度继续'
         : retryingBusinessFill && !retryingWordConversion && !retryingConsistency && !retryingSectionModification && !retryingBodyGeneration && !retryingTableCleanup && !retryingLayoutCheck
         ? '商务模版填写已从原会话继续'
-        : retryingLayoutCheck ? '格式自检已从原进度继续' : retryingTableCleanup ? '去表格已从原会话继续' : retryingSectionModification ? '小节修改已从原会话继续' : retryingBodyGeneration ? '正文生成已从原会话继续' : retryingConsistency ? '一致性审计已从原会话继续' : retryingWordConversion ? 'Word 转换重试已在后台启动' : '失败小节重试任务已在后台启动', 'success');
+        : retryingLayoutCheck ? '格式自检已从原进度继续' : retryingTableCleanup ? '去表格已从原会话继续' : retryingSectionModification ? '小节生成已从原进度继续' : retryingBodyGeneration ? '正文生成已从原会话继续' : retryingConsistency ? '一致性审计已从原会话继续' : retryingWordConversion ? 'Word 转换重试已在后台启动' : '失败小节重试任务已在后台启动', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '启动失败小节重试失败', 'error');
     }
@@ -839,7 +855,7 @@ function ContentEditPage({
       void resumeGeneration();
       return;
     }
-    if (retryingWordConversion || retryingConsistency || retryingSectionModification || retryingBodyGeneration || retryingTableCleanup || retryingLayoutCheck || retryingBusinessFill || retryingExportRepair) {
+    if (retryingWordConversion || retryingConsistency || retryingSectionModification || retryingBodyGeneration || retryingTableCleanup || retryingLayoutCheck || retryingWordRepair || retryingBusinessFill || retryingExportRepair) {
       void retryFailedSections();
       return;
     }
@@ -955,6 +971,7 @@ function ContentEditPage({
     if (taskBlocksGeneration || !outlineData?.outline?.length || !requirementItem) {
       return;
     }
+    if (isWebRuntime && !webRegenerationAllowed) return;
 
     setSectionSubmitting(true);
     try {
@@ -972,6 +989,7 @@ function ContentEditPage({
         regenerate: true,
         targetItemId: requirementItem.id,
         requirement: regenerateRequirement,
+        ...(isWebRuntime ? { generationOptions: savedGenerationOptions } : {}),
       });
       trackConfigUsage({
         table_requirement: savedGenerationOptions.tableRequirement,
@@ -1039,9 +1057,13 @@ function ContentEditPage({
     const leafCount = meta?.leafCount || 0;
     const modeLabel = isLeaf && item.content_mode ? OUTLINE_CONTENT_MODE_LABELS[item.content_mode] : '';
 
+    const hasExistingBody = Boolean((item.content || sections[item.id]?.content)?.trim());
+    const showWebRegeneration = isWebRuntime && !documentAdjustmentEnabled && isLeaf && item.content_mode === 'ai-generate'
+      && (hasExistingBody || status === 'error');
+    const regenerateLabel = hasExistingBody ? '重新生成' : '重试小节';
     return (
       <div className="content-outline-node" key={item.id}>
-        <div className="content-outline-row" style={{ '--content-level': level } as CSSProperties}>
+        <div className={`content-outline-row${showWebRegeneration ? ' has-regeneration-action' : ''}`} style={{ '--content-level': level } as CSSProperties}>
           {!isLeaf && (
             <button
               type="button"
@@ -1107,10 +1129,22 @@ function ContentEditPage({
                   </Popover.Content>
                 </Popover.Portal>
               </Popover.Root>
-            ) : (
+            ) : !showWebRegeneration ? (
               <em>{isLeaf && item.content_mode === 'ai-generate' ? '查看 Word' : statusLabels[status]}</em>
-            )}
+            ) : null}
           </button>
+          {showWebRegeneration && (
+            <button
+              className="content-outline-regenerate"
+              type="button"
+              aria-label={`${regenerateLabel} ${title}`}
+              disabled={adjustmentDisabled}
+              onClick={() => {
+                setRequirementItem(item);
+                setRegenerateRequirement('');
+              }}
+            >{regenerateLabel}</button>
+          )}
         </div>
         {isExpanded && item.children?.length ? renderTree(item.children, level + 1) : null}
       </div>
@@ -1267,6 +1301,16 @@ function ContentEditPage({
                 )}
                 {businessPanel?.rulePage && <p>{businessPanel.rulePage}</p>}
                 {contentStats?.layout_summary && !layoutChecking && <p>{contentStats.layout_summary}</p>}
+                {contentStats?.consistency_status === 'completed' && !contentCorrecting && <p>{contentStats.consistency_summary}</p>}
+                {Boolean(contentStats?.consistency_remaining_issues?.length) && (
+                  <details>
+                    <summary>待人工复核的一致性问题</summary>
+                    <ul>{contentStats?.consistency_remaining_issues?.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
+                  </details>
+                )}
+                {contentStats?.word_repair?.status === 'completed' && !contentStats.word_repair.inRange && (
+                  <p>字数校正后共 {contentStats.word_repair.currentWords} 字，仍未达到设定范围。</p>
+                )}
                 {failedCount > 0 && <small>失败 {failedCount} 个小节</small>}
               </div>
             )}
@@ -1319,6 +1363,17 @@ function ContentEditPage({
               <p>{selectedItem?.description || '选择左侧目录项查看生成正文。'}</p>
             </div>
             <div className="content-reader-actions">
+              {retryableSection && (
+                <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={adjustmentDisabled}
+                  onClick={() => {
+                    setRequirementItem(retryableSection);
+                    setRegenerateRequirement('');
+                  }}
+                >重试小节</button>
+              )}
               {selectedItem && Boolean(selectedWebBody.trim()) && (
                 <button
                   type="button"
@@ -1495,7 +1550,7 @@ function ContentEditPage({
       <Dialog.Root
         open={Boolean(requirementItem)}
         onOpenChange={(open) => {
-          if (!open) {
+          if (!open && (!isWebRuntime || !sectionSubmitting)) {
             setRequirementItem(null);
             setRegenerateRequirement('');
           }
@@ -1505,18 +1560,22 @@ function ContentEditPage({
           <Dialog.Overlay className="content-regenerate-modal" />
           <Dialog.Content className="content-regenerate-card">
             <div className="content-regenerate-card-head">
-              <span className="section-kicker">重新生成</span>
+              <span className="section-kicker">{isWebRuntime && !replacesBody ? '重试小节' : '重新生成'}</span>
               <Dialog.Title>{requirementItem?.number} {requirementItem?.title}</Dialog.Title>
-              <Dialog.Description>输入本次重新生成的具体要求，AI 会只覆盖当前小节正文。</Dialog.Description>
+              <Dialog.Description>{isWebRuntime && replacesBody
+                ? '重新生成成功后将覆盖当前小节的正文。可填写本次生成要求。'
+                : isWebRuntime ? '可填写本次重试的要求。系统只生成当前小节正文。'
+                : '输入本次重新生成的具体要求，AI 会只覆盖当前小节正文。'}</Dialog.Description>
             </div>
             <textarea
+              aria-label="生成要求"
               value={regenerateRequirement}
               onChange={(event) => setRegenerateRequirement(event.target.value)}
               placeholder="例如：强化实施步骤，减少背景描述，突出设备配置与运维响应。"
             />
             <div className="content-regenerate-actions">
-              <Dialog.Close className="secondary-action" type="button">取消</Dialog.Close>
-              <button type="button" className="primary-action" onClick={() => void startSectionRegeneration()} disabled={taskBlocksGeneration}>开始重新生成</button>
+              <Dialog.Close className="secondary-action" type="button" disabled={isWebRuntime && sectionSubmitting}>取消</Dialog.Close>
+              <button type="button" className="primary-action" onClick={() => void startSectionRegeneration()} disabled={taskBlocksGeneration || (isWebRuntime && !webRegenerationAllowed)}>{isWebRuntime && !replacesBody ? '开始重试' : '开始重新生成'}</button>
             </div>
           </Dialog.Content>
         </Dialog.Portal>

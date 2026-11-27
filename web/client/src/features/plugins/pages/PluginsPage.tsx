@@ -1,8 +1,11 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useState, type ReactNode } from 'react';
-import { EmptyState, useToast } from '../../../shared/ui';
+import { AppDialog, EmptyState, useToast } from '../../../shared/ui';
 import type { AvailablePlugin } from '../../../shared/types/ipc';
+import type { WebPetChange, WebPetSettings } from '../../../shared/bridge/web';
 import { loadPublicPlugins } from '../pluginMarket';
+import { changeWebPet, openWebPet, refreshWebPet, useWebPetState, WEB_PET_ID } from '../webPetState';
+import appIcon from '../../../../assets/icon_64.png';
 
 const downloadCountFormatter = new Intl.NumberFormat('zh-CN');
 
@@ -13,7 +16,9 @@ function formatPluginOperationError(action: string, error: unknown) {
   return `${action}失败：${message}`;
 }
 
-function PluginCard({ plugin, status, children }: { plugin: AvailablePlugin; status: ReactNode; children: ReactNode }) {
+type PluginCardInfo = Pick<AvailablePlugin, 'name' | 'description' | 'author' | 'version' | 'tags' | 'iconUrl'>;
+
+function PluginCard({ plugin, status, children }: { plugin: PluginCardInfo; status: ReactNode; children: ReactNode }) {
   const [failedIconUrl, setFailedIconUrl] = useState('');
 
   return (
@@ -27,7 +32,7 @@ function PluginCard({ plugin, status, children }: { plugin: AvailablePlugin; sta
         )}
         <div className="plugin-card-title">
           <strong>{plugin.name}</strong>
-          <small>{plugin.author || '未知作者'} · v{plugin.version}</small>
+          <small>{plugin.author || '未知作者'}{plugin.version && ` · v${plugin.version}`}</small>
           {plugin.tags.length > 0 && (
             <div className="plugin-card-tags">
               {plugin.tags.slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}
@@ -42,6 +47,99 @@ function PluginCard({ plugin, status, children }: { plugin: AvailablePlugin; sta
         <div className="plugin-card-actions">{children}</div>
       </div>
     </article>
+  );
+}
+
+const webPetCard: PluginCardInfo = {
+  name: '易标桌宠',
+  description: '在浮动面板查看当前项目的任务进度，并打开投标或可研工作台。',
+  author: 'Web 工作台',
+  version: '',
+  tags: [],
+  iconUrl: appIcon,
+};
+
+function WebPetCard() {
+  const pet = useWebPetState();
+  const { showToast } = useToast();
+  const [dialog, setDialog] = useState<'configure' | 'uninstall' | null>(null);
+  const [placement, setPlacement] = useState<WebPetSettings['placement']>('right');
+  const [busy, setBusy] = useState(false);
+
+  async function apply(change: WebPetChange) {
+    setBusy(true);
+    try {
+      await changeWebPet(change);
+      setDialog(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '无法保存桌宠设置', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const status = pet.error ? '读取失败' : !pet.ready ? '正在读取' : pet.enabled ? '已启用' : pet.installed ? '已停用' : '未安装';
+  return (
+    <>
+      <PluginCard plugin={webPetCard} status={
+        <span className={`plugin-status-pill${pet.enabled ? ' is-enabled' : ''}`}>{status}</span>
+      }>
+        {pet.error ? (
+          <button type="button" className="secondary-action" onClick={() => void refreshWebPet()}>重试</button>
+        ) : pet.ready && (
+          pet.installed ? (
+            <>
+              {pet.enabled && <button type="button" className="primary-action" onClick={openWebPet}>打开桌宠</button>}
+              <button type="button" className={pet.enabled ? 'secondary-action' : 'primary-action'} disabled={busy}
+                onClick={() => void apply({ action: pet.enabled ? 'disable' : 'enable' })}
+              >{pet.enabled ? '停用' : '启用'}</button>
+              <button type="button" className="secondary-action" disabled={busy} onClick={() => {
+                setPlacement(pet.placement);
+                setDialog('configure');
+              }}>配置</button>
+              <button type="button" className="danger-action" disabled={busy} onClick={() => setDialog('uninstall')}>卸载</button>
+            </>
+          ) : (
+            <button type="button" className="primary-action" disabled={busy} onClick={() => void apply({ action: 'install' })}>
+              {busy ? '正在安装' : '安装'}
+            </button>
+          )
+        )}
+      </PluginCard>
+      <AppDialog
+        open={dialog === 'configure'}
+        title="桌宠设置"
+        onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
+        preventClose={busy}
+        actions={
+          <>
+            <button type="button" className="secondary-action" disabled={busy} onClick={() => setDialog(null)}>取消</button>
+            <button type="button" className="primary-action" disabled={busy} onClick={() => void apply({ action: 'configure', placement })}>保存</button>
+          </>
+        }
+      >
+        <label className="field">
+          <span>停靠位置</span>
+          <select value={placement} onChange={(event) => setPlacement(event.target.value === 'left' ? 'left' : 'right')} disabled={busy}>
+            <option value="left">左侧</option>
+            <option value="right">右侧</option>
+          </select>
+        </label>
+      </AppDialog>
+      <AppDialog
+        open={dialog === 'uninstall'}
+        title="卸载易标桌宠"
+        description="卸载后将移除浮动面板和桌宠设置。"
+        onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
+        preventClose={busy}
+        actions={
+          <>
+            <button type="button" className="secondary-action" disabled={busy} onClick={() => setDialog(null)}>取消</button>
+            <button type="button" className="danger-action" disabled={busy} onClick={() => void apply({ action: 'uninstall' })}>确认卸载</button>
+          </>
+        }
+      />
+    </>
   );
 }
 
@@ -74,7 +172,7 @@ function WebPluginMarket({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
         <div className="plugins-head">
           <div className="plugins-head-copy">
             <h2>插件市场</h2>
-            <p>市场插件需在桌面客户端安装。易标桌宠的任务状态、Agent 问答和一级目录确认已接入网页工作台，目录、全局事实和正文均可用 AI 调整。</p>
+            <p>可在浏览器安装易标桌宠。下方同时列出市场中的桌面插件。</p>
           </div>
           <div className="plugins-head-actions">
             <button type="button" className="primary-action" onClick={onOpenWorkbench}>打开投标工作台</button>
@@ -85,6 +183,9 @@ function WebPluginMarket({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
         </div>
 
         <div className="plugins-list">
+          <div className="plugins-grid" aria-label="网页插件">
+            <WebPetCard />
+          </div>
           {error && (
             <div role="alert">
               <EmptyState title="插件市场加载失败" tone="error" hint={error} />
@@ -93,9 +194,10 @@ function WebPluginMarket({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
           {!plugins.length && loading && <EmptyState title="正在读取插件" />}
           {!plugins.length && !loading && !error && <EmptyState title="暂无公开插件" />}
           {plugins.length > 0 && (
-            <div className="plugins-grid">
+            <div className="plugins-grid" aria-label="桌面插件">
               {plugins.map((plugin) => (
-                <PluginCard key={plugin.id} plugin={plugin} status={<span className="plugin-status-pill">桌面客户端</span>}>
+                <PluginCard key={plugin.id} plugin={plugin.id === WEB_PET_ID ? { ...plugin, name: `${plugin.name}（桌面版）` } : plugin}
+                  status={<span className="plugin-status-pill">桌面客户端</span>}>
                   {plugin.repository && (
                     <button type="button" className="secondary-action" aria-label={`查看 ${plugin.name} 仓库`} onClick={() => void window.yibiao.openExternal(plugin.repository)}>
                       查看仓库

@@ -9,7 +9,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"strings"
@@ -368,7 +370,12 @@ func RegisterImageTools(reg *agenttool.Registry, gen agenttool.ImageGenerator) e
 				},
 				"width": {
 					"type": "number",
-					"description": "HTML 画布宽度（像素），默认 900"
+					"description": "旧版 HTML 画布宽度（像素）"
+				},
+				"frame_size": {
+					"type": "string",
+					"enum": ["square", "wide", "tall", "panorama"],
+					"description": "正文 HTML 图片画幅，默认 wide。与正文 figure 的 data-yb-size 一致"
 				}
 			},
 			"required": ["kind"]
@@ -381,11 +388,22 @@ func RegisterImageTools(reg *agenttool.Registry, gen agenttool.ImageGenerator) e
 
 			ref, warning, err := gen.GenerateForTool(ctx, inv, args)
 			if err != nil {
+				var layout *agenttool.ImageLayoutError
+				if errors.As(err, &layout) {
+					return &agenttool.Result{
+						Text: fmt.Sprintf("配图 %s 需要修复。修改 HTML 后使用同一个 figure_id 重试，成功后再引用图片。\n- %s", layout.FigureID, strings.Join(layout.Issues, "\n- ")),
+						Data: map[string]any{"status": "needs_repair", "figureId": layout.FigureID, "layoutIssues": layout.Issues},
+					}, nil
+				}
 				return nil, err
 			}
 
-			text := fmt.Sprintf("已生成配图：%s\n\n在正文中引用方式：\n```html\n<figure data-yb-size=\"wide\"><img alt=\"%s\" data-yb-asset-ref=\"%s\" /><figcaption>图注</figcaption></figure>\n```",
-				ref, args.Alt, ref)
+			frame := "wide"
+			if inv.DocumentHTMLFigures && args.Kind == "htmlImage" {
+				frame = args.DocumentFrame()
+			}
+			text := fmt.Sprintf("已生成配图：%s\n\n在正文中引用方式：\n```html\n<figure data-yb-size=\"%s\"><img alt=\"%s\" data-yb-asset-ref=\"%s\" /><figcaption>图注</figcaption></figure>\n```",
+				ref, frame, html.EscapeString(args.Alt), html.EscapeString(ref))
 			if warning != "" {
 				text += "\n\n⚠️ " + warning
 			}

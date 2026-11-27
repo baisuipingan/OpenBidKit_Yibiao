@@ -8,9 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
 	"github.com/patrick/yibiao-web/internal/service/agent/outline"
@@ -447,11 +449,11 @@ func (s *TechnicalPlanService) syncContentFromArtifacts(ctx context.Context, ten
 	byName := map[string]string{}
 	var manifestRaw string
 	for _, a := range assets {
-		if strings.HasPrefix(a.Name, content.RestoredOriginalDirectory+"/") {
+		if a.Scope.ProjectID != pid.String() || strings.HasPrefix(a.Name, content.RestoredOriginalDirectory+"/") {
 			continue
 		}
 		_, alreadyRead := byName[a.Name]
-		isManifest := a.Name == "content-manifest.json" || a.Name == "manifest.json"
+		isManifest := a.Name == content.ManifestFile || a.Name == "manifest.json"
 		if alreadyRead || (isManifest && manifestRaw != "") {
 			continue
 		}
@@ -483,65 +485,132 @@ func (s *TechnicalPlanService) syncContentFromArtifacts(ctx context.Context, ten
 	}
 
 	format := manifest.SectionBodyFormat()
+	var target TargetedContentGeneration
 	var invalid []error
 	written := 0
-	for _, sec := range manifest.Generated {
-		switch strings.ToLower(strings.TrimSpace(sec.Status)) {
-		case "running", "in_progress", "error", "failed":
-			continue
+	targetTitles := map[string]string{}
+	targetResults := map[string]any{}
+	results := map[string]any{}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		currentTarget, lockErr := lockContentGenerationTask(ctx, tx, tid, pid, taskID)
+		if lockErr != nil {
+			return lockErr
 		}
-		source, found := byName[sec.Path]
-		if !found {
-			source, found = byName[path.Join(content.SectionsDir, sec.File)]
+		target = currentTarget
+		queries := s.q.WithTx(tx)
+		nodes, err := queries.ListOutlineNodes(ctx, store.ListOutlineNodesParams{ProjectID: pid, TenantID: tid})
+		if err != nil {
+			return err
 		}
-		if !found {
-			source, found = byName[sec.File]
+		for _, node := range nodes {
+			nodeID := node.NodeID.String()
+			if slices.Contains(target.NodeIDs, nodeID) {
+				targetTitles[nodeID] = node.Title
+			}
 		}
-		if !found {
-			// 兼容文件名携带旧前缀的产物。
-			base := path.Base(sec.File)
-			for name, value := range byName {
-				if path.Base(name) == base {
-					source, found = value, true
-					break
+		for _, sec := range manifest.Generated {
+			if len(target.NodeIDs) > 0 {
+				sec.NodeID = targetedContentNodeID(sec, targetTitles)
+				if sec.NodeID == "" || (!complete && target.RetainsExistingBody(sec.NodeID)) {
+					continue
 				}
 			}
-		}
-		if !found && format == content.BodyFormatHTML {
-			source, found = byName[path.Join(content.SectionsDir, sec.NodeID+".html")]
-		}
-		if !found || (format != content.BodyFormatHTML && source == "") {
-			continue
-		}
-		body, parseErr := content.NormalizeSectionBody(format, source)
-		if parseErr != nil {
-			invalid = append(invalid, fmt.Errorf("章节 %q：%w", sec.Title, parseErr))
-			continue
-		}
+			switch strings.ToLower(strings.TrimSpace(sec.Status)) {
+			case "running", "in_progress":
+				continue
+			case "pending":
+				if sec.Path == "" && sec.File == "" {
+					continue
+				}
+			case "error", "failed":
+				if node, found := findManifestSection(nodes, sec); found && strings.TrimSpace(node.Content) == "" {
+					nodeID := node.NodeID.String()
+					failed := map[string]any{
+						"id": nodeID, "title": node.Title, "status": "error", "error": sec.Error,
+					}
+					if len(target.NodeIDs) == 0 {
+						if current, _ := results[nodeID].(map[string]any); current["status"] != "success" {
+							results[nodeID] = failed
+						}
+					} else {
+						targetResults[nodeID] = failed
+					}
+				}
+				continue
+			}
+			source, found := byName[sec.Path]
+			if !found {
+				source, found = byName[path.Join(content.SectionsDir, sec.File)]
+			}
+			if !found {
+				source, found = byName[sec.File]
+			}
+			if !found {
+				// 兼容文件名携带旧前缀的产物。
+				base := path.Base(sec.File)
+				for name, value := range byName {
+					if path.Base(name) == base {
+						source, found = value, true
+						break
+					}
+				}
+			}
+			if !found && format == content.BodyFormatHTML {
+				source, found = byName[path.Join(content.SectionsDir, sec.NodeID+".html")]
+			}
+			if !found || (format != content.BodyFormatHTML && source == "") {
+				continue
+			}
+			body, parseErr := content.NormalizeSectionBody(format, source)
+			if parseErr != nil {
+				invalid = append(invalid, fmt.Errorf("章节 %q：%w", sec.Title, parseErr))
+				continue
+			}
 
-		// 优先用 nodeId；为空时按标题匹配节点
-		updated := false
-		if sec.NodeID != "" {
-			if updErr := s.UpdateSectionContent(ctx, tid, pid, sec.NodeID, body.Content); updErr == nil {
-				updated = true
+			node, found := findManifestSection(nodes, sec)
+			if !found {
+				continue
 			}
-		}
-		if !updated && sec.Title != "" {
-			if updErr := s.UpdateSectionContentByTitle(ctx, tid, pid, sec.Title, body.Content); updErr == nil {
-				updated = true
-			} else if log != nil {
-				log.Warn("按标题写入失败",
-					slog.String("title", sec.Title),
-					slog.String("error", updErr.Error()))
+			if err := queries.UpdateOutlineNodeContent(ctx, store.UpdateOutlineNodeContentParams{ProjectID: pid, NodeID: node.NodeID, Content: body.Content}); err != nil {
+				return err
 			}
-		}
-		if updated {
 			written++
+			result := map[string]any{
+				"id": node.NodeID.String(), "title": node.Title, "status": "success",
+				"content": content.SectionPreview(body.Content, body.Text), "words": body.Words,
+			}
+			if len(target.NodeIDs) > 0 {
+				targetResults[sec.NodeID] = result
+			} else {
+				results[node.NodeID.String()] = result
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 
 	if log != nil {
 		log.Info("正文已写进节点表", slog.String("task_id", taskID), slog.Int("written", written))
+	}
+	if len(target.NodeIDs) > 0 {
+		for _, id := range target.NodeIDs {
+			if section, _ := targetResults[id].(map[string]any); section["status"] != "success" {
+				invalid = append(invalid, fmt.Errorf("章节 %q 没有可用正文", targetTitles[id]))
+			}
+		}
+		if !complete || len(invalid) > 0 {
+			err := s.mergeGeneratedSectionResults(ctx, tid, pid, taskID, targetResults)
+			if !complete {
+				return written, err
+			}
+			return written, errors.Join(errors.Join(invalid...), err)
+		}
+		return written, s.PersistContentGenerationSuccess(ctx, tenantID, projectID, taskID, targetResults, len(target.NodeIDs))
+	}
+	if err := s.mergeGeneratedSectionResults(ctx, tid, pid, taskID, results); err != nil {
+		return written, err
 	}
 	if len(invalid) > 0 {
 		return written, errors.Join(invalid...)
@@ -554,6 +623,11 @@ func (s *TechnicalPlanService) syncContentFromArtifacts(ctx context.Context, ten
 	sections, n, buildErr := s.BuildContentSectionsFromNodes(ctx, tenantID, projectID)
 	if buildErr != nil && log != nil {
 		log.Warn("构造正文小节状态失败", slog.String("error", buildErr.Error()))
+	}
+	for id, result := range results {
+		if section, _ := sections[id].(map[string]any); section["status"] == "pending" && result.(map[string]any)["status"] == "error" {
+			sections[id] = result
+		}
 	}
 	if written > 0 {
 		if persistErr := s.PersistContentGenerationSuccess(ctx, tenantID, projectID, taskID, sections, written); persistErr != nil && log != nil {
@@ -568,38 +642,90 @@ func (s *TechnicalPlanService) syncContentFromArtifacts(ctx context.Context, ten
 	return written, nil
 }
 
-// UpdateSectionContentByTitle 按章节标题定位节点并写入正文。
-//
-// 为什么需要：agent 产出的 manifest 里 nodeId 常常是空串，
-// 只有 title 可靠。标题带编号（如「1.1 编制依据与编制原则」），
-// 在节点表里能唯一定位。
-func (s *TechnicalPlanService) UpdateSectionContentByTitle(ctx context.Context, tid, pid uuid.UUID, title, content string) error {
-	nodes, err := s.q.ListOutlineNodes(ctx, store.ListOutlineNodesParams{
-		ProjectID: pid, TenantID: tid,
-	})
+func findManifestSection(nodes []store.TechnicalPlanOutlineNode, section content.SectionState) (store.TechnicalPlanOutlineNode, bool) {
+	if section.NodeID != "" {
+		for _, node := range nodes {
+			if node.NodeID.String() == section.NodeID || (node.ExternalID != "" && node.ExternalID == section.NodeID) {
+				return node, true
+			}
+		}
+	}
+	if section.Title != "" {
+		for _, node := range nodes {
+			if node.Title == section.Title {
+				return node, true
+			}
+		}
+		plain := stripLeadingNumber(section.Title)
+		for _, node := range nodes {
+			if plain != "" && stripLeadingNumber(node.Title) == plain {
+				return node, true
+			}
+		}
+	}
+	return store.TechnicalPlanOutlineNode{}, false
+}
+
+func lockContentGenerationTask(ctx context.Context, tx pgx.Tx, tid, pid uuid.UUID, taskID string) (TargetedContentGeneration, error) {
+	var currentID string
+	var raw []byte
+	err := tx.QueryRow(ctx, `
+SELECT COALESCE(extra #>> '{contentGenerationTask,task_id}', extra #>> '{contentGenerationTask,taskId}', ''),
+       extra #> '{contentGenerationTask,target}' FROM technical_plan_meta
+WHERE tenant_id = $1 AND project_id = $2 FOR UPDATE`, tid, pid).Scan(&currentID, &raw)
+	var target TargetedContentGeneration
+	if errors.Is(err, pgx.ErrNoRows) {
+		return target, nil
+	}
 	if err != nil {
-		return fmt.Errorf("读取目录失败: %w", err)
+		return target, err
 	}
+	if currentID != "" && currentID != taskID {
+		return target, fmt.Errorf("正文生成任务已变更")
+	}
+	if len(raw) == 0 {
+		return target, nil
+	}
+	err = json.Unmarshal(raw, &target)
+	return target, err
+}
 
-	// 先精确匹配，再退化为「包含」匹配（标题可能有细微差异）
-	for _, n := range nodes {
-		if n.Title == title {
-			return s.q.UpdateOutlineNodeContent(ctx, store.UpdateOutlineNodeContentParams{
-				NodeID: n.NodeID, ProjectID: pid, Content: content,
-			})
+func targetedContentNodeID(section content.SectionState, titles map[string]string) string {
+	if section.NodeID != "" {
+		if _, ok := titles[section.NodeID]; ok {
+			return section.NodeID
+		}
+		return ""
+	}
+	if section.Title == "" {
+		return ""
+	}
+	// Some older model outputs omit the node ID. Accept only an exact, unambiguous match within this run.
+	var id string
+	for nodeID, title := range titles {
+		if title == section.Title {
+			if id != "" {
+				return ""
+			}
+			id = nodeID
 		}
 	}
-	// 去掉编号后的纯标题比较
-	plain := stripLeadingNumber(title)
-	for _, n := range nodes {
-		if stripLeadingNumber(n.Title) == plain && plain != "" {
-			return s.q.UpdateOutlineNodeContent(ctx, store.UpdateOutlineNodeContentParams{
-				NodeID: n.NodeID, ProjectID: pid, Content: content,
-			})
-		}
-	}
+	return id
+}
 
-	return fmt.Errorf("未找到标题为 %q 的章节", title)
+func (s *TechnicalPlanService) mergeGeneratedSectionResults(ctx context.Context, tid, pid uuid.UUID, taskID string, sections map[string]any) error {
+	if len(sections) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(sections)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
+UPDATE technical_plan_meta SET extra = jsonb_set(extra, '{contentGenerationSections}',
+  COALESCE(extra->'contentGenerationSections','{}'::jsonb) || $4::jsonb), updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2 AND extra #>> '{contentGenerationTask,task_id}' = $3`, tid, pid, taskID, raw)
+	return err
 }
 
 // stripLeadingNumber 去掉「1.1 」「第一章 」这类前缀。

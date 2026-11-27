@@ -268,6 +268,8 @@ WHERE tenant_id=$1 AND project_id=$2`, tenant, project, scoringJSON); err != nil
 	agentSvc := agent.NewService(agent.NewClient(sidecar.URL, ""), work, logger)
 	runSvc := taskrun.NewService(pool, logger)
 	agentSvc.SetTaskRunRecorder(testContentRunRecorder{runSvc})
+	// This sidecar fixture owns completion and does not execute stage callbacks.
+	agentSvc.SetStageCallbackURL(sidecar.URL + AgentStageValidationPath)
 	runner := contentrun.NewRunner(agentSvc, assets, logger)
 	bus := events.NewBus()
 	eventsID, eventsChan := bus.Subscribe(ctx, events.Scope{TenantID: tenant, ProjectID: project}, []string{"task"})

@@ -83,6 +83,9 @@ func TestFeasibilityImageGuidanceExportsEditableWordTable(t *testing.T) {
 				t.Fatal("guidance table has no closing tag")
 			}
 			box := output[boxStart : boxStart+boxEnd]
+			if strings.Contains(box, "📸") {
+				t.Fatal("the guidance table contains a glyph unavailable to the PDF renderer")
+			}
 			if strings.Count(box, "<w:tr>") != 1 || strings.Count(box, "<w:tc>") != 1 || !strings.Contains(box, "<w:cantSplit") ||
 				!strings.Contains(box, `w:w="5000" w:type="pct"`) || !strings.Contains(box, `w:color="1A5F7A"`) ||
 				!strings.Contains(box, `w:color="C7DCEA"`) || strings.Count(box, "<w:p>") != 2 {

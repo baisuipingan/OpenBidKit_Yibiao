@@ -41,6 +41,58 @@ type PendingDelete =
   | { kind: 'image'; id: string; label: string }
   | { kind: EditorType; id: string; label: string };
 
+const credentialFixtureManifest = 'credential-library.json';
+
+interface CredentialFixtureSelection {
+  name: string;
+  manifest: File;
+  files: Map<string, File>;
+}
+
+function credentialFixturePath(value: string): string | undefined {
+  const original = value.trim().replaceAll('\\', '/');
+  if (original.startsWith('/') || original.split('/', 1)[0].includes(':') || /\p{Cc}/u.test(original)) return undefined;
+  const segments: string[] = [];
+  for (const segment of original.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (!segments.length) return undefined;
+      segments.pop();
+    } else {
+      segments.push(segment);
+    }
+  }
+  return segments.length && !segments[0].includes(':') ? segments.join('/') : undefined;
+}
+
+async function credentialFixtureImages(selection: CredentialFixtureSelection): Promise<Map<string, File>> {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(await selection.manifest.text());
+  } catch {
+    throw new Error(`无法读取 ${credentialFixtureManifest}，请检查 JSON 格式`);
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error(`${credentialFixtureManifest} 的根节点必须是对象`);
+  }
+  const { profile, certificates, employees, projects, otherMaterials } = manifest as Record<string, unknown>;
+  const records = [profile, ...[certificates, employees, projects, otherMaterials].flatMap(group => Array.isArray(group) ? group : [])];
+  const images = new Map<string, File>();
+  for (const record of records) {
+    if (!record || typeof record !== 'object' || !('images' in record) || !record.images || typeof record.images !== 'object') continue;
+    for (const group of Object.values(record.images)) {
+      if (!Array.isArray(group)) continue;
+      for (const image of group) {
+        const original = typeof image === 'string' ? image : typeof image?.path === 'string' ? image.path : '';
+        const path = credentialFixturePath(original);
+        const file = path ? selection.files.get(path) : undefined;
+        if (path && file) images.set(path, file);
+      }
+    }
+  }
+  return images;
+}
+
 const tabs: Array<{ id: CredentialTab; label: string }> = [
   { id: 'basic', label: '基本信息' },
   { id: 'intro', label: '公司介绍' },
@@ -141,6 +193,8 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [importConfirmOpen, setImportConfirmOpen] = useState(false);
+  const [fixtureSelection, setFixtureSelection] = useState<CredentialFixtureSelection>();
+  const fixtureInput = useRef<HTMLInputElement>(null);
 
   /** 首次进入时读取资信库快照。 */
   useEffect(() => {
@@ -197,13 +251,47 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
     }
   };
 
-  /** 选择测试目录并用其中的 JSON 和图片完整替换当前资信库。 */
-  const importTestData = async () => {
+  const selectFixtureFolder = (files: FileList | null) => {
+    if (!files?.length) return;
+    const selected = new Map<string, File>();
+    const name = files[0].webkitRelativePath.split('/')[0];
+    for (const file of Array.from(files)) {
+      const path = file.webkitRelativePath.slice(name.length + 1);
+      if (path) selected.set(path, file);
+    }
+    const manifest = selected.get(credentialFixtureManifest);
+    if (!manifest) {
+      showToast(`所选文件夹缺少 ${credentialFixtureManifest}`, 'error');
+      return;
+    }
+    setFixtureSelection({ name, manifest, files: selected });
+    setImportConfirmOpen(true);
+  };
+
+  const closeFixtureImport = () => {
     setImportConfirmOpen(false);
+    setFixtureSelection(undefined);
+  };
+
+  /** 用测试目录的 JSON 和图片完整替换当前资信库。 */
+  const importTestData = async () => {
+    if (busy !== null || (web && !fixtureSelection)) return;
+    if (!web) closeFixtureImport();
     setBusy('import-test-data');
     try {
-      const result = await window.yibiao.credentialLibrary.importTestData();
+      let uploadedFolder: { manifest: string; files: Record<string, string> } | undefined;
+      if (web && fixtureSelection) {
+        const images = await credentialFixtureImages(fixtureSelection);
+        const upload = (file: File) => window.yibiao.file.getPathForFile(file);
+        uploadedFolder = {
+          manifest: upload(fixtureSelection.manifest),
+          files: Object.fromEntries(Array.from(images, ([path, file]) => [path, upload(file)])),
+        };
+      }
+      const importFolder = window.yibiao.credentialLibrary.importTestData;
+      const result = await (uploadedFolder ? importFolder(uploadedFolder) : importFolder());
       if (!result) return;
+      closeFixtureImport();
       setSnapshot(result.snapshot);
       setProfile({ ...emptyCredentialProfile, ...result.snapshot.profile });
       setProfileStatus('');
@@ -792,7 +880,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
             <p>集中维护一家企业的资信数据和原始图片，所有资料均可按需选择录入。</p>
           </div>
           <div className="credential-library-summary">
-            {developerMode ? <button type="button" className="secondary-action" onClick={() => setImportConfirmOpen(true)} disabled={busy !== null}>{busy === 'import-test-data' ? '导入中...' : '导入测试数据'}</button> : null}
+            {developerMode ? <button type="button" className="secondary-action" onClick={() => web ? fixtureInput.current?.click() : setImportConfirmOpen(true)} disabled={loading || busy !== null}>{busy === 'import-test-data' ? '导入中...' : '导入测试数据'}</button> : null}
             <span>{profile.companyName || '未填写公司名称'}</span>
             <small>{snapshot?.employees.length || 0} 名员工 · {snapshot?.projects.length || 0} 项业绩 · {snapshot?.images.length || 0} 张图片</small>
           </div>
@@ -817,14 +905,29 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
         </div>
       </section>
 
+      {web && developerMode && (
+        <input
+          type="file"
+          ref={(input) => {
+            fixtureInput.current = input;
+            if (input) input.webkitdirectory = true;
+          }}
+          hidden
+          aria-label="选择资信库测试数据文件夹"
+          onChange={(event) => {
+            selectFixtureFolder(event.currentTarget.files);
+            event.currentTarget.value = '';
+          }}
+        />
+      )}
       <AppDialog
         open={importConfirmOpen}
-        onOpenChange={(open) => busy === null && setImportConfirmOpen(open)}
+        onOpenChange={(open) => { if (!open && busy === null) closeFixtureImport(); }}
         kicker="开发者工具"
-        title={web ? '导入内置示例？' : '完整替换当前资信库？'}
-        description={web ? '补充企业档案的空白字段，并在空分类中添加示例记录。' : '继续后请选择包含 credential-library.json 的测试数据文件夹。当前资信文本、记录和工作区原图将被完整替换。'}
+        title="完整替换当前资信库？"
+        description={web ? `将使用「${fixtureSelection?.name || ''}」中的测试数据完整替换当前资信文本、记录和工作区原图。` : '继续后请选择包含 credential-library.json 的测试数据文件夹。当前资信文本、记录和工作区原图将被完整替换。'}
         preventClose={busy !== null}
-        actions={<><button type="button" className="secondary-action" onClick={() => setImportConfirmOpen(false)} disabled={busy !== null}>取消</button><button type="button" className="danger-action" onClick={() => void importTestData()} disabled={busy !== null}>{web ? '导入内置示例' : '选择文件夹并导入'}</button></>}
+        actions={<><button type="button" className="secondary-action" onClick={closeFixtureImport} disabled={busy !== null}>取消</button><button type="button" className="danger-action" onClick={() => void importTestData()} disabled={busy !== null}>{busy === 'import-test-data' ? '正在导入…' : web ? '确认替换' : '选择文件夹并导入'}</button></>}
       />
 
       <AppDialog

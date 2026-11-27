@@ -1091,7 +1091,7 @@ static class TemplateFieldScanner
 
     static bool IsSimpleEmptyCell(Wp.TableCell cell, string text)
     {
-        if (text.Length > 0) return false;
+        if (text.Length > 0 || LegacyHorizontalMerges.IsContinuation(cell)) return false;
         if (cell.Elements<Wp.Table>().Any()
             || cell.Descendants<Wp.Drawing>().Any()
             || cell.Descendants<Wp.FieldChar>().Any()

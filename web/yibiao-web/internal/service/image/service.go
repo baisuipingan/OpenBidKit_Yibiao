@@ -11,6 +11,7 @@ package image
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -82,7 +83,9 @@ type Request struct {
 	Width  int
 	Height int
 	// StaticHTML renders user-supplied markup without scripts or network access.
-	StaticHTML bool
+	StaticHTML      bool
+	HTMLFrameSize   string
+	CheckHTMLLayout bool
 	// ImageSize overrides the configured size for a fixed layout frame.
 	ImageSize string
 	// Alt 替代文本
@@ -218,6 +221,8 @@ func (s *Service) Render(ctx context.Context, req Request) (*RenderedFigure, err
 			Scale:           2,
 			BackgroundColor: "#ffffff",
 			Static:          req.StaticHTML,
+			FrameSize:       req.HTMLFrameSize,
+			CheckLayout:     req.CheckHTMLLayout,
 		})
 		if err == nil {
 			data, width, height = img.Data, img.Width, img.Height
@@ -295,22 +300,33 @@ func (s *Service) GenerateForTool(
 	}
 
 	warning := ""
+	frame := ""
+	if args.Kind == GenerationHTML && inv.DocumentHTMLFigures {
+		frame = args.DocumentFrame()
+	}
 	res, err := s.Generate(ctx, Request{
 		Scope: storage.Scope{
 			TenantID:  inv.TenantID,
 			ProjectID: inv.ProjectID,
 		},
-		OwnerID:    inv.UserID,
-		TaskID:     inv.TaskID,
-		FigureID:   figureID,
-		Generation: args.Kind,
-		Prompt:     args.Prompt,
-		Code:       args.Code,
-		HTML:       args.HTML,
-		Width:      args.Width,
-		Alt:        args.Alt,
+		OwnerID:         inv.UserID,
+		TaskID:          inv.TaskID,
+		FigureID:        figureID,
+		Generation:      args.Kind,
+		Prompt:          args.Prompt,
+		Code:            args.Code,
+		HTML:            args.HTML,
+		Width:           args.Width,
+		Alt:             args.Alt,
+		StaticHTML:      frame != "",
+		HTMLFrameSize:   frame,
+		CheckHTMLLayout: frame != "" && inv.CheckHTMLFigureLayout,
 	})
 	if err != nil {
+		var layout *render.LayoutIssues
+		if errors.As(err, &layout) {
+			return "", "", &agenttool.ImageLayoutError{FigureID: figureID, Issues: layout.Issues}
+		}
 		return "", "", err
 	}
 

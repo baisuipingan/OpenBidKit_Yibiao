@@ -50,6 +50,7 @@ func (h *Agent) Register(g *echo.Group) {
 	g.POST("/agent/get-status", h.Status)
 	g.POST("/agent/monitor", h.Monitor)
 	g.POST("/agent/monitor-task", h.MonitorTask)
+	g.GET("/agent/monitor-task/:taskId/outputs/:assetId/download", h.DownloadMonitorTaskOutput)
 	g.POST("/developer-token-stats/get", h.TokenStats)
 	g.POST("/developer-token-stats/reset", h.ResetTokenStats)
 

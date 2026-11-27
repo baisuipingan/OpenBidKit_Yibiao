@@ -40,10 +40,7 @@ func TestSectionAdjustmentPreservesOriginalImageSequence(t *testing.T) {
 			}
 			// Unmarked stored sections can also contain legacy rendered figure blocks.
 			for _, saved := range []string{current, before} {
-				if !SectionHasOriginalImages(saved) {
-					t.Fatal("valid original images were not detected")
-				}
-				body, err := ReadSectionAdjustment(root, saved)
+				body, err := ReadSectionAdjustment(root, saved, nil)
 				if tc.wantErr {
 					if err == nil || !strings.Contains(err.Error(), "原方案图片") || body.Content != "" {
 						t.Fatalf("unexpected validation result: %+v, %v", body, err)
@@ -55,8 +52,5 @@ func TestSectionAdjustmentPreservesOriginalImageSequence(t *testing.T) {
 				}
 			}
 		})
-	}
-	if SectionHasOriginalImages(openxml.RestrictedBodyPrefix + figure(generated)) {
-		t.Fatal("generated image incorrectly marked as original")
 	}
 }

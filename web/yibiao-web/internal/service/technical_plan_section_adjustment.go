@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
+	"github.com/patrick/yibiao-web/internal/service/image"
+	"github.com/patrick/yibiao-web/internal/service/openxml"
+	"github.com/patrick/yibiao-web/internal/service/storage"
 	"github.com/patrick/yibiao-web/internal/store"
 )
 
@@ -97,13 +102,71 @@ AND ($3 = '' OR (extra #>> '{sectionAdjustmentTask,task_id}' = $3
 	return err
 }
 
-// ApplySectionAdjustment checks the source snapshot and updates only the target section.
-func (s *TechnicalPlanService) ApplySectionAdjustment(ctx context.Context, tenantID, projectID, taskID string, before SectionAdjustmentInput, body content.NormalizedSectionBody, task map[string]any) error {
+type SectionAdjustmentCandidate struct {
+	body    content.NormalizedSectionBody
+	figures map[string]*image.RenderedFigure
+}
+
+// PrepareSectionAdjustment validates the revised body before rendering referenced new figures.
+func PrepareSectionAdjustment(ctx context.Context, root *os.Root, current string, renderer *image.Service, scope storage.Scope, taskID string, kinds map[string]bool, limit int, checkHTMLLayout bool) (*SectionAdjustmentCandidate, error) {
+	manifest, err := content.ReadSectionAdjustmentFigures(root)
+	if err != nil {
+		return nil, err
+	}
+	inputs, err := documentFigureReferences(manifest)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]bool, len(inputs))
+	for ref := range inputs {
+		allowed[ref] = true
+	}
+	body, err := content.ReadSectionAdjustment(root, current, allowed)
+	if err != nil {
+		return nil, err
+	}
+	if len(inputs) == 0 {
+		return &SectionAdjustmentCandidate{body: body}, nil
+	}
+	used := make(map[string]bool, len(inputs))
+	for _, ref := range openxml.RestrictedBodyAssetReferences(body.Content) {
+		if allowed[ref] {
+			used[ref] = true
+		}
+	}
+	if len(used) != len(inputs) {
+		return nil, errors.New("小节配图清单包含正文未引用的新增配图")
+	}
+	names, figures, err := renderAdjustmentFigures(ctx, renderer, scope, taskID, inputs, kinds, limit, checkHTMLLayout)
+	if err != nil {
+		return nil, err
+	}
+	body.Content, err = openxml.RenameRestrictedBodyAssets(body.Content, names)
+	if err != nil {
+		return nil, err
+	}
+	return &SectionAdjustmentCandidate{body: body, figures: figures}, nil
+}
+
+// ApplySectionAdjustment commits the target section and its new asset records together.
+func (s *TechnicalPlanService) ApplySectionAdjustment(ctx context.Context, tenantID, projectID, owner, taskID string, before SectionAdjustmentInput, candidate *SectionAdjustmentCandidate, task map[string]any) error {
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	assets, removeNewObjects := s.artifacts.WithTrackedTx(tx)
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if tx.Rollback(cleanupCtx) == nil {
+			removeNewObjects(cleanupCtx)
+		}
+	}()
+	err = func() error {
 		if _, err := tx.Exec(ctx, `SELECT project_id FROM technical_plan_meta WHERE tenant_id = $1 AND project_id = $2 FOR UPDATE`, tid, pid); err != nil {
 			return err
 		}
@@ -139,9 +202,11 @@ func (s *TechnicalPlanService) ApplySectionAdjustment(ctx context.Context, tenan
 			state.TenderFile.OriginalContentHash != before.plan.TenderFile.OriginalContentHash ||
 			state.SelectedSectionID != before.plan.SelectedSectionID ||
 			!reflect.DeepEqual(state.GlobalFacts, before.plan.GlobalFacts) ||
+			(len(candidate.figures) > 0 && !reflect.DeepEqual(state.ContentGenerationOptions, before.plan.ContentGenerationOptions)) ||
 			!reflect.DeepEqual(state.ContentGenerationTask, before.plan.ContentGenerationTask) {
 			return ErrSectionAdjustmentStale
 		}
+		body := candidate.body
 		if err := q.UpdateOutlineNodeContent(ctx, store.UpdateOutlineNodeContentParams{ProjectID: pid, NodeID: nodeID, Content: body.Content}); err != nil {
 			return err
 		}
@@ -156,12 +221,25 @@ func (s *TechnicalPlanService) ApplySectionAdjustment(ctx context.Context, tenan
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 UPDATE technical_plan_meta
 SET extra = jsonb_set(jsonb_set(extra, '{sectionAdjustmentTask}', $3::jsonb, true),
   '{contentGenerationSections}', COALESCE(extra->'contentGenerationSections','{}'::jsonb) || jsonb_build_object($4::text,$5::jsonb), true),
   updated_at = now()
-WHERE tenant_id = $1 AND project_id = $2`, tid, pid, taskJSON, before.ID, section)
+WHERE tenant_id = $1 AND project_id = $2`, tid, pid, taskJSON, before.ID, section); err != nil {
+			return err
+		}
+		scope := storage.Scope{TenantID: tenantID, ProjectID: projectID}
+		return saveAdjustmentFigures(ctx, assets, scope, owner, taskID, candidate.figures)
+	}()
+	if err != nil {
 		return err
-	})
+	}
+	err = tx.Commit(ctx)
+	if errors.Is(err, pgx.ErrTxCommitRollback) {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		removeNewObjects(cleanupCtx)
+	}
+	return err
 }

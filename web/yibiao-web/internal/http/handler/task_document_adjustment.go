@@ -29,6 +29,23 @@ func (t *Task) SetDocumentAdjustmentImages(images *image.Service) {
 	t.documentAdjustmentImages = images
 }
 
+func (t *Task) prepareAdjustmentFigures(files map[string][]byte, options map[string]any) (map[string]bool, int, bool) {
+	kinds := make(map[string]bool)
+	for kind, key := range map[string]string{
+		image.GenerationMermaid: "useMermaidImages", image.GenerationHTML: "useHtmlImages", image.GenerationAI: "useAiImages",
+	} {
+		if enabled, _ := options[key].(bool); enabled {
+			kinds[kind] = true
+		}
+	}
+	limit := mapInt(options, "imageQuantity")
+	checkHTMLLayout, _ := options["htmlImageOptimization"].(bool)
+	if t.documentAdjustmentImages != nil && limit > 0 && len(kinds) > 0 {
+		files[content.AdjustmentFigureKindsFile], _ = json.Marshal(map[string]any{"kinds": kinds, "limit": limit})
+	}
+	return kinds, limit, checkHTMLLayout
+}
+
 const documentExportRepairRequirement = service.DocumentAdjustmentExportPrompt
 
 type documentAdjustmentRequest struct {
@@ -219,24 +236,7 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 		return nil, httpx.Internal(err)
 	}
 	files := service.BuildGlobalFactsPrepareContent(state)
-	figureKinds := make(map[string]bool)
-	for kind, key := range map[string]string{
-		image.GenerationMermaid: "useMermaidImages", image.GenerationHTML: "useHtmlImages", image.GenerationAI: "useAiImages",
-	} {
-		if enabled, _ := state.ContentGenerationOptions[key].(bool); enabled {
-			figureKinds[kind] = true
-		}
-	}
-	figureLimit := 0
-	switch count := state.ContentGenerationOptions["imageQuantity"].(type) {
-	case int32:
-		figureLimit = int(count)
-	case float64:
-		figureLimit = int(count)
-	}
-	if t.documentAdjustmentImages != nil && figureLimit > 0 && len(figureKinds) > 0 {
-		files["figure-kinds.json"], _ = json.Marshal(map[string]any{"kinds": figureKinds, "limit": figureLimit})
-	}
+	figureKinds, figureLimit, checkHTMLFigureLayout := t.prepareAdjustmentFigures(files, state.ContentGenerationOptions)
 	for name, data := range sectionFiles {
 		files[name] = data
 	}
@@ -250,7 +250,7 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 		return nil, httpx.Internal(err)
 	}
 	files[globalfacts.CurrentFactsFile] = facts
-	if len(req.SectionIDs) == 0 {
+	if len(req.SectionIDs) == 0 && !service.DocumentBusinessReviewPending(state) {
 		businessFields, err := t.tpSvc.DocumentBusinessFields(ctx, tenant, project, state)
 		if err != nil {
 			return nil, httpx.Internal(err)
@@ -309,14 +309,14 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 				defer root.Close()
 				mu.Lock()
 				defer mu.Unlock()
-				candidate, validationErr = service.PrepareDocumentAdjustment(root, state, original, req.SectionIDs, nil)
+				candidate, validationErr = service.PrepareDocumentAdjustment(root, state, original, req.SectionIDs, failure != nil)
 				if validationErr != nil {
 					return validationErr
 				}
 				if len(candidate.FigureInputs) > 0 {
 					phase("verifying", 45, "正在生成调整后的正文配图")
 					projectScope := storage.Scope{TenantID: tenant, ProjectID: project}
-					validationErr = service.RenderDocumentFigures(runCtx, t.documentAdjustmentImages, projectScope, taskID, candidate, figureKinds, figureLimit)
+					validationErr = service.RenderDocumentFigures(runCtx, t.documentAdjustmentImages, projectScope, taskID, candidate, figureKinds, figureLimit, checkHTMLFigureLayout)
 					if validationErr != nil {
 						return validationErr
 					}

@@ -5,20 +5,26 @@ ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0-noble
 ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/runtime:10.0-noble
 ARG APP_VERSION=0.1.0-web
 
-FROM ${NODE_IMAGE} AS frontend-build
-ARG APP_VERSION
+FROM ${NODE_IMAGE} AS frontend-dependencies
 WORKDIR /src/client
 COPY client/package.json client/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY client/patches ./patches
 RUN ./node_modules/.bin/patch-package --error-on-fail --error-on-warn
+
+FROM frontend-dependencies AS word-layout-build
+COPY client/electron/shared ./electron/shared
+COPY client/electron/utils/wordCount.cjs ./electron/utils/wordCount.cjs
+COPY client/scripts/build-web-layout.mjs ./scripts/build-web-layout.mjs
+RUN node scripts/build-web-layout.mjs /tmp/yibiao-word-layout.js
+
+FROM frontend-dependencies AS frontend-build
+ARG APP_VERSION
 COPY client/index.html client/tsconfig.json client/vite.web.config.ts ./
 COPY client/src ./src
 COPY client/assets ./assets
 COPY client/electron/shared ./electron/shared
 COPY client/electron/utils/wordCount.cjs ./electron/utils/wordCount.cjs
-COPY client/scripts/build-web-layout.mjs ./scripts/build-web-layout.mjs
-RUN node scripts/build-web-layout.mjs /tmp/yibiao-word-layout.js
 COPY client/electron/resources/content-generation/正文模板.html ./electron/resources/content-generation/正文模板.html
 RUN APP_VERSION="$APP_VERSION" ./node_modules/.bin/vite build --config vite.web.config.ts
 
@@ -84,10 +90,10 @@ RUN npm ci --omit=dev --no-audit --no-fund \
     && ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
     && apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=frontend-build /src/client/node_modules/mermaid/dist/mermaid.min.js /opt/yibiao/mermaid.min.js
+COPY --from=frontend-dependencies /src/client/node_modules/mermaid/dist/mermaid.min.js /opt/yibiao/mermaid.min.js
 COPY yibiao-web/sidecars/render/src ./src
 COPY client/electron/shared/chrome ./src/chrome
-COPY --from=frontend-build /tmp/yibiao-word-layout.js ./src/word-layout.js
+COPY --from=word-layout-build /tmp/yibiao-word-layout.js ./src/word-layout.js
 COPY --chmod=755 yibiao-web/deploy/entrypoint.web.sh /usr/local/bin/yibiao-entrypoint
 USER node
 ENTRYPOINT ["/usr/local/bin/yibiao-entrypoint", "sidecar"]

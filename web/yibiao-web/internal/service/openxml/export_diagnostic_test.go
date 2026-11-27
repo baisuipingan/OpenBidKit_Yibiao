@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -23,13 +24,24 @@ func TestExportDiagnosticAllowlist(t *testing.T) {
 		"export_format":     map[string]any{"api_key": "private-credential"},
 		"output":            "/private/output.docx",
 	}
+	tocEntries := make([]any, 55)
+	for i := range tocEntries {
+		tocEntries[i] = map[string]any{"bookmark": fmt.Sprintf("_Toc%d", 900-i), "afterToc": i%2 == 1}
+	}
 	result := &Result{
-		Error: "failure at /private/temp/staged-file.docx", ErrorKind: "environment", Output: "/private/output.docx",
+		Error: "failure at /private/temp/staged-file.docx", ErrorKind: "environment",
+		Output: map[string]any{
+			"toc":      map[string]any{"entries": tocEntries},
+			"pageRefs": map[string]any{"missingCount": float64(2)},
+		},
 		Raw: json.RawMessage(`{"path":"/private/result.json","secret":"private-credential"}`),
 	}
 	opts := ExecuteOptions{
-		Files:           map[string]string{"template.docx": "/private/input.docx"},
-		JobFiles:        map[string]string{"asset.png": "/private/image.png"},
+		Files: map[string]string{
+			"template.docx":  "/private/input.docx",
+			"../secret.docx": "/private/must-not-be-copied.docx",
+		},
+		JobFiles:        map[string]string{"assets/figure.png": "/private/image.png"},
 		CollectJobFiles: map[string]string{"document.docx": "/private/output.docx"},
 	}
 	info := describeExportFailure("render-restricted-html-docx", "test-job", "result", request, opts, result)
@@ -40,13 +52,50 @@ func TestExportDiagnosticAllowlist(t *testing.T) {
 	if strings.Contains(string(raw), "private") {
 		t.Fatalf("converter diagnostic includes data outside its allowlist: %s", raw)
 	}
-	if info.Action != "render-restricted-html-docx" || !info.Request.BusinessTemplate ||
-		info.Request.StagedJobFiles != 1 || info.Request.WorkspaceFiles != 1 || info.Request.ExpectedOutputs != 1 ||
-		info.Request.HTMLBytes == 0 || !info.Result.Received || info.Result.OK || info.Result.ErrorKind != "environment" {
+	if info.Action != "render-restricted-html-docx" || !info.Request.BusinessTemplate || !info.Request.MeasureTOC ||
+		info.Request.StagedJobFiles != 1 || info.Request.WorkspaceFiles != 2 || info.Request.ExpectedOutputs != 1 ||
+		info.Request.HTMLBytes == 0 || info.Request.PageNumbers != 55 || !info.Request.TruncatedTOC ||
+		len(info.Request.PageNumberFields) != 50 || info.Request.PageNumberFields[0].Bookmark != "_Toc846" ||
+		!info.Result.Received || info.Result.OK || info.Result.ErrorKind != "environment" ||
+		info.Result.PageRefsMissingCount == nil || *info.Result.PageRefsMissingCount != 2 ||
+		!reflect.DeepEqual(info.Files.WorkspaceInputs, []string{"template.docx"}) ||
+		!reflect.DeepEqual(info.Files.JobInputs, []string{"assets/figure.png"}) ||
+		!reflect.DeepEqual(info.Files.Outputs, []string{"document.docx"}) {
 		t.Fatalf("incorrect converter diagnostic: %+v", info)
 	}
+
+	pageRequest := map[string]any{
+		"page_numbers":      map[string]string{"_Toc20": "4", "external-bookmark": "9", "_Toc10": "no-page"},
+		"page_refs":         map[string]string{"_YbPS00112233445566778899aabbccddeeff": "3", "_YbPEffeeddccbbaa99887766554433221100": "7", "_YbP18": "6", "caller-bookmark": "7"},
+		"flatten_page_refs": true,
+	}
+	pageInfo := describeExportFailure("fill-toc-page-numbers", "pages-job", "result", pageRequest, ExecuteOptions{}, result)
+	if !reflect.DeepEqual(pageInfo.Request.PageNumberFields, []ExportDiagnosticPageField{{Bookmark: "_Toc20", Page: "4"}}) ||
+		!reflect.DeepEqual(pageInfo.Request.PageRefFields, []ExportDiagnosticPageField{
+			{Bookmark: "_YbPEffeeddccbbaa99887766554433221100", Page: "7"},
+			{Bookmark: "_YbPS00112233445566778899aabbccddeeff", Page: "3"},
+		}) {
+		t.Fatalf("page diagnostics included a non-generated bookmark or non-numeric page: %+v", pageInfo.Request)
+	}
+
 	if info := describeExportFailure("unapproved", "test-job", "result", request, opts, result); info != nil {
 		t.Fatalf("unexpected diagnostic for unrelated action: %+v", info)
+	}
+}
+
+func TestExportDiagnosticFileTypesAndMissingInputs(t *testing.T) {
+	root := t.TempDir()
+	good := filepath.Join(root, "source.docx")
+	if err := os.WriteFile(good, []byte("synthetic docx bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := describeExportFailure("fill-toc-page-numbers", "test-job", "prepare", map[string]any{}, ExecuteOptions{
+		JobFiles: map[string]string{"source.docx": good, "missing.png": filepath.Join(root, "missing.png")},
+	}, nil)
+	if info.Request.InputFileBytes != int64(len("synthetic docx bytes")) ||
+		info.Request.InputFileTypes["docx"] != 1 || info.Request.InputFileTypes["png"] != 1 ||
+		!reflect.DeepEqual(info.Request.MissingInputFiles, []string{"missing.png"}) {
+		t.Fatalf("incorrect staged input diagnostics: %+v", info.Request)
 	}
 }
 

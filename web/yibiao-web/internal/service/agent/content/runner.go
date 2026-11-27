@@ -17,6 +17,7 @@ import (
 
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
+	"github.com/patrick/yibiao-web/internal/service/imageplan"
 	"github.com/patrick/yibiao-web/internal/service/storage"
 	"github.com/patrick/yibiao-web/internal/service/textutil"
 )
@@ -52,6 +53,7 @@ type Section struct {
 	// 为什么要给参考素材：让 Agent 有"本单位真实做过什么"的依据，
 	// 而不是全靠编 —— 这是知识库存在的全部意义。
 	KnowledgeRefs []KnowledgeRef `json:"knowledgeRefs,omitempty"`
+	TablePlan     string         `json:"-"`
 }
 
 // KnowledgeRef 是一条知识库参考素材。
@@ -122,12 +124,14 @@ type StartOptions struct {
 	// RestorationSections covers all technical outline leaves for the original plan.
 	RestorationSections []Section
 	// GlobalFacts 全局事实（人员、金额、型号等，保证全文一致）
-	GlobalFacts string
+	GlobalFacts     string
+	GlobalFactsMode string
 	// MinWords 全文字数下限（0 表示不限）
 	MinWords int
 	// ImagePlan 配图编排结果（格式化文本），空表示不配图
-	ImagePlan        string
-	TableRequirement string
+	ImagePlan             string
+	CheckHTMLFigureLayout bool
+	TableRequirement      string
 
 	// Resume 恢复参数（nil 表示全新任务）。
 	//
@@ -135,11 +139,17 @@ type StartOptions struct {
 	// 不依赖 sidecar 会话（重启后已失效），只看磁盘上的 manifest。
 	Resume *ResumeState
 
+	Planning   *PlanningOptions
+	OnPlanning func(context.Context, string, int, map[string]SectionPlanState, *imageplan.Plan, string) error
+
 	OnEvent func(agent.TaskEvent)
 	// OnProgress 工作区小节进度回调（增量，可在整任务完成前多次触发）。
-	OnProgress func(ProgressSnapshot)
-	OnPaused   func(context.Context, ProgressSnapshot) error
-	OnLayout   func(context.Context, string, ProgressSnapshot) error
+	OnProgress     func(ProgressSnapshot)
+	OnPaused       func(context.Context, ProgressSnapshot) error
+	OnWordRepair   func(context.Context, string, ProgressSnapshot) error
+	OnAudit        func(context.Context, string, ProgressSnapshot) error
+	OnTableCleanup func(context.Context, string, ProgressSnapshot) error
+	OnLayout       func(context.Context, string, ProgressSnapshot) error
 	// Ready closes when the caller has stored the initial task state.
 	Ready <-chan struct{}
 }
@@ -209,7 +219,7 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		originalHash = storage.HashBytes(opts.OriginalPlan)
 		originalRanges = formatOriginalPlanRanges(opts.OriginalPlan, restorationSections)
 	}
-	prompt := BuildPrompt(PromptOptions{
+	promptOptions := PromptOptions{
 		BodyFormat:        format,
 		SectionFiles:      sectionFiles,
 		TenderFile:        "tender.md",
@@ -219,12 +229,13 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		HasKnowledge:      knowledge.FileHashes[KnowledgeCatalogFile] != "",
 		Sections:          pending,
 		GlobalFacts:       opts.GlobalFacts,
+		GlobalFactsMode:   opts.GlobalFactsMode,
 		MinWords:          opts.MinWords,
 		ImagePlan:         opts.ImagePlan,
 		TableRequirement:  opts.TableRequirement,
 		// 恢复时告诉 Agent 哪些已经完成，让它跳过
 		CompletedSections: completedSectionList(opts.Resume),
-	})
+	}
 
 	// 预置清单文件，让 Agent 有明确的进度记录位置。
 	//
@@ -349,8 +360,22 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		var stats *OriginalRestorationStats
 		var materialFiles []string
 		include := []string{ManifestFile}
+		var assetNames map[string]string
+		scope := storage.Scope{TenantID: opts.TenantID, ProjectID: opts.ProjectID}
 		if !hasOriginalImages || succeeded {
 			include = append(include, SectionsDir+"/**")
+		} else if saved := restoration.Load(); saved != nil {
+			if err := VerifyOriginalImageAssets(cctx, r.artifacts, scope, opts.OriginalPlan); err == nil {
+				files, err := retainPartialOriginalImageSections(workspaceDir, opts.Sections, format, saved)
+				if err == nil {
+					include = files
+					assetNames = map[string]string{partialOriginalImageManifest: ManifestFile}
+				} else {
+					r.log.Warn("保留通过原图校验的正文小节失败", "task_id", taskID, "error", err)
+				}
+			} else {
+				r.log.Warn("生成失败后的原方案图片校验未通过", "task_id", taskID, "error", err)
+			}
 		}
 		if saved := restoration.Load(); saved != nil {
 			root, err := os.OpenRoot(workspaceDir)
@@ -372,13 +397,11 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			include = append(include, materialFiles...)
 			stats = &saved.Stats
 		}
-		result, err := r.artifacts.CommitWorkspace(cctx, storage.Scope{
-			TenantID:  opts.TenantID,
-			ProjectID: opts.ProjectID,
-		}, opts.OwnerID, workspaceDir, artifact.CommitRules{
+		result, err := r.artifacts.CommitWorkspace(cctx, scope, opts.OwnerID, workspaceDir, artifact.CommitRules{
 			TaskID:        taskID,
 			Kind:          artifact.KindContent,
 			Include:       include,
+			AssetNames:    assetNames,
 			MaxTotalBytes: 100 << 20,
 			Source:        "agent",
 		})
@@ -413,6 +436,13 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 	}
 
 	const generateStageID = "generate-content"
+	preparers := make(map[string]agent.StagePreparer)
+	var planned atomic.Bool
+	planned.Store(true)
+	stages, err = addContentPlanning(opts, pending, prepareContent, stages, validators, preparers, generateStageID, promptOptions, &planned)
+	if err != nil {
+		return nil, err
+	}
 	if hasOriginalImages {
 		validators[generateStageID] = func(ctx context.Context, workspace string) error {
 			if err := ctx.Err(); err != nil {
@@ -429,34 +459,54 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			return err
 		}
 	}
-	if len(pending) > 0 || opts.OnLayout == nil {
+	phases := []struct {
+		id  string
+		run func(context.Context, string, ProgressSnapshot) error
+	}{
+		{"word-adjusting", opts.OnWordRepair},
+		{"auditing", opts.OnAudit},
+		{"table-cleaning", opts.OnTableCleanup},
+		{"layout-checking", opts.OnLayout},
+	}
+	if len(pending) > 0 || opts.OnLayout == nil && opts.OnWordRepair == nil && opts.OnAudit == nil && opts.OnTableCleanup == nil {
 		stages = append(stages, agent.Stage{
-			ID: generateStageID, Prompt: prompt,
+			ID: generateStageID, Prompt: BuildPrompt(promptOptions),
 			Tools:      append([]string{"read", "write", "edit", "bash", "grep", "ls", "find"}, toolNames(opts.ToolDecls)...),
 			OutputFile: ManifestFile, MaxRetries: 1,
 		})
 	}
-	if opts.OnLayout != nil {
-		const stage = "layout-checking"
-		stages = append(stages, agent.Stage{ID: stage, SkipPrompt: true})
-		validators[stage] = func(ctx context.Context, workspace string) error {
-			if opts.Ready != nil {
-				select {
-				case <-opts.Ready:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
+	snapshotForPostprocess := func(ctx context.Context, workspace string) (ProgressSnapshot, error) {
+		if opts.Ready != nil {
+			select {
+			case <-opts.Ready:
+			case <-ctx.Done():
+				return ProgressSnapshot{}, ctx.Err()
 			}
-			stopProgress()
-			snapshot := snapshotProgress(filepath.Base(workspace), workspace, opts.Sections, format, filterProgress)
-			if snapshot.DoneCount != snapshot.TotalCount {
-				return fmt.Errorf("正文尚未完成：%d/%d 节", snapshot.DoneCount, snapshot.TotalCount)
+		}
+		stopProgress()
+		snapshot := snapshotProgress(filepath.Base(workspace), workspace, opts.Sections, format, filterProgress)
+		if snapshot.DoneCount != snapshot.TotalCount {
+			return ProgressSnapshot{}, fmt.Errorf("正文尚未完成：%d/%d 节", snapshot.DoneCount, snapshot.TotalCount)
+		}
+		return snapshot, nil
+	}
+	first := true
+	for _, phase := range phases {
+		if phase.run == nil {
+			continue
+		}
+		initial := first
+		first = false
+		stages = append(stages, agent.Stage{ID: phase.id, SkipPrompt: true})
+		validators[phase.id] = func(ctx context.Context, workspace string) error {
+			snapshot, err := snapshotForPostprocess(ctx, workspace)
+			if err != nil {
+				return err
 			}
-			// Publish the final writing snapshot before entering the measurement phase.
-			if opts.OnProgress != nil {
+			if opts.OnProgress != nil && initial {
 				opts.OnProgress(snapshot)
 			}
-			return opts.OnLayout(ctx, workspace, snapshot)
+			return phase.run(ctx, workspace, snapshot)
 		}
 	}
 	handle, err := r.agentSvc.StartTask(ctx, agent.TaskSpec{
@@ -469,8 +519,11 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		WorkspaceInstructions: BuildWorkspaceInstructions(opts.ToolDecls, opts.MinWords),
 		ActiveTools:           []string{"read", "write", "edit", "bash", "grep", "ls", "find"},
 		CustomTools:           opts.ToolDecls,
+		DocumentHTMLFigures:   format == BodyFormatHTML,
+		CheckHTMLFigureLayout: opts.CheckHTMLFigureLayout,
 		Stages:                stages,
 		StageValidators:       validators,
+		StagePreparers:        preparers,
 		Timeout:               2 * time.Hour,
 		PrepareFiles:          map[string]string{"tender.md": opts.TenderMarkdownPath},
 		PrepareContent:        prepareContent,
@@ -487,7 +540,7 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			waitReady()
 			progressMu.Lock()
 			defer progressMu.Unlock()
-			if !finished {
+			if !finished && planned.Load() {
 				opts.OnProgress(snapshot)
 			}
 		})

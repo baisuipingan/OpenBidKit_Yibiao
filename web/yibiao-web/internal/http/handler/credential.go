@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
+	"github.com/patrick/yibiao-web/internal/service/settings"
 	"github.com/patrick/yibiao-web/internal/service/storage"
 	"github.com/patrick/yibiao-web/internal/service/upload"
 	"github.com/patrick/yibiao-web/internal/store"
@@ -26,14 +28,15 @@ import (
 
 // Credential 处理租户级资信库。
 type Credential struct {
-	pool    *pgxpool.Pool
-	q       *store.Queries
-	uploads *upload.Service
-	assets  *artifact.Service
+	pool     *pgxpool.Pool
+	q        *store.Queries
+	uploads  *upload.Service
+	assets   *artifact.Service
+	settings *settings.Service
 }
 
-func NewCredential(pool *pgxpool.Pool, uploads *upload.Service, assets *artifact.Service) *Credential {
-	return &Credential{pool: pool, q: store.New(pool), uploads: uploads, assets: assets}
+func NewCredential(pool *pgxpool.Pool, uploads *upload.Service, assets *artifact.Service, settingsSvc *settings.Service) *Credential {
+	return &Credential{pool: pool, q: store.New(pool), uploads: uploads, assets: assets, settings: settingsSvc}
 }
 
 type credentialKind struct {
@@ -165,7 +168,15 @@ func (c *Credential) mutate(e echo.Context, operation func(credentialWrite) erro
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
+	assets, cleanup := c.assets.WithTrackedTx(tx)
+	commitRolledBack := false
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if tx.Rollback(cleanupCtx) == nil || commitRolledBack {
+			cleanup(cleanupCtx)
+		}
+	}()
 
 	// Lock the profile row for all credential writes, including first-time inserts.
 	if _, err := tx.Exec(ctx, "INSERT INTO credential_profiles (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO NOTHING", tenantID); err != nil {
@@ -174,7 +185,7 @@ func (c *Credential) mutate(e echo.Context, operation func(credentialWrite) erro
 	if _, err := tx.Exec(ctx, "SELECT 1 FROM credential_profiles WHERE tenant_id = $1 FOR UPDATE", tenantID); err != nil {
 		return nil, err
 	}
-	write := credentialWrite{ctx, tx, c.q.WithTx(tx), c.assets.WithTx(tx), requestUploadOwner(e), tenantID}
+	write := credentialWrite{ctx, tx, c.q.WithTx(tx), assets, requestUploadOwner(e), tenantID}
 	if err := operation(write); err != nil {
 		return nil, err
 	}
@@ -183,6 +194,7 @@ func (c *Credential) mutate(e echo.Context, operation func(credentialWrite) erro
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
+		commitRolledBack = errors.Is(err, pgx.ErrTxCommitRollback)
 		return nil, err
 	}
 	return snapshot, nil
@@ -325,6 +337,7 @@ var credentialFields = map[string]string{
 type credentialUpload struct {
 	credentialNewImage
 	filePath string
+	name     string
 	mime     string
 	size     int64
 }
@@ -336,30 +349,40 @@ func (c *Credential) prepareImages(owner upload.Owner, ownerType string, input [
 		if !slices.Contains(fields, image.FieldKey) {
 			return nil, httpx.BadRequest("资信图片栏目无效")
 		}
-		filePath, err := c.uploads.Resolve(owner, image.FilePath)
+		source, err := c.resolveImageUpload(owner, image.FilePath)
 		if err != nil {
-			return nil, httpx.BadRequest(err.Error())
+			return nil, err
 		}
-		file, err := os.Open(filePath)
-		if err != nil {
-			return nil, httpx.BadRequest("无法读取上传的图片")
-		}
-		info, statErr := file.Stat()
-		var header [512]byte
-		length, readErr := io.ReadFull(file, header[:])
-		file.Close()
-		if statErr != nil || (readErr != nil && !errors.Is(readErr, io.ErrUnexpectedEOF)) {
-			return nil, httpx.BadRequest("无法读取上传的图片")
-		}
-		mime := http.DetectContentType(header[:length])
-		switch mime {
-		case "image/png", "image/jpeg", "image/webp", "image/bmp", "image/gif":
-		default:
-			return nil, httpx.BadRequest("仅支持 PNG、JPG、WebP、BMP 和 GIF 图片")
-		}
-		images = append(images, credentialUpload{image, filePath, mime, info.Size()})
+		image.CustomName = strings.TrimSpace(image.CustomName)
+		source.credentialNewImage = image
+		images = append(images, source)
 	}
 	return images, nil
+}
+
+func (c *Credential) resolveImageUpload(owner upload.Owner, uploadPath string) (credentialUpload, error) {
+	filePath, err := c.uploads.Resolve(owner, uploadPath)
+	if err != nil {
+		return credentialUpload{}, httpx.BadRequest(err.Error())
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		return credentialUpload{}, httpx.BadRequest("无法读取上传的图片")
+	}
+	defer file.Close()
+	info, statErr := file.Stat()
+	var header [512]byte
+	length, readErr := io.ReadFull(file, header[:])
+	if statErr != nil || (readErr != nil && !errors.Is(readErr, io.ErrUnexpectedEOF)) {
+		return credentialUpload{}, httpx.BadRequest("无法读取上传的图片")
+	}
+	mime := http.DetectContentType(header[:length])
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp", "image/bmp", "image/gif":
+		return credentialUpload{filePath: filePath, name: filepath.Base(filePath), mime: mime, size: info.Size()}, nil
+	default:
+		return credentialUpload{}, httpx.BadRequest("仅支持 PNG、JPG、WebP、BMP 和 GIF 图片")
+	}
 }
 
 func (w credentialWrite) saveImages(ownerType, ownerID string, images []credentialUpload) error {
@@ -368,7 +391,7 @@ func (w credentialWrite) saveImages(ownerType, ownerID string, images []credenti
 		if err != nil {
 			return err
 		}
-		name := filepath.Base(image.filePath)
+		name := image.name
 		asset, err := w.assets.Put(w.ctx, artifact.PutRequest{
 			Scope:    storage.Scope{TenantID: w.owner.TenantID},
 			OwnerID:  w.owner.UserID,
@@ -384,7 +407,7 @@ func (w credentialWrite) saveImages(ownerType, ownerID string, images []credenti
 		}
 		data, err := json.Marshal(map[string]string{
 			"ownerType": ownerType, "ownerId": ownerID, "fieldKey": image.FieldKey,
-			"originalName": name, "customName": strings.TrimSpace(image.CustomName), "assetId": asset.ID,
+			"originalName": name, "customName": image.CustomName, "assetId": asset.ID,
 		})
 		if err != nil {
 			return err
@@ -486,68 +509,4 @@ func credentialResponse(e echo.Context, snapshot *credentialSnapshot, err error,
 		return httpx.OK(e, map[string]any{"snapshot": snapshot, "fileDeleteFailures": []string{}})
 	}
 	return httpx.OK(e, snapshot)
-}
-
-func (c *Credential) ImportTestData(e echo.Context) error {
-	samples := map[string]map[string]string{
-		"certificate": {"name": "建筑工程施工总承包一级", "number": "D111000000", "validityMode": "range", "validFrom": "2020-01-01", "validTo": "2030-01-01"},
-		"employee":    {"name": "李示例", "position": "项目经理", "professionalTitle": "一级建造师（建筑工程）", "idNumber": "110101199001010000", "phone": "13800000000"},
-		"project":     {"projectName": "示例产业园一期工程", "customerName": "示例投资有限公司", "contractAmount": "12800万元", "startDate": "2021-03", "endDate": "2023-06", "introduction": "总建筑面积 8.6 万平方米，含 4 栋厂房及配套设施。"},
-	}
-	counts := map[string]int{"certificates": 0, "employees": 0, "projects": 0, "otherMaterials": 0, "images": 0}
-	countKeys := map[string]string{"certificate": "certificates", "employee": "employees", "project": "projects"}
-	snapshot, err := c.mutate(e, func(write credentialWrite) error {
-		profile, err := write.q.GetCredentialProfile(write.ctx, write.tenantID)
-		if err != nil {
-			return err
-		}
-		var current map[string]any
-		if err := json.Unmarshal(profile.Data, &current); err != nil {
-			return err
-		}
-		defaults := map[string]string{
-			"companyName": "示例建设集团有限公司", "unifiedSocialCreditCode": "91110000000000000X",
-			"legalRepresentative": "张示例", "registeredCapital": "5000万元",
-			"address": "示例省示例市示例区示例路 1 号", "phone": "010-00000000", "email": "demo@example.com",
-			"businessScope": "房屋建筑工程施工总承包；市政公用工程施工；工程技术咨询。",
-			"industry":      "建筑工程", "companyType": "有限责任公司",
-		}
-		if current == nil {
-			current = map[string]any{}
-		}
-		for key, value := range defaults {
-			if existing, _ := current[key].(string); existing == "" {
-				current[key] = value
-			}
-		}
-		raw, err := json.Marshal(current)
-		if err != nil {
-			return err
-		}
-		if err := write.q.UpdateCredentialProfile(write.ctx, store.UpdateCredentialProfileParams{TenantID: write.tenantID, Data: raw}); err != nil {
-			return err
-		}
-		for kind, sample := range samples {
-			items, err := write.q.ListCredentialItems(write.ctx, store.ListCredentialItemsParams{TenantID: write.tenantID, Kind: kind})
-			if err != nil {
-				return err
-			}
-			if len(items) != 0 {
-				continue
-			}
-			data, err := json.Marshal(sample)
-			if err != nil {
-				return err
-			}
-			if _, err := write.createItem(kind, data); err != nil {
-				return err
-			}
-			counts[countKeys[kind]]++
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return httpx.OK(e, map[string]any{"snapshot": snapshot, "counts": counts, "fileDeleteFailures": []string{}})
 }

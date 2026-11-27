@@ -283,7 +283,7 @@ POST /api/ai/chat
 | `saveOtherMaterial` / `deleteOtherMaterial` | 同上模式 | P1 |
 | `deleteImage` | `POST /api/credential-library/delete-image` | P1 |
 | `addProfileImages` | `POST /api/credential-library/add-profile-images` | P1 | **改 multipart 上传** |
-| `importTestData` | — | 砍 | 测试数据 |
+| `importTestData` | `POST /api/credential-library/import-test-data` | 开发者工具 | 浏览器选择测试资料文件夹，确认后上传清单和引用的原图并替换资信库 |
 
 **`addProfileImages` 改造**：桌面版传本地路径数组。Web 版：
 

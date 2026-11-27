@@ -12,7 +12,8 @@
  *
  * 接口：
  *   POST /render/mermaid  { code, width?, theme? }  → { png: base64, width, height }
- *   POST /render/html     { html, width, height? }  → { png: base64, width, height }
+ *   POST /render/html     { html, width?, height?, frameSize?, checkLayout? }
+ *                         → { png?: base64, width, height, layoutIssues?: string[] }
  *   GET  /health
  */
 
@@ -28,6 +29,11 @@ const INTERNAL_TOKEN = process.env.AGENT_INTERNAL_TOKEN || '';
 // Mermaid 脚本路径（从 client 的 node_modules 读）
 const MERMAID_SCRIPT =
   process.env.MERMAID_SCRIPT || '/workspace/client/node_modules/mermaid/dist/mermaid.min.js';
+const HTML_FRAME_WIDTH = 1240;
+const HTML_FRAME_HEIGHTS = Object.freeze({ square: 1240, wide: 827, tall: 1653, panorama: 698 });
+const HTML_FRAME_PADDING = 40;
+const HTML_MIN_FONT_SIZE = 24;
+const HTML_LAYOUT_ISSUE_LIMIT = 12;
 
 /** 浏览器实例：全局复用，避免每次渲染都启动 */
 let browser = null;
@@ -285,6 +291,186 @@ async function renderHTML(html, opts = {}) {
   }
 }
 
+// The fixed canvas follows the desktop renderer. Keep body as the layout root so
+// a diagram's flex or grid rules apply to its original children.
+function setHTMLFrame({ width, height, padding }) {
+  const style = document.createElement('style');
+  style.textContent = `
+    html { background: #ffffff; font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+    *, *::before, *::after { box-sizing: border-box; }
+    img, svg, canvas, video { max-width: 100%; height: auto; }
+  `;
+  document.head.prepend(style);
+  for (const element of [document.documentElement, document.body]) {
+    for (const property of ['width', 'min-width', 'max-width']) {
+      element.style.setProperty(property, `${width}px`, 'important');
+    }
+    for (const property of ['height', 'min-height', 'max-height']) {
+      element.style.setProperty(property, `${height}px`, 'important');
+    }
+    element.style.setProperty('margin', '0', 'important');
+    element.style.setProperty('padding', element === document.body ? `${padding}px` : '0', 'important');
+    element.style.setProperty('overflow', 'visible', 'important');
+    element.style.setProperty('box-sizing', 'border-box', 'important');
+  }
+}
+
+// Inspect actual Chromium text and element bounds, using the desktop thresholds.
+function inspectHTMLFrame({ minimumFontSize, issueLimit }) {
+  const root = document.body;
+  if (!root) return ['未找到截图画布'];
+
+  const issues = new Set();
+  const addIssue = issue => {
+    if (issues.size < issueLimit) issues.add(issue);
+  };
+  const styles = new Map();
+  const styleOf = element => {
+    if (!styles.has(element)) styles.set(element, getComputedStyle(element));
+    return styles.get(element);
+  };
+  const visible = element => {
+    const style = styleOf(element);
+    return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0;
+  };
+  const label = element => {
+    const classes = (element.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
+    return [element.localName, ...classes].join('.');
+  };
+  const related = (left, right) => left.contains(right) || right.contains(left);
+  const isOutsideX = (rect, bounds) => rect.left < bounds.left - 1 || rect.right > bounds.right + 1;
+  const isOutsideY = (rect, bounds) => rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1;
+  const canvas = root.getBoundingClientRect();
+  const padding = styleOf(root);
+  const frame = {
+    left: canvas.left + parseFloat(padding.paddingLeft),
+    right: canvas.right - parseFloat(padding.paddingRight),
+    top: canvas.top + parseFloat(padding.paddingTop),
+    bottom: canvas.bottom - parseFloat(padding.paddingBottom),
+  };
+  const media = 'img,svg,canvas,video';
+  const clipping = new Set(['hidden', 'clip', 'scroll', 'auto']);
+  const ignored = new Set(['script', 'style', 'noscript']);
+  const entries = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const element = node.parentElement;
+    if (!node.nodeValue.trim() || !element || ignored.has(element.localName) || !visible(element)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rects = Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
+    if (rects.length) {
+      entries.push({
+        element, rects,
+        top: rects.reduce((top, rect) => Math.min(top, rect.top), Infinity),
+        bottom: rects.reduce((bottom, rect) => Math.max(bottom, rect.bottom), -Infinity),
+      });
+    }
+  }
+
+  for (const { element, rects } of entries) {
+    const fontSize = parseFloat(styleOf(element).fontSize);
+    if (fontSize > 0 && fontSize < minimumFontSize) {
+      addIssue(`文字字号过小：${label(element)} 为 ${fontSize}px，至少需要 ${minimumFontSize}px`);
+    }
+    if (rects.some(rect => isOutsideX(rect, frame) || isOutsideY(rect, frame))) {
+      addIssue(`文字超出截图画布：${label(element)}`);
+    }
+    for (let ancestor = element; ancestor && ancestor !== root.parentElement; ancestor = ancestor.parentElement) {
+      const { transform, position, overflowX, overflowY, textOverflow } = styleOf(ancestor);
+      if (transform !== 'none') {
+        const matrix = new DOMMatrixReadOnly(transform);
+        if (Math.abs(matrix.a - 1) > 0.01 || Math.abs(matrix.d - 1) > 0.01 ||
+            Math.abs(matrix.b) > 0.01 || Math.abs(matrix.c) > 0.01) {
+          addIssue(`文字存在旋转、倒置、镜像或缩放变形：${label(ancestor)}`);
+        }
+      }
+      if (position === 'fixed' || position === 'sticky') {
+        addIssue(`文字使用固定或粘性定位，截图布局不稳定：${label(ancestor)}`);
+      }
+      if (clipping.has(overflowX) || clipping.has(overflowY)) {
+        const bounds = ancestor.getBoundingClientRect();
+        if (rects.some(rect => (clipping.has(overflowX) && isOutsideX(rect, bounds)) ||
+            (clipping.has(overflowY) && isOutsideY(rect, bounds)))) {
+          addIssue(`文字被容器裁切：${label(ancestor)}`);
+        }
+      }
+      if (textOverflow === 'ellipsis' && ancestor.scrollWidth > ancestor.clientWidth + 1) {
+        addIssue(`文字被省略截断：${label(ancestor)}`);
+      }
+    }
+    const rect = rects[0];
+    const y = rect.top + rect.height / 2;
+    for (const offset of [rect.width / 2, Math.min(3, rect.width / 2)]) {
+      const x = rect.left + offset;
+      if (x < frame.left || x > frame.right || y < frame.top || y > frame.bottom) continue;
+      const top = document.elementsFromPoint(x, y).find(node => node !== root && node !== root.parentElement);
+      if (!top || related(top, element) || !visible(top)) continue;
+      const { backgroundColor, backgroundImage } = styleOf(top);
+      if (backgroundImage !== 'none' || !/^rgba\([^)]*,\s*0\)$/.test(backgroundColor) || top.matches(media)) {
+        addIssue(`文字被前景元素遮挡：${label(element)} 被 ${label(top)} 覆盖`);
+        break;
+      }
+    }
+  }
+  const overlap = (left, right) => {
+    const width = Math.max(0, Math.min(left.right, right.right) - Math.max(left.left, right.left));
+    const height = Math.max(0, Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top));
+    return width * height >= Math.max(8, Math.min(left.width * left.height, right.width * right.height) * 0.2);
+  };
+  entries.sort((left, right) => left.top - right.top);
+  for (const [index, left] of entries.entries()) {
+    if (issues.size === issueLimit) break;
+    for (let next = index + 1; next < entries.length; next++) {
+      const right = entries[next];
+      if (right.top >= left.bottom || issues.size === issueLimit) break;
+      if (!related(left.element, right.element) && left.rects.some(a => right.rects.some(b => overlap(a, b)))) {
+        addIssue(`文字内容发生重叠：${label(left.element)} 与 ${label(right.element)}`);
+      }
+    }
+  }
+  for (const element of root.querySelectorAll('*')) {
+    if (!visible(element)) continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && (isOutsideX(rect, frame) || isOutsideY(rect, frame))) {
+      addIssue(`元素超出画布内容区域：${label(element)}`);
+    }
+  }
+  if (!entries.length && !root.querySelector(media)) addIssue('截图画布没有可见内容');
+  return [...issues];
+}
+
+async function renderHTMLFrame(html, frameSize, checkLayout, response) {
+  const width = HTML_FRAME_WIDTH;
+  const height = HTML_FRAME_HEIGHTS[frameSize];
+  const browser = await getBrowser();
+  const page = await browser.newPage({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    javaScriptEnabled: false,
+    serviceWorkers: 'block',
+  });
+  const close = () => page.close().catch(() => {});
+  response.once('close', close);
+  try {
+    if (response.destroyed) throw new Error('已取消 HTML 转图');
+    await page.route('**/*', route => route.abort());
+    await page.setContent(html, { waitUntil: 'load' });
+    await page.evaluate(setHTMLFrame, { width, height, padding: HTML_FRAME_PADDING });
+    await page.evaluate(() => document.fonts.ready);
+    const layoutIssues = checkLayout
+      ? await page.evaluate(inspectHTMLFrame, { minimumFontSize: HTML_MIN_FONT_SIZE, issueLimit: HTML_LAYOUT_ISSUE_LIMIT })
+      : [];
+    if (layoutIssues.length) return { width, height, layoutIssues };
+
+    const png = await page.screenshot({ type: 'png', animations: 'disabled', scale: 'device' });
+    return { png: png.toString('base64'), width, height, mimeType: 'image/png', layoutIssues };
+  } finally {
+    response.off('close', close);
+    await close();
+  }
+}
+
 // Inject only the packaged measurement code and keep the document off the network.
 const DOCUMENT_LAYOUT_BUNDLE = process.env.DOCUMENT_LAYOUT_BUNDLE || path.join(import.meta.dirname, 'word-layout.js');
 
@@ -406,17 +592,25 @@ const server = createServer(async (req, res) => {
       if (!body.html || typeof body.html !== 'string') {
         return json(res, 400, { ok: false, error: { code: 'INVALID_ARGUMENT', message: '缺少 html' } });
       }
+      const frameSize = body.frameSize ?? (body.checkLayout === true ? 'wide' : undefined);
+      if (frameSize !== undefined && (typeof frameSize !== 'string' || !Object.hasOwn(HTML_FRAME_HEIGHTS, frameSize))) {
+        return json(res, 400, { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'HTML 图片画框需使用 square、wide、tall 或 panorama' } });
+      }
 
       await acquire();
       try {
-        const out = await renderHTML(body.html, {
-          width: body.width,
-          height: body.height,
-          scale: body.scale || 2,
-          backgroundColor: body.backgroundColor,
-          staticDocument: body.static === true,
-        });
+        if (res.destroyed) return;
+        const out = frameSize
+          ? await renderHTMLFrame(body.html, frameSize, body.checkLayout === true, res)
+          : await renderHTML(body.html, {
+            width: body.width,
+            height: body.height,
+            scale: body.scale || 2,
+            backgroundColor: body.backgroundColor,
+            staticDocument: body.static === true,
+          });
         log(`html 渲染完成 ${out.width}x${out.height}`);
+        if (res.destroyed) return;
         return json(res, 200, { ok: true, data: out });
       } finally {
         release();
@@ -425,6 +619,7 @@ const server = createServer(async (req, res) => {
 
     return json(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: `未实现: ${url.pathname}` } });
   } catch (error) {
+    if (res.destroyed) return;
     log('请求异常:', error?.message);
     if (!res.headersSent) {
       return json(res, 500, {
@@ -441,7 +636,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  log(`渲染 Sidecar 已启动 http://${HOST}:${PORT}`);
+  log(`渲染 Sidecar 已启动 http://${HOST}:${server.address().port}`);
   log(`并发上限: ${MAX_CONCURRENT}`);
   log(`Mermaid 脚本: ${MERMAID_SCRIPT}`);
 });

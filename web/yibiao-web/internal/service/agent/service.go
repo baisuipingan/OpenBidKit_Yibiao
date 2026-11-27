@@ -51,7 +51,9 @@ type TaskSpec struct {
 
 	// CustomTools 业务工具声明。由上层从 agenttool.Registry 取。
 	// sidecar 会把它转成 HTTP 回调工具交给 Agent。
-	CustomTools []any
+	CustomTools           []any
+	DocumentHTMLFigures   bool
+	CheckHTMLFigureLayout bool
 
 	// OnComplete 任务结束后回调，用于把产物提交到资产库。
 	// 参数：workspaceDir（产物所在目录）、succeeded（是否成功）。
@@ -109,17 +111,19 @@ type TaskEvent struct {
 // 用途：sidecar 回调工具时，通过 sessionId 反查租户/项目/工作区。
 // 这样工具 handler 不信任请求体里的 scope 字段，防越权。
 type SessionContext struct {
-	Type            string
-	TenantID        string
-	ProjectID       string
-	UserID          string
-	TaskID          string
-	SessionID       string
-	WorkspaceDir    string
-	SessionFile     string
-	StartedAt       time.Time
-	stageValidators map[string]StageValidator
-	stagePreparers  map[string]StagePreparer
+	Type                  string
+	TenantID              string
+	ProjectID             string
+	UserID                string
+	TaskID                string
+	SessionID             string
+	WorkspaceDir          string
+	SessionFile           string
+	StartedAt             time.Time
+	DocumentHTMLFigures   bool
+	CheckHTMLFigureLayout bool
+	stageValidators       map[string]StageValidator
+	stagePreparers        map[string]StagePreparer
 }
 
 // Service 编排 Agent 任务。
@@ -441,17 +445,19 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 
 	// 注册会话上下文：供工具回调反查
 	s.registerSession(&SessionContext{
-		Type:            spec.Type,
-		TenantID:        spec.TenantID,
-		ProjectID:       spec.ProjectID,
-		UserID:          spec.OwnerID,
-		TaskID:          taskID,
-		SessionID:       created.SessionID,
-		WorkspaceDir:    workspaceDir,
-		SessionFile:     created.SessionFile,
-		StartedAt:       time.Now(),
-		stageValidators: spec.StageValidators,
-		stagePreparers:  spec.StagePreparers,
+		Type:                  spec.Type,
+		TenantID:              spec.TenantID,
+		ProjectID:             spec.ProjectID,
+		UserID:                spec.OwnerID,
+		TaskID:                taskID,
+		SessionID:             created.SessionID,
+		WorkspaceDir:          workspaceDir,
+		SessionFile:           created.SessionFile,
+		StartedAt:             time.Now(),
+		DocumentHTMLFigures:   spec.DocumentHTMLFigures,
+		CheckHTMLFigureLayout: spec.CheckHTMLFigureLayout,
+		stageValidators:       spec.StageValidators,
+		stagePreparers:        spec.StagePreparers,
 	})
 
 	// 持久化任务记录（失败不影响任务本身）

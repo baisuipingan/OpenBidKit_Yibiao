@@ -554,6 +554,40 @@ export function loadAgentMonitorTask(projectId: string, taskId: string, signal: 
   return request<AgentMonitorTaskDetail>('/agent/monitor-task', { taskId }, { projectId, signal });
 }
 
+export async function downloadAgentMonitorOutput(projectId: string, taskId: string, assetId: string) {
+  const path = `/agent/monitor-task/${encodeURIComponent(taskId)}/outputs/${encodeURIComponent(assetId)}/download`;
+  const download = () => fetch(`${API_BASE}${path}`, {
+    headers: {
+      ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
+      'X-Project-Id': projectId,
+    },
+  });
+  let response = await download();
+  if (response.status === 401 && !demoAuthBypass && await tryRefresh()) response = await download();
+  if (!response.ok) await readResponse(response);
+
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const encodedFilename = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const fallbackFilename = disposition.match(/filename="([^"]*)"/i)?.[1];
+  let filename = fallbackFilename || 'agent-output';
+  if (encodedFilename) {
+    try {
+      filename = decodeURIComponent(encodedFilename);
+    } catch {
+      filename = fallbackFilename || filename;
+    }
+  }
+
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 export function subscribeAgentMonitor(
   projectId: string,
   onChange: () => void,
@@ -610,6 +644,27 @@ export interface WebProjectTaskStatus {
 
 export function loadWebProjectTasks(projectId: string, signal: AbortSignal) {
   return request<WebProjectTaskStatus[]>('/tasks/project-status', {}, { projectId, signal });
+}
+
+export interface WebPetSettings {
+  installed: boolean;
+  enabled: boolean;
+  placement: 'left' | 'right';
+}
+
+export type WebPetChange = { action: 'install' | 'uninstall' | 'enable' | 'disable' }
+  | { action: 'configure'; placement: WebPetSettings['placement'] };
+
+export function loadWebPetSettings(signal: AbortSignal) {
+  return request<WebPetSettings>('/config/web-pet', {}, { signal });
+}
+
+export function updateWebPetSettings(change: WebPetChange) {
+  return request<WebPetSettings>('/config/web-pet/update', change);
+}
+
+export function subscribeWebPetSettings(listener: () => void) {
+  return subscribe('web-pet', listener);
 }
 
 function topicKey(topic: string) {
@@ -945,7 +1000,8 @@ const WEB_NOOP_HANDLERS: Record<string, (...args: any[]) => unknown> = {
     request('/credential-library/save-other-material', payload as Record<string, unknown>),
   'credentialLibrary.deleteOtherMaterial': (id: unknown) =>
     request('/credential-library/delete-other-material', { id }),
-  'credentialLibrary.importTestData': () => request('/credential-library/import-test-data', {}),
+  'credentialLibrary.importTestData': (uploadedFolder: { manifest: string; files: Record<string, string> }) =>
+    request('/credential-library/import-test-data', uploadedFolder),
 
   /** 存储路径：Web 端由服务端管理 */
   'storage.getPaths': () => Promise.resolve({ dataDir: '', tempDir: '' }),
@@ -1317,6 +1373,7 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
     const body: Record<string, unknown> = {
       force: Boolean(p.regenerate),
       resume: Boolean(p.resume),
+      useSavedImageLayouts: true,
     };
     if (typeof p.targetItemId === 'string' && p.targetItemId) {
       body.nodeIds = [p.targetItemId];

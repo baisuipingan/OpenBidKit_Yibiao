@@ -61,6 +61,7 @@ location / {
 
 - 日常更新使用同一 Compose 项目和密钥目录重建镜像。Go 启动时应用数据库迁移，跨版本更新前先备份。
 - 构建发布包时用 `YIBIAO_WEB_VERSION` 设置浏览器和 Go API 的版本标识。切换前检查 API 到 Agent 与渲染进程的连通性，以及两个进程使用的 Agent 工作区路径。
+- 服务器的分版本发布脚本从当前源码构建 `openbidkit-migration-render:<版本>` 镜像。镜像包含 Chromium、Mermaid、Word 排版测量脚本和 Node 依赖。保留上一版的容器、镜像及其挂载文件，供应用版本回滚。
 - 发布构建应准备同版本的源码归档，包含源码、许可、依赖锁文件和构建脚本。排除密钥、运行数据、备份及浏览器测试缓存。将归档只读挂载到 API 容器，设置 `YIBIAO_SOURCE_ARCHIVE_PATH` 为容器内的文件路径。「设置 → 关于」会提供已部署版本的下载入口。
 - 备份 PostgreSQL、`app_storage` 和 `agent_workspace`。恢复后用原 `secrets_key` 解密已保存的模型密钥。
 - `docker compose -f yibiao-web/deploy/compose.web.yml logs api agent render` 可查看模型、OpenXmlHelper 和 Chromium 的启动状态。

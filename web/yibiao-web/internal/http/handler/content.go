@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +53,8 @@ type Content struct {
 	// matcher 为章节匹配知识库素材
 	matcher *knowledge.Matcher
 	// useKnowledge 是否启用知识库（租户级开关）
-	useKnowledge bool
+	useKnowledge           bool
+	contentPlanningEnabled bool
 }
 
 // ActiveTaskTracker 与 Task.get-active 共用的运行中任务登记。
@@ -188,6 +190,7 @@ type generateRequest struct {
 	// TotalImages 期望配图总数（0 = 自动估算）
 	TotalImages          int  `json:"totalImages"`
 	ImageQuantityPercent *int `json:"imageQuantityPercent"`
+	UseSavedImageLayouts bool `json:"useSavedImageLayouts"`
 	// MaxImagesPerSection 单节最多几张（默认 4）
 	MaxImagesPerSection int `json:"maxImagesPerSection"`
 	// EnabledImageKinds 可用的生成方式，空表示全部
@@ -288,6 +291,22 @@ func (h *Content) Generate(c echo.Context) error {
 		return h.startBusinessOnly(c, tenantID, projectID, userID, planState.BusinessTemplateBaseID, wantBusiness,
 			ruleInput, ruleErr, provider, modelCfg)
 	}
+	wordRange := contentWordRange(req, planState, sections)
+	postprocessing := service.ContentPostprocessing{Audit: len(req.NodeIDs) == 0, TableRequirement: req.TableRequirement}
+	var target service.TargetedContentGeneration
+	minWords := req.TotalWords
+	if len(req.NodeIDs) > 0 {
+		for _, section := range sections {
+			target.NodeIDs = append(target.NodeIDs, section.NodeID)
+		}
+		target.Requirement = strings.TrimSpace(req.Requirement)
+		for _, node := range planState.Outline {
+			if slices.Contains(target.NodeIDs, node.NodeID) && strings.TrimSpace(node.Content) != "" {
+				target.RetainedNodeIDs = append(target.RetainedNodeIDs, node.NodeID)
+			}
+		}
+		minWords = 0
+	}
 
 	tenderPath, cleanup, err := requestTenderMarkdown(c, h.planSvc, tenantID, projectID)
 	if err != nil {
@@ -328,7 +347,7 @@ func (h *Content) Generate(c echo.Context) error {
 		if tid == "" || ev.Type == "task_end" {
 			return
 		}
-		if layoutEnabled {
+		if layoutEnabled || wordRange.Enabled() || postprocessing.Audit || postprocessing.CleanTables() {
 			h.publishContentTask(tenantID, userID, projectID, map[string]any{"agentEvent": ev.Data})
 			return
 		}
@@ -366,60 +385,57 @@ func (h *Content) Generate(c echo.Context) error {
 		}
 	}
 
-	// 配图编排：配图 0% / disableImages / totalImages≤0 时不自动估算。
+	var planning *content.PlanningOptions
+	var imagePlan *service.ContentImagePlan
+	var sectionImagePlan *imageplan.Plan
 	var imagePlanText string
-	var plan *imageplan.Plan
-	imageCount := imageCountForSections(req, len(sections))
-	if !req.DisableImages && imageCount > 0 {
-		planSections := make([]imageplan.Section, 0, len(sections))
-		for _, sec := range sections {
-			planSections = append(planSections, imageplan.Section{
-				NodeID:      sec.NodeID,
-				Title:       sec.Title,
-				Level:       sec.Level,
-				Description: sec.Description,
-				TargetWords: sec.TargetWords,
-			})
+	if h.contentPlanningEnabled && len(req.NodeIDs) == 0 {
+		planning, err = contentPlanningOptions(planState, req, sections)
+		if err != nil {
+			return httpx.Internal(err)
 		}
-
-		var planErr error
-		plan, planErr = imageplan.Build(imageplan.Options{
-			Sections:      planSections,
-			TotalImages:   imageCount,
-			EnabledKinds:  req.EnabledImageKinds,
-			AIPercent:     req.AIPercent,
-			MaxPerSection: req.MaxImagesPerSection,
-		})
-		if planErr != nil {
-			c.Logger().Warnf("配图编排失败，本次不配图: %v", planErr)
-		} else {
-			imagePlanText = plan.FormatPrompt()
+		if planning.RetainedImages != nil {
+			imagePlan = &service.ContentImagePlan{Plan: *planning.RetainedImages, HTMLTypes: planning.HTMLImageTypes}
 		}
+	} else {
+		imagePlan, err = startContentImagePlan(req, planState, sections)
+		if err != nil {
+			return httpx.Internal(err)
+		}
+		sectionImagePlan = imagePlan.Plan.ForSections(contentSectionSet(sections))
+		imagePlanText = contentImagePlanPrompt(sectionImagePlan, imagePlan.HTMLTypes)
 	}
-
+	checkHTMLFigureLayout, _ := planState.ContentGenerationOptions["htmlImageOptimization"].(bool)
 	ready := make(chan struct{})
 	defer close(ready)
 	result, err := h.runner.Start(c.Request().Context(), content.StartOptions{
-		TenantID:            tenantID,
-		ProjectID:           projectID,
-		OwnerID:             userID,
-		TenderMarkdownPath:  tenderPath,
-		OriginalPlan:        originalPlan,
-		RestorationSections: restorationSections,
-		Provider:            provider,
-		Model:               modelCfg,
-		ToolDecls:           h.toolDecls,
-		Sections:            sections,
-		KnowledgeFiles:      knowledgeFiles,
-		GlobalFacts:         globalFacts,
-		MinWords:            req.TotalWords,
-		ImagePlan:           imagePlanText,
-		TableRequirement:    req.TableRequirement,
-		OnEvent:             onEvent,
-		OnLayout:            h.contentLayoutStage(layoutEnabled, tenantID, projectID, userID, globalFacts, provider, modelCfg, sections),
-		OnProgress:          h.contentProgressObserver(tenantID, projectID, userID),
-		OnPaused:            h.checkpointContentPause(tenantID, projectID, userID),
-		Ready:               ready,
+		TenantID:              tenantID,
+		ProjectID:             projectID,
+		OwnerID:               userID,
+		TenderMarkdownPath:    tenderPath,
+		OriginalPlan:          originalPlan,
+		RestorationSections:   restorationSections,
+		Provider:              provider,
+		Model:                 modelCfg,
+		ToolDecls:             h.toolDecls,
+		Sections:              sections,
+		KnowledgeFiles:        knowledgeFiles,
+		GlobalFacts:           globalFacts,
+		GlobalFactsMode:       planState.GlobalFactsMode,
+		MinWords:              minWords,
+		ImagePlan:             imagePlanText,
+		CheckHTMLFigureLayout: checkHTMLFigureLayout,
+		TableRequirement:      req.TableRequirement,
+		Planning:              planning,
+		OnPlanning:            h.contentPlanningObserver(tenantID, projectID, userID),
+		OnEvent:               onEvent,
+		OnWordRepair:          h.contentWordRepairStage(wordRange, tenantID, projectID, userID, planState, globalFacts, provider, modelCfg, sections),
+		OnAudit:               h.contentAuditStage(postprocessing.Audit, tenantID, projectID, userID, globalFacts, provider, modelCfg, planState, sections),
+		OnTableCleanup:        h.contentTableCleanupStage(postprocessing.CleanTables(), tenantID, projectID, userID),
+		OnLayout:              h.contentLayoutStage(layoutEnabled, tenantID, projectID, userID, globalFacts, provider, modelCfg, sections),
+		OnProgress:            h.contentProgressObserver(tenantID, projectID, userID, target),
+		OnPaused:              h.checkpointContentPause(tenantID, projectID, userID),
+		Ready:                 ready,
 	})
 	if err != nil {
 		return httpx.Internal(err)
@@ -459,10 +475,13 @@ func (h *Content) Generate(c echo.Context) error {
 	if wantBusiness {
 		businessReview = []service.BusinessContentReview{{TaskID: result.TaskID, BaseID: planState.BusinessTemplateBaseID, Status: "filling", OwnerID: userID}}
 	}
-	if persistErr := h.planSvc.PersistContentGenerationStartWithLayout(
-		c.Request().Context(), tenantID, projectID, result.TaskID, pendingSections, layoutEnabled, businessReview...,
-	); persistErr != nil && h.logger != nil {
-		h.logger.Warn("写入正文启动状态失败: " + persistErr.Error())
+	sectionState, persistErr := h.planSvc.PersistContentGenerationStartWithLayout(
+		c.Request().Context(), tenantID, projectID, result.TaskID, pendingSections, layoutEnabled, target, imagePlan, wordRange, &postprocessing, businessReview...,
+	)
+	if persistErr != nil {
+		if h.logger != nil {
+			h.logger.Warn("写入正文启动状态失败: " + persistErr.Error())
+		}
 	} else {
 		h.startContentRule(c.Request().Context(), tenantID, projectID, userID, result.TaskID, ruleInput, ruleErr, provider, modelCfg)
 		if wantBusiness {
@@ -484,12 +503,12 @@ func (h *Content) Generate(c echo.Context) error {
 	}
 	if wantBusiness {
 		h.publishBusinessContentState(c.Request().Context(), tenantID, projectID, userID)
-	} else {
+	} else if persistErr == nil {
 		h.publishContentTask(tenantID, userID, projectID, map[string]any{
 			"task": runningTask,
 			"technicalPlanPatch": map[string]any{
 				"contentGenerationTask":     runningTask,
-				"contentGenerationSections": pendingSections,
+				"contentGenerationSections": sectionState,
 			},
 		})
 	}
@@ -500,26 +519,33 @@ func (h *Content) Generate(c echo.Context) error {
 		"status":       "running",
 		"type":         "content-generation",
 	}
-	if plan != nil {
-		resp["imagePlan"] = plan
+	if sectionImagePlan != nil && (sectionImagePlan.TotalGroups > 0 || (!req.DisableImages && imageCountForSections(req, len(sections)) > 0)) {
+		resp["imagePlan"] = sectionImagePlan
 	}
 
 	return httpx.OK(c, resp)
 }
 
-func (h *Content) contentProgressObserver(tenantID, projectID, userID string) func(content.ProgressSnapshot) {
+func (h *Content) contentProgressObserver(tenantID, projectID, userID string, target service.TargetedContentGeneration) func(content.ProgressSnapshot) {
 	return func(snap content.ProgressSnapshot) {
 		logLine := ""
 		if snap.TotalCount > 0 {
 			logLine = fmt.Sprintf("正文进度 %d/%d", snap.DoneCount, snap.TotalCount)
 		}
-		if persistErr := h.planSvc.PersistContentGenerationProgress(
-			context.Background(), tenantID, projectID, snap.TaskID, snap.Progress, logLine, snap.Sections,
-		); persistErr != nil && h.logger != nil {
-			h.logger.Warn("写入正文增量进度失败: " + persistErr.Error())
+		sectionState, persistErr := h.planSvc.PersistContentGenerationProgress(
+			context.Background(), tenantID, projectID, snap.TaskID, snap.Progress, logLine, target.DropRetainedSections(snap.Sections),
+		)
+		if persistErr != nil {
+			if h.logger != nil {
+				h.logger.Warn("写入正文增量进度失败: " + persistErr.Error())
+			}
+			return
+		}
+		if sectionState == nil {
+			return
 		}
 		// 已完成小节提前落到节点表，load-state 与导出可见部分成果。
-		h.persistProgressedSections(tenantID, projectID, snap.Completed)
+		h.persistProgressedSections(tenantID, projectID, snap.Completed, target)
 		h.publishContentTask(tenantID, userID, projectID, map[string]any{
 			"task": map[string]any{
 				"task_id":  snap.TaskID,
@@ -536,7 +562,7 @@ func (h *Content) contentProgressObserver(tenantID, projectID, userID string) fu
 					"progress": snap.Progress,
 					"logs":     []string{logLine},
 				},
-				"contentGenerationSections": snap.Sections,
+				"contentGenerationSections": sectionState,
 			},
 		})
 	}
@@ -565,11 +591,14 @@ func (h *Content) publishContentTask(tenantID, userID, projectID string, payload
 }
 
 // persistProgressedSections 把增量成功小节写进节点正文。
-func (h *Content) persistProgressedSections(tenantID, projectID string, sections map[string]string) {
+func (h *Content) persistProgressedSections(tenantID, projectID string, sections map[string]string, target service.TargetedContentGeneration) {
 	if h.planSvc == nil || len(sections) == 0 {
 		return
 	}
 	for id, body := range sections {
+		if target.RetainsExistingBody(id) {
+			continue
+		}
 		if err := h.planSvc.UpdateSectionContentByProject(context.Background(), tenantID, projectID, id, body); err != nil && h.logger != nil {
 			h.logger.Warn("增量写入小节正文失败: " + err.Error())
 		}
@@ -603,7 +632,7 @@ func (h *Content) checkpointContentPause(tenantID, projectID, userID string) fun
 		if fillErr := h.pauseBusinessAutoFill(ctx, tenantID, projectID, snapshot.TaskID); fillErr != nil {
 			return fillErr
 		}
-		task, err := h.planSvc.PersistContentGenerationCheckpoint(
+		task, sectionState, err := h.planSvc.PersistContentGenerationCheckpoint(
 			ctx, tenantID, projectID, snapshot.TaskID, "paused", snapshot.Progress, snapshot.Sections, snapshot.Completed, snapshot.Restoration,
 		)
 		if ruleErr := h.pauseContentRule(ctx, tenantID, projectID, snapshot.TaskID); err == nil && ruleErr != nil {
@@ -621,11 +650,12 @@ func (h *Content) checkpointContentPause(tenantID, projectID, userID string) fun
 		if state, loadErr := h.planSvc.LoadState(ctx, tenantID, projectID); err == nil && loadErr == nil && (state.BusinessContentReview != nil || state.RulePageRun != nil) {
 			h.publishContentPlanState(tenantID, projectID, userID, state)
 		} else {
+			patch := map[string]any{"contentGenerationTask": task}
+			if err == nil {
+				patch["contentGenerationSections"] = sectionState
+			}
 			h.publishContentTask(tenantID, userID, projectID, map[string]any{
-				"task": task,
-				"technicalPlanPatch": map[string]any{
-					"contentGenerationTask": task, "contentGenerationSections": snapshot.Sections,
-				},
+				"task": task, "technicalPlanPatch": patch,
 			})
 		}
 		return err
@@ -699,21 +729,7 @@ func (h *Content) Pause(c echo.Context) error {
 	return httpx.OK(c, state.ContentGenerationTask)
 }
 
-// collectSections 从目录树提取待生成小节。
-//
-// 只取叶子节点（无子节点的），因为父节点是章节标题，不需要正文。
-func (h *Content) collectSections(
-	ctx context.Context,
-	tenantID, projectID string,
-	req generateRequest,
-) ([]content.Section, error) {
-	state, err := h.planSvc.LoadState(ctx, tenantID, projectID)
-	if err != nil {
-		return nil, fmt.Errorf("读取技术方案状态失败: %w", err)
-	}
-	return contentSections(state, req)
-}
-
+// contentSections 从目录树提取待生成小节。
 func contentSections(state *service.PlanState, req generateRequest) ([]content.Section, error) {
 	if len(state.Outline) == 0 {
 		return nil, fmt.Errorf("目录为空，请先生成目录")
@@ -833,16 +849,6 @@ func joinPath(parts []string) string {
 	return out
 }
 
-// previewPlanRequest 是配图编排预览请求。
-type previewPlanRequest struct {
-	TotalImages           int      `json:"totalImages"`
-	MaxImagesPerSection   int      `json:"maxImagesPerSection"`
-	EnabledImageKinds     []string `json:"enabledImageKinds"`
-	AIPercent             int      `json:"aiPercent"`
-	NodeIDs               []string `json:"nodeIds"`
-	TargetWordsPerSection int      `json:"targetWordsPerSection"`
-}
-
 // PreviewImagePlan 预览配图编排结果（不启动生成）。
 //
 // 用途：让用户在生成正文前先看「打算怎么配图」，
@@ -854,44 +860,39 @@ func (h *Content) PreviewImagePlan(c echo.Context) error {
 		return err
 	}
 
-	var req previewPlanRequest
+	var req generateRequest
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
 
-	sections, err := h.collectSections(c.Request().Context(), tenantID, projectID, generateRequest{
-		NodeIDs:               req.NodeIDs,
-		TargetWordsPerSection: req.TargetWordsPerSection,
-	})
+	state, err := h.planSvc.LoadState(c.Request().Context(), tenantID, projectID)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if req.UseSavedImageLayouts {
+		applyContentPlanDefaults(&req, state)
+	}
+	sections, err := contentSections(state, req)
 	if err != nil {
 		return httpx.Fail(c, "NO_SECTIONS", err.Error())
 	}
 
-	planSections := make([]imageplan.Section, 0, len(sections))
-	for _, sec := range sections {
-		planSections = append(planSections, imageplan.Section{
-			NodeID:      sec.NodeID,
-			Title:       sec.Title,
-			Level:       sec.Level,
-			Description: sec.Description,
-			TargetWords: sec.TargetWords,
-		})
+	plan := &imageplan.Plan{}
+	count := imageCountForSections(req, len(sections))
+	if !req.DisableImages && (count > 0 || req.ImageQuantityPercent == nil && !req.UseSavedImageLayouts) {
+		plan, err = planSectionImages(req, state, sections, count)
+		if err != nil {
+			return httpx.Fail(c, "PLAN_FAILED", err.Error())
+		}
 	}
 
-	plan, err := imageplan.Build(imageplan.Options{
-		Sections:      planSections,
-		TotalImages:   req.TotalImages,
-		EnabledKinds:  req.EnabledImageKinds,
-		AIPercent:     req.AIPercent,
-		MaxPerSection: req.MaxImagesPerSection,
-	})
-	if err != nil {
-		return httpx.Fail(c, "PLAN_FAILED", err.Error())
+	prompt := plan.FormatPrompt()
+	if plan.TotalGroups > 0 {
+		prompt = contentImagePlanPrompt(plan, contentHTMLImageTypes(state))
 	}
-
 	return httpx.OK(c, map[string]any{
 		"plan":       plan,
-		"promptText": plan.FormatPrompt(),
+		"promptText": prompt,
 	})
 }
 
@@ -994,6 +995,15 @@ func (h *Content) Result(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	if req.Save {
+		if tasks, ok := h.activeTracker.(*Task); ok {
+			release, err := tasks.reserveBidProject(bidScopeKey{tenantID, projectID})
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
+	}
 	workspaceDir, err := resolveTaskWorkspace(c, h.taskRunLister, tenantID, projectID, "content-generation", req.TaskID, req.WorkspaceDir)
 	if err != nil {
 		return err
@@ -1005,8 +1015,26 @@ func (h *Content) Result(c echo.Context) error {
 
 	saved := 0
 	if req.Save {
+		state, err := h.planSvc.LoadState(c.Request().Context(), tenantID, projectID)
+		if err != nil {
+			return httpx.Internal(err)
+		}
+		currentID, _ := state.ContentGenerationTask["task_id"].(string)
+		if currentID != "" && req.TaskID != "" && req.TaskID != currentID {
+			return httpx.Conflict("TASK_REPLACED", "该正文任务已被替换，请打开当前任务")
+		}
+		target := service.ContentGenerationTarget(state.ContentGenerationTask)
+		if len(target.NodeIDs) > 0 && req.TaskID == "" {
+			return httpx.BadRequest("缺少任务标识")
+		}
 		for _, sec := range collected.Sections {
 			if sec.Error != "" || sec.Content == "" {
+				continue
+			}
+			if len(target.NodeIDs) > 0 && !slices.Contains(target.NodeIDs, sec.NodeID) {
+				continue
+			}
+			if target.RetainsExistingBody(sec.NodeID) && state.ContentGenerationTask["status"] != "success" {
 				continue
 			}
 			if err := h.planSvc.SaveSectionContent(c.Request().Context(), tenantID, projectID, sec.NodeID, sec.Content); err != nil {
@@ -1074,7 +1102,11 @@ func (h *Content) Resume(c echo.Context) error {
 
 func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req resumeRequest) error {
 	if t, ok := h.activeTracker.(*Task); ok {
-		release, err := t.reserveBidScope(bidScopeKey{tenantID, projectID})
+		scope := bidScopeKey{tenantID, projectID}
+		release, err := t.reserveBidScope(scope)
+		if err != nil && h.waitFailedBusinessAutoFill(c.Request().Context(), scope, req.TaskID) {
+			release, err = t.reserveBidScope(scope)
+		}
 		if err != nil {
 			return err
 		}
@@ -1162,6 +1194,17 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	if latestTaskID != req.TaskID {
 		return httpx.Conflict("TASK_REPLACED", "该正文任务已被替换，请打开当前任务")
 	}
+	target := service.ContentGenerationTarget(planState.ContentGenerationTask)
+	if len(target.NodeIDs) > 0 {
+		actual := slices.Clone(sectionIDs)
+		expected := slices.Clone(target.NodeIDs)
+		slices.Sort(actual)
+		slices.Sort(expected)
+		if !slices.Equal(actual, expected) {
+			return httpx.Conflict("OUTLINE_CHANGED", "工作区章节范围已变更，请重新启动正文生成")
+		}
+		sectionIDs = target.NodeIDs
+	}
 	originalPlan, err := readOriginalPlan(c.Request().Context(), h.artifacts, tenantID, projectID, planState.OriginalPlanFile)
 	if err != nil {
 		return httpx.Fail(c, "ORIGINAL_PLAN_UNAVAILABLE", err.Error())
@@ -1176,6 +1219,7 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	generation := generateRequest{
 		TargetWordsPerSection: req.TargetWordsPerSection, TotalWords: req.TotalWords,
 		NodeIDs: sectionIDs, Force: true, DisableImages: req.DisableImages,
+		Requirement: target.Requirement,
 		TotalImages: req.TotalImages, MaxImagesPerSection: req.MaxImagesPerSection,
 		EnabledImageKinds: req.EnabledImageKinds,
 	}
@@ -1205,7 +1249,14 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	}
 
 	layoutEnabled, _ := planState.ContentGenerationTask["layout_enabled"].(bool)
-	if len(pending) == 0 && !layoutEnabled {
+	wordRange := service.SavedContentWordRange(planState.ContentGenerationTask)
+	postprocessing, configured := service.SavedContentPostprocessing(planState.ContentGenerationTask)
+	var savedPostprocessing *service.ContentPostprocessing
+	if configured {
+		generation.TableRequirement = postprocessing.TableRequirement
+		savedPostprocessing = &postprocessing
+	}
+	if len(pending) == 0 && !layoutEnabled && !wordRange.Enabled() && !postprocessing.Audit && !postprocessing.CleanTables() {
 		items, _ := scan.WorkspaceProgress(sections)
 		progressSections := content.ProgressMap(items)
 		completed := make(map[string]string, len(items))
@@ -1214,7 +1265,7 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 				completed[item.NodeID] = item.Content
 			}
 		}
-		task, err := h.planSvc.PersistContentGenerationCheckpoint(c.Request().Context(), tenantID, projectID, req.TaskID,
+		task, sectionState, err := h.planSvc.PersistContentGenerationCheckpoint(c.Request().Context(), tenantID, projectID, req.TaskID,
 			"success", 100, progressSections, completed, scan.Restoration)
 		if err != nil {
 			return httpx.Fail(c, "RESUME_FAILED", err.Error())
@@ -1241,7 +1292,7 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 		h.publishContentTask(tenantID, userID, projectID, map[string]any{
 			"task": task,
 			"technicalPlanPatch": map[string]any{
-				"contentGenerationTask": task, "contentGenerationSections": progressSections,
+				"contentGenerationTask": task, "contentGenerationSections": sectionState,
 			},
 		})
 		return httpx.OK(c, map[string]any{
@@ -1253,27 +1304,22 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 		})
 	}
 
-	// 5. 配图编排（只给待办小节；totalImages≤0 不自动估算）
+	// 5. 续接仅执行尚未完成小节的原配图安排。
 	var imagePlanText string
-	imageCount := imageCountForSections(generation, len(sections))
-	if !generation.DisableImages && imageCount > 0 {
-		planSections := make([]imageplan.Section, 0, len(pending))
-		for _, sec := range pending {
-			planSections = append(planSections, imageplan.Section{
-				NodeID:      sec.NodeID,
-				Title:       sec.Title,
-				Level:       sec.Level,
-				Description: sec.Description,
-				TargetWords: sec.TargetWords,
-			})
-		}
-		if plan, planErr := imageplan.Build(imageplan.Options{
-			Sections:      planSections,
-			TotalImages:   imageCount,
-			EnabledKinds:  generation.EnabledImageKinds,
-			MaxPerSection: req.MaxImagesPerSection,
-		}); planErr == nil {
-			imagePlanText = plan.FormatPrompt()
+	checkHTMLFigureLayout, _ := planState.ContentGenerationOptions["htmlImageOptimization"].(bool)
+	imagePlan, err := service.SavedContentImagePlan(planState.ContentGenerationTask)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if imagePlan != nil {
+		imagePlanText = contentImagePlanPrompt(imagePlan.Plan.ForSections(contentSectionSet(pending)), imagePlan.HTMLTypes)
+	} else {
+		// Older tasks have no snapshot. Preserve their original fallback when first resumed.
+		imageCount := imageCountForSections(generation, len(sections))
+		if !generation.DisableImages && imageCount > 0 {
+			if plan, planErr := planSectionImages(generation, planState, pending, imageCount); planErr == nil {
+				imagePlanText = contentImagePlanPrompt(plan, contentHTMLImageTypes(planState))
+			}
 		}
 	}
 
@@ -1312,21 +1358,27 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	// 7. 启动恢复任务
 	ready := make(chan struct{})
 	defer close(ready)
+	minWords := generation.TotalWords
+	if len(target.NodeIDs) > 0 {
+		minWords = 0
+	}
 	result, err := h.runner.Start(c.Request().Context(), content.StartOptions{
-		TenantID:            tenantID,
-		ProjectID:           projectID,
-		OwnerID:             userID,
-		TenderMarkdownPath:  tenderPath,
-		OriginalPlan:        originalPlan,
-		RestorationSections: restorationSections,
-		Provider:            provider,
-		Model:               modelCfg,
-		ToolDecls:           h.toolDecls,
-		Sections:            sections,
-		GlobalFacts:         globalFacts,
-		MinWords:            generation.TotalWords,
-		ImagePlan:           imagePlanText,
-		TableRequirement:    generation.TableRequirement,
+		TenantID:              tenantID,
+		ProjectID:             projectID,
+		OwnerID:               userID,
+		TenderMarkdownPath:    tenderPath,
+		OriginalPlan:          originalPlan,
+		RestorationSections:   restorationSections,
+		Provider:              provider,
+		Model:                 modelCfg,
+		ToolDecls:             h.toolDecls,
+		Sections:              sections,
+		GlobalFacts:           globalFacts,
+		GlobalFactsMode:       planState.GlobalFactsMode,
+		MinWords:              minWords,
+		ImagePlan:             imagePlanText,
+		CheckHTMLFigureLayout: checkHTMLFigureLayout,
+		TableRequirement:      generation.TableRequirement,
 		Resume: &content.ResumeState{
 			TaskID:         req.TaskID,
 			WorkspaceDir:   workspaceDir,
@@ -1335,11 +1387,15 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 			Completed:      scan.Completed,
 			CompletedCount: len(scan.Completed),
 		},
-		OnEvent:    onEvent,
-		OnLayout:   h.contentLayoutStage(layoutEnabled, tenantID, projectID, userID, globalFacts, provider, modelCfg, sections),
-		OnPaused:   h.checkpointContentPause(tenantID, projectID, userID),
-		OnProgress: h.contentProgressObserver(tenantID, projectID, userID),
-		Ready:      ready,
+		OnPlanning:     h.contentPlanningObserver(tenantID, projectID, userID),
+		OnEvent:        onEvent,
+		OnWordRepair:   h.contentWordRepairStage(wordRange, tenantID, projectID, userID, planState, globalFacts, provider, modelCfg, sections),
+		OnAudit:        h.contentAuditStage(postprocessing.Audit, tenantID, projectID, userID, globalFacts, provider, modelCfg, planState, sections),
+		OnTableCleanup: h.contentTableCleanupStage(postprocessing.CleanTables(), tenantID, projectID, userID),
+		OnLayout:       h.contentLayoutStage(layoutEnabled, tenantID, projectID, userID, globalFacts, provider, modelCfg, sections),
+		OnPaused:       h.checkpointContentPause(tenantID, projectID, userID),
+		OnProgress:     h.contentProgressObserver(tenantID, projectID, userID, target),
+		Ready:          ready,
 	})
 	if err != nil {
 		return httpx.Fail(c, "RESUME_FAILED", err.Error())
@@ -1360,7 +1416,7 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	}
 	items, _ := scan.WorkspaceProgress(sections)
 	progressSections := content.ProgressMap(items)
-	if err := h.planSvc.PersistContentGenerationStartWithLayout(c.Request().Context(), tenantID, projectID, result.TaskID, progressSections, layoutEnabled); err != nil {
+	if _, err := h.planSvc.PersistContentGenerationStartWithLayout(c.Request().Context(), tenantID, projectID, result.TaskID, progressSections, layoutEnabled, target, imagePlan, wordRange, savedPostprocessing); err != nil {
 		return httpx.Internal(err)
 	}
 	if err := h.resumeRule(c.Request().Context(), tenantID, projectID, userID, resumption); err != nil {
@@ -1371,7 +1427,7 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 			h.logger.Warn("恢复商务模版填写失败", "task_id", req.TaskID, "error", err)
 		}
 	}
-	h.contentProgressObserver(tenantID, projectID, userID)(content.ProgressSnapshot{
+	h.contentProgressObserver(tenantID, projectID, userID, target)(content.ProgressSnapshot{
 		TaskID: result.TaskID, DoneCount: len(scan.Completed), TotalCount: len(sections),
 		Progress: 10 + len(scan.Completed)*80/len(sections), Sections: progressSections,
 	})

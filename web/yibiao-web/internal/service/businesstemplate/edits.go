@@ -54,6 +54,9 @@ func (edit *ParagraphEdit) UnmarshalJSON(raw []byte) error {
 			return err
 		}
 	}
+	if err := candidate.validateColumnEdit(); err != nil {
+		return err
+	}
 	*edit = candidate
 	return nil
 }
@@ -62,8 +65,11 @@ func (edit ParagraphEdit) validateTablePath() error {
 	if len(edit.TablePath) == 0 {
 		return errors.New("内表路径不能为空")
 	}
-	if edit.Block == nil || *edit.Block < 0 || edit.Row == nil || *edit.Row < 0 {
-		return errors.New("内表调整需要有效的正文块和目标行号")
+	if edit.Block == nil || *edit.Block < 0 {
+		return errors.New("内表调整需要有效的正文块")
+	}
+	if edit.Operation != "delete_column" && edit.Operation != "insert_column_after" && (edit.Row == nil || *edit.Row < 0) {
+		return errors.New("内表单元格或行调整需要有效的目标行号")
 	}
 	switch edit.Operation {
 	case "replace_cell":
@@ -74,13 +80,33 @@ func (edit ParagraphEdit) validateTablePath() error {
 		if edit.Column != nil || len(edit.ExpectedCells) == 0 {
 			return errors.New("内表行增删需要该行全部原文，且不单独指定列")
 		}
+	case "delete_column", "insert_column_after":
 	default:
-		return errors.New("内表路径仅用于调整单元格或表格行")
+		return errors.New("内表路径仅用于调整单元格、表格行或列")
 	}
 	for _, step := range edit.TablePath {
 		if step.Row == nil || *step.Row < 0 || step.Column == nil || *step.Column < 0 || step.Table == nil || *step.Table < 0 {
 			return errors.New("内表路径每层需要非负整数行、网格列和子表序号")
 		}
+	}
+	return nil
+}
+
+func (edit ParagraphEdit) validateColumnEdit() error {
+	if edit.Operation != "delete_column" && edit.Operation != "insert_column_after" {
+		return nil
+	}
+	if edit.Block == nil || *edit.Block < 0 || edit.Column == nil || *edit.Column < 0 || len(edit.ExpectedCells) == 0 {
+		return errors.New("表格列调整需要有效的正文块、目标列及该列全部原文")
+	}
+	if edit.Row != nil || edit.Expected != "" || edit.Text != "" {
+		return errors.New("表格列调整不接受行号或段落内容")
+	}
+	if edit.Operation == "delete_column" && edit.Cells != nil {
+		return errors.New("删除列不接受新增单元格内容")
+	}
+	if edit.Operation == "insert_column_after" && len(edit.Cells) != len(edit.ExpectedCells) {
+		return errors.New("插入列需要按表格行顺序提供每个新单元格的内容")
 	}
 	return nil
 }
@@ -91,6 +117,9 @@ func EditParagraphs(ctx context.Context, client *openxml.Client, base []byte, fi
 		return nil, FieldSet{}, errors.New("缺少商务模版底稿或字段定义")
 	}
 	for _, edit := range edits {
+		if err := edit.validateColumnEdit(); err != nil {
+			return nil, FieldSet{}, err
+		}
 		if edit.TablePath != nil {
 			if err := edit.validateTablePath(); err != nil {
 				return nil, FieldSet{}, err

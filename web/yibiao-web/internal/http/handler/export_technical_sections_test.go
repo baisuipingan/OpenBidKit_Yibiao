@@ -201,7 +201,7 @@ func TestTechnicalWordUsesOutlinePlaceholdersAndSelectedPreviewTemplate(t *testi
 	defer word.Close()
 	exports := export.NewService(word, assets, t.TempDir(), log)
 	handler := NewExport(exports, plan, queries)
-	tasks := NewTask(nil, nil, nil, nil, nil, nil, nil, nil)
+	tasks := NewTask(plan, nil, nil, nil, nil, nil, nil, nil)
 	handler.SetTasks(tasks)
 	var otherProject string
 	if err := pool.QueryRow(ctx, "INSERT INTO projects (tenant_id,name) VALUES ($1,'Other active bid') RETURNING id", tenant).Scan(&otherProject); err != nil {
@@ -249,6 +249,7 @@ func TestTechnicalWordUsesOutlinePlaceholdersAndSelectedPreviewTemplate(t *testi
 		}
 	})
 	handler.Register(e.Group("/api"))
+	e.POST("/api/technical-plan/enable-document-adjustment", tasks.EnableDocumentAdjustment)
 	call := func(path, input string, result any) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPost, "/api"+path, strings.NewReader(input))
@@ -312,19 +313,29 @@ func TestTechnicalWordUsesOutlinePlaceholdersAndSelectedPreviewTemplate(t *testi
 		!strings.Contains(strings.Join(output.Warnings, "\n"), "共 5 处“待填写”") {
 		t.Fatalf("unexpected Word export metadata: %+v", output)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE technical_plan_meta SET extra=extra || '{"documentAdjustmentEnabled":true}'::jsonb
-WHERE tenant_id=$1 AND project_id=$2`, tenant, project); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := pool.Exec(ctx, `UPDATE technical_plan_outline_nodes SET content=$1 WHERE node_id=$2`,
 		openxml.RestrictedBodyPrefix+"<p>YIBIAOTOC</p><p>YIBIAOTOC</p>", sampleID); err != nil {
 		t.Fatal(err)
 	}
 	var failed wordExportResponse
-	call("/export/word", `{"export_format":{"page":{"page_number_start":21}}}`, &failed)
+	call("/export/word", "{}", &failed)
 	if failed.Success || failed.AdjustmentFailureID == "" || !strings.Contains(failed.Message, "只能生成一个目录") {
 		t.Fatalf("expected a repairable helper failure, got %+v", failed)
 	}
+	tasks.MarkDone("other-outline", "success")
+	postError := func(path, payload, code string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/api"+path, strings.NewReader(payload))
+		request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		response := httptest.NewRecorder()
+		e.ServeHTTP(response, request)
+		if !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
+			t.Fatalf("%s should return %s, got %d: %s", path, code, response.Code, response.Body)
+		}
+	}
+	postError("/technical-plan/enable-document-adjustment", `{}`, "DOCUMENT_ADJUSTMENT_UNAVAILABLE")
+	postError("/technical-plan/enable-document-adjustment", `{"exportFailureId":"`+failed.AdjustmentFailureID+`"}`, "DOCUMENT_ADJUSTMENT_UNAVAILABLE")
+	postError("/export/word", `{"source":"technical-plan","export_format":{"page":{"page_number_start":21}}}`, "EXPORT_FAILED")
 	state, err := plan.LoadState(ctx, tenant, project)
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +346,7 @@ WHERE tenant_id=$1 AND project_id=$2`, tenant, project); err != nil {
 	}
 	if failure.Phase != "convert" || failure.Helper == nil || failure.Helper.Action != "render-restricted-html-docx" ||
 		!strings.Contains(failure.Markup, "已完成技术章") || strings.Count(failure.Markup, "YIBIAOTOC") < 2 ||
-		!bytes.Contains(failure.Format, []byte(`"page_number_start": 21`)) {
+		!bytes.Contains(failure.Format, []byte(`"orientation": "landscape"`)) {
 		t.Fatalf("failed to retain helper and assembled document evidence: %+v", failure)
 	}
 	diagnostic := failure.Helper.Diagnostic
@@ -344,6 +355,15 @@ WHERE tenant_id=$1 AND project_id=$2`, tenant, project); err != nil {
 		diagnostic.JobID == "" || diagnostic.Stage != "result" || !diagnostic.Result.Received || diagnostic.Request.ExpectedOutputs != 2 {
 		t.Fatalf("incorrect converter diagnostic: %+v", diagnostic)
 	}
+	if err := plan.SetDocumentAdjustmentState(ctx, tenant, project, "", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	failureInput := `{"exportFailureId":"` + failed.AdjustmentFailureID + `"}`
+	postError("/technical-plan/enable-document-adjustment", failureInput, "NOT_CONFIGURED")
+	if _, err := pool.Exec(ctx, `UPDATE technical_plan_outline_nodes SET title=$1 WHERE node_id=$2`, "技术章已更新", sampleID); err != nil {
+		t.Fatal(err)
+	}
+	postError("/technical-plan/enable-document-adjustment", failureInput, "DOCUMENT_ADJUSTMENT_STALE")
 	largeMarkup := "<html><body>" + strings.Repeat("合成完整导出转换现场 ", 50000) + "WEB-LARGE-EXPORT-DIAGNOSTIC-END</body></html>"
 	if len(largeMarkup) <= service.DocumentExportInlineMarkupLimit {
 		t.Fatal("large export fixture did not exceed inline markup limit")

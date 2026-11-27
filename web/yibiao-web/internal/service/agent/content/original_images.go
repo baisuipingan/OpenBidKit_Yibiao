@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +22,7 @@ import (
 )
 
 const originalImagePrefix = "original-images/"
+const partialOriginalImageManifest = "content-partial-manifest.json"
 
 const originalImagePathPattern = `original-images/[0-9a-f]{64}\.[a-z0-9]{2,5}`
 
@@ -125,13 +128,18 @@ func checkOriginalImageManifest(workspace string, sections []Section) error {
 		return err
 	}
 	defer root.Close()
+	_, err = readOriginalImageManifest(root, sections)
+	return err
+}
+
+func readOriginalImageManifest(root *os.Root, sections []Section) (Manifest, error) {
+	var manifest Manifest
 	raw, err := root.ReadFile(ManifestFile)
 	if err != nil {
-		return err
+		return manifest, err
 	}
-	var manifest Manifest
 	if err := json.Unmarshal(cleanJSON(raw), &manifest); err != nil {
-		return fmt.Errorf("正文清单格式无效：%w", err)
+		return manifest, fmt.Errorf("正文清单格式无效：%w", err)
 	}
 	targets := make(map[string]bool, len(sections))
 	for _, section := range sections {
@@ -139,12 +147,77 @@ func checkOriginalImageManifest(workspace string, sections []Section) error {
 	}
 	for _, item := range manifest.Generated {
 		if !targets[item.NodeID] {
-			return fmt.Errorf("正文清单小节 ID 重复或不属于本次任务：%s", item.NodeID)
+			return manifest, fmt.Errorf("正文清单小节 ID 重复或不属于本次任务：%s", item.NodeID)
 		}
 		delete(targets, item.NodeID)
 	}
 	if len(targets) != 0 {
-		return errors.New("正文清单缺少本次任务的小节")
+		return manifest, errors.New("正文清单缺少本次任务的小节")
 	}
-	return nil
+	return manifest, nil
+}
+
+// Retain verified chapter files after other chapters have failed original-image validation.
+func retainPartialOriginalImageSections(workspace string, sections []Section, format BodyFormat, restored *validatedOriginalRestoration) ([]string, error) {
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	manifest, err := readOriginalImageManifest(root, sections)
+	if err != nil {
+		return nil, err
+	}
+	format = manifest.sectionBodyFormat(format)
+	files := make([]string, 0, len(manifest.Generated))
+	for i := range manifest.Generated {
+		item := &manifest.Generated[i]
+		status := normalizeSectionStatus(item.Status)
+		if status == "error" {
+			continue
+		}
+		item.Status = "pending"
+		if status == "running" {
+			continue
+		}
+		body, file, err := readSectionFileLocation(root, *item, format)
+		if err != nil {
+			item.Status, item.Error = "error", err.Error()
+			continue
+		}
+		if strings.TrimSpace(body.Content) == "" {
+			continue
+		}
+		file = filepath.ToSlash(file)
+		if !fs.ValidPath(file) || !strings.HasPrefix(file, SectionsDir+"/") || strings.Contains(file, "*") {
+			continue
+		}
+		info, err := root.Lstat(file)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if err := verifyOriginalImagesInSection(item.NodeID, body.Content, restored); err != nil {
+			item.Status, item.Error = "error", err.Error()
+			continue
+		}
+		item.Status, item.Error, item.Path = "done", "", file
+		files = append(files, file)
+	}
+	// A pending entry may still point at another completed file in the manifest.
+	// Clear its references in the stored manifest so only verified chapters can be synced.
+	for i := range manifest.Generated {
+		item := &manifest.Generated[i]
+		if item.Status == "pending" {
+			item.Path, item.File = "", ""
+		}
+	}
+	raw, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	// Write a separate artifact manifest so resuming still uses the original local filenames.
+	if err := replaceOriginalRestorationFile(root, partialOriginalImageManifest, raw); err != nil {
+		return nil, err
+	}
+	return append(files, partialOriginalImageManifest), nil
 }

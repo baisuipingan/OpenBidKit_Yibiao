@@ -173,7 +173,8 @@ func (s *TechnicalPlanService) PersistContentGenerationStart(
 	pendingSections map[string]any,
 	review ...BusinessContentReview,
 ) error {
-	return s.PersistContentGenerationStartWithLayout(ctx, tenantID, projectID, taskID, pendingSections, false, review...)
+	_, err := s.PersistContentGenerationStartWithLayout(ctx, tenantID, projectID, taskID, pendingSections, false, TargetedContentGeneration{}, nil, ContentWordRange{}, nil, review...)
+	return err
 }
 
 func (s *TechnicalPlanService) PersistContentGenerationStartWithLayout(
@@ -181,14 +182,18 @@ func (s *TechnicalPlanService) PersistContentGenerationStartWithLayout(
 	tenantID, projectID, taskID string,
 	pendingSections map[string]any,
 	layoutEnabled bool,
+	target TargetedContentGeneration,
+	imagePlan *ContentImagePlan,
+	wordRange ContentWordRange,
+	postprocessing *ContentPostprocessing,
 	review ...BusinessContentReview,
-) error {
+) (map[string]any, error) {
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{ProjectID: pid, TenantID: tid}); err != nil {
-		return err
+		return nil, err
 	}
 	task := map[string]any{
 		"task_id": taskID, "type": "content-generation", "status": "running",
@@ -197,7 +202,20 @@ func (s *TechnicalPlanService) PersistContentGenerationStartWithLayout(
 	if layoutEnabled {
 		task["layout_enabled"] = true
 	}
+	if len(target.NodeIDs) > 0 {
+		task["target"] = target
+	}
+	if imagePlan != nil {
+		task["image_plan"] = imagePlan
+	}
+	if wordRange.Enabled() {
+		task["word_range"] = wordRange
+	}
+	if postprocessing != nil {
+		task["postprocessing"] = postprocessing
+	}
 	update := map[string]any{"contentGenerationTask": task}
+	pendingSections = target.DropRetainedSections(pendingSections)
 	if len(pendingSections) > 0 {
 		update["contentGenerationSections"] = pendingSections
 	}
@@ -210,16 +228,29 @@ func (s *TechnicalPlanService) PersistContentGenerationStartWithLayout(
 	}
 	raw, err := json.Marshal(update)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = s.pool.Exec(ctx, `
+	var sectionState []byte
+	err = s.pool.QueryRow(ctx, `
 UPDATE technical_plan_meta SET extra = (
-  CASE WHEN extra #>> '{contentGenerationTask,task_id}' IS DISTINCT FROM $3::jsonb #>> '{contentGenerationTask,task_id}'
-            OR $3::jsonb ? 'businessContentReview'
+  CASE WHEN $3::jsonb ? 'businessContentReview' OR (
+     $3::jsonb #> '{contentGenerationTask,target}' IS NULL AND
+     extra #>> '{contentGenerationTask,task_id}' IS DISTINCT FROM $3::jsonb #>> '{contentGenerationTask,task_id}')
     THEN extra - 'businessAutoFill'
-    ELSE extra END) || $3::jsonb, updated_at = now()
-WHERE tenant_id = $1 AND project_id = $2`, tid, pid, raw)
-	return err
+    ELSE extra END) || $3::jsonb ||
+    CASE WHEN $3::jsonb #> '{contentGenerationTask,target}' IS NOT NULL AND $3::jsonb ? 'contentGenerationSections'
+      THEN jsonb_build_object('contentGenerationSections',
+        COALESCE(extra->'contentGenerationSections','{}'::jsonb) || ($3::jsonb->'contentGenerationSections'))
+      ELSE '{}'::jsonb END,
+  updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2
+RETURNING COALESCE(extra->'contentGenerationSections','{}'::jsonb)`, tid, pid, raw).Scan(&sectionState)
+	if err != nil {
+		return nil, err
+	}
+	var sections map[string]any
+	err = json.Unmarshal(sectionState, &sections)
+	return sections, err
 }
 
 // PersistOutlineGenerationProgress advances the currently registered outline task.

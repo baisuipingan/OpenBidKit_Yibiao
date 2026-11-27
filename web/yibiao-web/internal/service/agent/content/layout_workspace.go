@@ -118,12 +118,16 @@ func (w *LayoutWorkspace) ReplaceSection(id, beforeHash, after string) error {
 }
 
 func (w *LayoutWorkspace) replace(location string, data []byte) error {
+	return replaceWorkspaceFile(w.root, location, data)
+}
+
+func replaceWorkspaceFile(root *os.Root, location string, data []byte) error {
 	tmp := filepath.Join(filepath.Dir(location), ".layout-"+uuid.NewString())
-	file, err := w.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	file, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	defer w.root.Remove(tmp)
+	defer root.Remove(tmp)
 	_, writeErr := file.Write(data)
 	closeErr := file.Close()
 	if writeErr != nil {
@@ -132,5 +136,5 @@ func (w *LayoutWorkspace) replace(location string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return w.root.Rename(tmp, location)
+	return root.Rename(tmp, location)
 }

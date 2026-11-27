@@ -7,6 +7,7 @@ import WordExportPreview from '../../../shared/ui/WordExportPreview';
 import type { OutlineItem } from '../../../shared/types';
 import type { ExportFormatConfig, ExportTemplateRecord } from '../../../shared/types/exportFormat';
 import { ExportTemplateEditorDialog, TemplatePreview } from '../../export-format/pages/ExportFormatPage';
+import { openWebPet, useWebPetEnabled } from '../../plugins/webPetState';
 import type { WordExportProgressEvent } from '../../../shared/types';
 import AnalysisPage from './AnalysisPage';
 import ContentPage from './ContentPage';
@@ -93,6 +94,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
 
   const activeIndex = Math.max(0, FEASIBILITY_STEPS.indexOf(state.step));
   const isWebRuntime = window.yibiao?.platform === 'web';
+  const webPetEnabled = useWebPetEnabled();
   const activeTaskField = state.analysisTask?.status === 'running' ? 'analysisTask'
     : state.outlineTask?.status === 'running' ? 'outlineTask'
     : state.outlineAdjustmentTask?.status === 'running' ? 'outlineAdjustmentTask'
@@ -631,6 +633,11 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
           tooltip: aiAdjustTooltip,
           onClick: () => { void handleAiAdjustClick(); },
         },
+        ...(webPetEnabled ? [{
+          id: 'open-web-pet',
+          label: '打开桌宠',
+          onClick: openWebPet,
+        }] : []),
       ],
     }] : []),
     {

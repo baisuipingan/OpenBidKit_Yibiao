@@ -142,6 +142,30 @@ func (h *Content) stopBusinessAutoFill(ctx context.Context, taskID string) error
 	}
 }
 
+// A failed worker persists its result before releasing the in-memory task.
+func (h *Content) waitFailedBusinessAutoFill(ctx context.Context, scope bidScopeKey, taskID string) bool {
+	h.mu.RLock()
+	worker := h.businessFills[taskID]
+	h.mu.RUnlock()
+	if worker == nil {
+		return false
+	}
+	state, err := h.planSvc.LoadState(ctx, scope.tenantID, scope.projectID)
+	if err != nil || state.ContentTechnicalStatus != "success" ||
+		state.BusinessContentReview == nil || state.BusinessContentReview.TaskID != taskID ||
+		state.BusinessContentReview.Status != "fill-error" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-worker.done:
+		return true
+	}
+}
+
 func (h *Content) resumeBusinessAutoFill(ctx context.Context, tenant, project, owner string, review service.BusinessContentReview) error {
 	if err := h.planSvc.SetBusinessContentReviewStatus(ctx, tenant, project, review.TaskID, review.Status, "filling"); err != nil {
 		return err

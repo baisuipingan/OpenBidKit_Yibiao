@@ -72,11 +72,13 @@ type FileRef struct {
 //   - TenantID / ProjectID 决定数据可见范围
 //   - WorkspaceDir 决定文件读写的根目录
 type Invocation struct {
-	TenantID  string
-	ProjectID string
-	UserID    string
-	TaskID    string
-	SessionID string
+	TenantID              string
+	ProjectID             string
+	UserID                string
+	TaskID                string
+	SessionID             string
+	DocumentHTMLFigures   bool
+	CheckHTMLFigureLayout bool
 	// WorkspaceDir 是 Agent 的工作目录，工具产出的文件应写在这里
 	WorkspaceDir string
 	// Args 是 Agent 传入的参数（已解析）
@@ -267,7 +269,27 @@ type GenerateImageArgs struct {
 	// Alt 替代文本
 	Alt string `json:"alt"`
 	// Width HTML 画布宽度
-	Width int `json:"width"`
+	Width     int    `json:"width"`
+	FrameSize string `json:"frame_size"`
+}
+
+func (a GenerateImageArgs) DocumentFrame() string {
+	switch a.FrameSize {
+	case "square", "wide", "tall", "panorama":
+		return a.FrameSize
+	default:
+		return "wide"
+	}
+}
+
+// ImageLayoutError carries repair instructions for a generated image tool call.
+type ImageLayoutError struct {
+	FigureID string
+	Issues   []string
+}
+
+func (e *ImageLayoutError) Error() string {
+	return "HTML 配图排版需要修复"
 }
 
 // ImageGenerator 是图片生成能力的接口。

@@ -1167,6 +1167,11 @@ func (t *Task) ResyncContent(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	release, err := t.reserveBidProject(bidScopeKey{tenantID, projectID})
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	var req struct {
 		TaskID string `json:"taskId"`
@@ -1175,11 +1180,14 @@ func (t *Task) ResyncContent(c echo.Context) error {
 
 	taskID := req.TaskID
 	if taskID == "" {
-		ids, listErr := t.artifacts.LatestTaskIDs(c.Request().Context(), tenantID, "content", 10)
-		if listErr != nil || len(ids) == 0 {
+		current, lookupErr := t.tpSvc.LoadContentTaskSnapshot(c.Request().Context(), tenantID, projectID)
+		if lookupErr != nil {
+			return httpx.Internal(lookupErr)
+		}
+		if current == nil {
 			return httpx.Fail(c, "NO_TASK", "找不到可用的正文任务")
 		}
-		taskID = ids[0]
+		taskID = current.TaskID
 	}
 
 	n, syncErr := t.tpSvc.SyncContentFromArtifacts(

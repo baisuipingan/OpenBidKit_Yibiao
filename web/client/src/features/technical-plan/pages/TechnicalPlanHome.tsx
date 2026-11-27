@@ -1971,7 +1971,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
                 {isWebRuntime && !exportProgress.error && exportProgress.assetId && !exportProgress.showPreview && (
                   <button className="primary-action" type="button" onClick={() => setExportProgress(prev => ({ ...prev, showPreview: true }))}>预览整本排版</button>
                 )}
-                {exportProgress.adjustmentFailureId && (
+                {exportProgress.adjustmentFailureId && canAdjustDocument && (
                   <button className="primary-action" type="button" onClick={() => {
                     setDocumentAdjustmentDialog({ failureId: exportProgress.adjustmentFailureId });
                     setExportProgress(initialExportProgress);
@@ -1982,7 +1982,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
                     if (exportProgress.invalidSectionId) openInvalidSection(exportProgress.invalidSectionId);
                   }}>修正该小节</button>
                 )}
-                <Dialog.Close className={exportProgress.invalidSectionId || exportProgress.adjustmentFailureId || ((exportProgress.filePath || exportProgress.assetId) && !exportProgress.error) ? 'secondary-action' : 'primary-action'} type="button">知道了</Dialog.Close>
+                <Dialog.Close className={exportProgress.invalidSectionId || (exportProgress.adjustmentFailureId && canAdjustDocument) || ((exportProgress.filePath || exportProgress.assetId) && !exportProgress.error) ? 'secondary-action' : 'primary-action'} type="button">知道了</Dialog.Close>
               </div>
             )}
           </Dialog.Content>

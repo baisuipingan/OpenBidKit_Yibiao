@@ -1,6 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import WebPetLauncher from '../features/plugins/components/WebPetLauncher';
 import { BridgeError, getProjectId, loadWebProjectTasks, onWebEventReconnect, onWebProjectChange, type WebProjectTaskStatus } from '../shared/bridge/web';
 import type { AgentRuntimeStatus } from '../shared/types';
+import type { SectionId } from '../shared/types/navigation';
+
+interface RuntimeStatusProps {
+  onSectionChange: (section: SectionId) => void;
+}
 
 const phaseLabels: Record<string, string> = {
   stopped: 'Agent 已停止',
@@ -133,7 +139,7 @@ const taskStatusLabels: Record<string, string> = {
   pending: '等待开始',
 };
 
-function WebRuntimeStatusBar() {
+function WebRuntimeStatusBar({ onSectionChange }: RuntimeStatusProps) {
   const projectId = useSyncExternalStore(onWebProjectChange, getProjectId);
   const [snapshot, setSnapshot] = useState<{ projectId: string; tasks: WebProjectTaskStatus[] }>();
 
@@ -184,31 +190,47 @@ function WebRuntimeStatusBar() {
     };
   }, [projectId]);
 
-  const tasks = snapshot?.projectId === projectId ? snapshot.tasks : [];
-  if (!tasks.length) return <RuntimeStatusBar key={projectId} />;
-
+  const projectSnapshot = snapshot?.projectId === projectId ? snapshot : undefined;
+  const tasks = projectSnapshot?.tasks || [];
   const task = tasks[0];
-  const title = taskLabels[task.type] || '项目任务';
-  const phase = task.phase && contentPhaseLabels[task.phase];
-  const status = taskStatusLabels[task.status] || '执行中';
-  const tone = task.status === 'running' ? 'running' : 'info';
+  const title = taskLabels[task?.type] || '项目任务';
+  const phase = task?.phase && contentPhaseLabels[task.phase];
+  const status = taskStatusLabels[task?.status] || '执行中';
+  const tone = task?.status === 'running' ? 'running' : 'info';
+  const detail = phase && phase !== title ? `${status} · ${phase}` : status;
 
   return (
-    <div className={`agent-runtime-status-bar has-project-task is-${tone}`} role="status" aria-live="polite">
-      <span className="agent-runtime-status-dot" aria-hidden="true" />
-      <div className="agent-runtime-status-copy">
-        <strong>{title}</strong>
-        <span>{phase && phase !== title ? `${status} · ${phase}` : status}</span>
-      </div>
-      <div className="agent-runtime-status-meta">
-        {task.progress !== undefined && <em>任务 {task.progress}%</em>}
-        {phase && task.phaseProgress !== undefined && <em>当前阶段 {task.phaseProgress}%</em>}
-        {tasks.length > 1 && <em>共 {tasks.length} 项任务</em>}
-      </div>
-    </div>
+    <>
+      {task ? (
+        <div className={`agent-runtime-status-bar has-project-task is-${tone}`} role="status" aria-live="polite">
+          <span className="agent-runtime-status-dot" aria-hidden="true" />
+          <div className="agent-runtime-status-copy">
+            <strong>{title}</strong>
+            <span>{detail}</span>
+          </div>
+          <div className="agent-runtime-status-meta">
+            {task.progress !== undefined && <em>任务 {task.progress}%</em>}
+            {phase && task.phaseProgress !== undefined && <em>当前阶段 {task.phaseProgress}%</em>}
+            {tasks.length > 1 && <em>共 {tasks.length} 项任务</em>}
+          </div>
+        </div>
+      ) : <RuntimeStatusBar key={projectId} />}
+      <WebPetLauncher
+        onSectionChange={onSectionChange}
+        projectSelected={Boolean(projectId)}
+        taskStatusLoaded={Boolean(projectSnapshot)}
+        taskCount={tasks.length}
+        task={task && {
+          title,
+          detail,
+          progress: task.progress,
+          section: task.type.startsWith('feasibility-') ? 'feasibility-report' : 'technical-plan',
+        }}
+      />
+    </>
   );
 }
 
-export default function AgentRuntimeStatusBar() {
-  return window.yibiao.platform === 'web' ? <WebRuntimeStatusBar /> : <RuntimeStatusBar />;
+export default function AgentRuntimeStatusBar(props: RuntimeStatusProps) {
+  return window.yibiao.platform === 'web' ? <WebRuntimeStatusBar {...props} /> : <RuntimeStatusBar />;
 }

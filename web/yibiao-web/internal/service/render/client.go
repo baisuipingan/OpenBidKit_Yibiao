@@ -19,10 +19,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/patrick/yibiao-web/internal/service/textutil"
 	"io"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/patrick/yibiao-web/internal/service/textutil"
 )
 
 // Client 是渲染 sidecar 的客户端。
@@ -65,12 +67,13 @@ type renderResponse struct {
 		Message string `json:"message"`
 	} `json:"error"`
 	Data *struct {
-		PNG         string  `json:"png"`
-		Width       int     `json:"width"`
-		Height      int     `json:"height"`
-		AspectRatio float64 `json:"aspectRatio"`
-		TooWide     bool    `json:"tooWide"`
-		MimeType    string  `json:"mimeType"`
+		PNG          string   `json:"png"`
+		Width        int      `json:"width"`
+		Height       int      `json:"height"`
+		AspectRatio  float64  `json:"aspectRatio"`
+		TooWide      bool     `json:"tooWide"`
+		MimeType     string   `json:"mimeType"`
+		LayoutIssues []string `json:"layoutIssues"`
 	} `json:"data"`
 }
 
@@ -119,6 +122,18 @@ type HTMLOptions struct {
 	BackgroundColor string
 	// Static disables scripts and external resources and uses the HTML as a full document.
 	Static bool
+	// FrameSize selects a fixed document figure canvas.
+	FrameSize   string
+	CheckLayout bool
+}
+
+// LayoutIssues reports errors that can be corrected by editing the image source.
+type LayoutIssues struct {
+	Issues []string
+}
+
+func (e *LayoutIssues) Error() string {
+	return "HTML 配图排版需要修复：" + strings.Join(e.Issues, "；")
 }
 
 // HTML 把 HTML 片段渲染成 PNG。
@@ -140,6 +155,12 @@ func (c *Client) HTML(ctx context.Context, html string, opts HTMLOptions) (*Imag
 	}
 	if opts.Static {
 		body["static"] = true
+	}
+	if opts.FrameSize != "" {
+		body["frameSize"] = opts.FrameSize
+	}
+	if opts.CheckLayout {
+		body["checkLayout"] = true
 	}
 
 	return c.post(ctx, "/render/html", body)
@@ -183,6 +204,9 @@ func (c *Client) post(ctx context.Context, path string, body any) (*Image, error
 			msg = out.Error.Message
 		}
 		return nil, fmt.Errorf("%s", msg)
+	}
+	if len(out.Data.LayoutIssues) > 0 {
+		return nil, &LayoutIssues{Issues: out.Data.LayoutIssues}
 	}
 
 	png, err := base64.StdEncoding.DecodeString(out.Data.PNG)

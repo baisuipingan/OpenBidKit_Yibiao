@@ -79,7 +79,7 @@ func New(d Deps) (*echo.Echo, func()) {
 		AllowOrigins:     d.Config.HTTP.AllowedOrigins,
 		AllowMethods:     []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodOptions},
 		AllowHeaders:     []string{"Content-Type", "Authorization", "X-Project-Id", "X-Request-Id"},
-		ExposeHeaders:    []string{"X-Request-Id"},
+		ExposeHeaders:    []string{"X-Request-Id", "Content-Disposition"},
 		AllowCredentials: true,
 		MaxAge:           3600,
 	}))
@@ -484,7 +484,7 @@ func New(d Deps) (*echo.Echo, func()) {
 	feasibilityH := handler.NewFeasibility(d.Pool, uploadSvc, agentSvc, settingsSvc, d.Bus)
 
 	// 资信库
-	credentialH := handler.NewCredential(d.Pool, uploadSvc, artifactSvc)
+	credentialH := handler.NewCredential(d.Pool, uploadSvc, artifactSvc, settingsSvc)
 
 	// AI 连通性测试（设置页「测试」按钮）
 	aiH := handler.NewAI(settingsSvc, uploadSvc)
@@ -514,6 +514,7 @@ func New(d Deps) (*echo.Echo, func()) {
 	exportH.SetEventBus(d.Bus)
 	exportH.SetTasks(taskH)
 	contentH.SetLayoutServices(exportH, renderClient, agentSvc)
+	contentH.EnableContentPlanning()
 	configH := handler.NewConfig(settingsSvc, d.Bus)
 
 	// 工具回调：按 sessionId 反查上下文
@@ -531,12 +532,14 @@ func New(d Deps) (*echo.Echo, func()) {
 				return agenttool.Invocation{}, fmt.Errorf("会话不存在或已结束")
 			}
 			return agenttool.Invocation{
-				TenantID:     sc.TenantID,
-				ProjectID:    sc.ProjectID,
-				UserID:       sc.UserID,
-				TaskID:       sc.TaskID,
-				SessionID:    sc.SessionID,
-				WorkspaceDir: sc.WorkspaceDir,
+				TenantID:              sc.TenantID,
+				ProjectID:             sc.ProjectID,
+				UserID:                sc.UserID,
+				TaskID:                sc.TaskID,
+				SessionID:             sc.SessionID,
+				WorkspaceDir:          sc.WorkspaceDir,
+				DocumentHTMLFigures:   sc.DocumentHTMLFigures,
+				CheckHTMLFigureLayout: sc.CheckHTMLFigureLayout,
 			}, nil
 		}, &questionAnswerer{client: agentClient}, &questionLister{client: agentClient}, &eventPublisherAdapter{bus: d.Bus}, agentSvc.ActiveSessions)
 
@@ -813,7 +816,7 @@ func reconcileStaleContentTasks(
 		}
 		if runStatus == taskrun.StatusSuccess || runStatus == "completed" {
 			n, syncErr := tpSvc.SyncContentFromArtifacts(ctx, row.TenantID, row.ProjectID, row.TaskID, artifacts, log)
-			if syncErr != nil || n == 0 {
+			if (syncErr != nil || n == 0) && !row.Targeted {
 				sections, written, buildErr := tpSvc.BuildContentSectionsFromNodes(ctx, row.TenantID, row.ProjectID)
 				if buildErr == nil && written > 0 {
 					_ = tpSvc.PersistContentGenerationSuccess(ctx, row.TenantID, row.ProjectID, row.TaskID, sections, written)
@@ -825,11 +828,13 @@ func reconcileStaleContentTasks(
 					}
 					continue
 				}
-			} else if log != nil {
-				log.Info("僵尸正文任务已同步为成功",
-					slog.String("task_id", row.TaskID),
-					slog.Int("written", n),
-				)
+			} else if syncErr == nil && n > 0 {
+				if log != nil {
+					log.Info("僵尸正文任务已同步为成功",
+						slog.String("task_id", row.TaskID),
+						slog.Int("written", n),
+					)
+				}
 				continue
 			}
 		}
@@ -840,13 +845,14 @@ func reconcileStaleContentTasks(
 			}
 		}
 		msg := "正文生成已中断（进程重启或任务丢失），可重新生成"
-		if markErr := tpSvc.PersistContentGenerationInterrupted(ctx, row.TenantID, row.ProjectID, row.TaskID, msg); markErr != nil {
+		marked, markErr := tpSvc.PersistContentGenerationInterrupted(ctx, row.TenantID, row.ProjectID, row.TaskID, msg)
+		if markErr != nil {
 			if log != nil {
 				log.Warn("标记正文中断失败", slog.String("task_id", row.TaskID), slog.String("error", markErr.Error()))
 			}
 			continue
 		}
-		if log != nil {
+		if marked && log != nil {
 			log.Info("僵尸正文任务已标为 interrupted", slog.String("task_id", row.TaskID))
 		}
 	}

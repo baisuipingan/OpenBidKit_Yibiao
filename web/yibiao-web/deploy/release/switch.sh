@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=/opt/openbidkit-web-migration
-release="$root/releases/0.1.53-web"
+release="$root/releases/0.1.65-web"
 site=/opt/1panel/www/openbidkit-web-migration
 api=openbidkit-migration-api
 agent=openbidkit-migration-agent
 render=openbidkit-migration-render
-rollback_suffix=pre0530
+render_image="$render:${release##*/}"
+rollback_suffix=pre0650
 
 case "${1:-}" in
   stage)
@@ -33,10 +34,7 @@ case "${1:-}" in
     tar -tzf "$release/pre-release-agent.tar.gz" >/dev/null
     active=$(docker exec openbidkit-migration-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select count(*) from task_runs where status in ('\''running'\'','\''pending'\'','\''waiting'\'')"')
     test "$active" = 0
-    test -s "$release/render/src/word-layout.js"
-    test -s "$release/render/src/index.mjs"
-    test -s "$release/render/src/word-chrome.mjs"
-    test -s "$release/render/src/chrome/index.mjs"
+    docker image inspect "$render_image" >/dev/null
     test -x "$release/openxml/openxmlhelper"
     for service in "$api" "$agent" "$render"; do
       if docker container inspect "$service-$rollback_suffix" >/dev/null 2>&1; then
@@ -53,13 +51,9 @@ case "${1:-}" in
     docker run -d --name "$render" --network openbidkit-migration --network-alias render \
       --restart unless-stopped --log-driver json-file --log-opt max-size=20m --log-opt max-file=4 --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
       --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --init \
-      --memory 800m --cpus 1 --workdir /sidecar --env-file "$root/agent.env" \
-      -e RENDER_HOST=0.0.0.0 -e PLAYWRIGHT_BROWSERS_PATH=/browsers -e MERMAID_SCRIPT=/mermaid/mermaid.min.js -e HOME=/tmp \
-      -v /opt/yibiao-dev/workspace/.cache/ms-playwright:/browsers:ro \
-      -v /opt/yibiao-dev/workspace/client/node_modules/mermaid/dist:/mermaid:ro \
-      -v /opt/yibiao-dev/workspace/yibiao-web/sidecars/render/node_modules:/sidecar/node_modules:ro \
-      -v "$release/render/src:/sidecar/src:ro" \
-      --entrypoint /usr/local/bin/node openbidkit-migration-render:local src/index.mjs >/dev/null
+      --memory 800m --cpus 1 --env-file "$root/agent.env" \
+      -e RENDER_HOST=0.0.0.0 -e HOME=/tmp \
+      --entrypoint /usr/local/bin/node "$render_image" src/index.mjs >/dev/null
     docker run -d --name "$agent" --network openbidkit-migration --network-alias agent \
       --restart unless-stopped --log-driver json-file --log-opt max-size=20m --log-opt max-file=4 --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
       --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --init \
@@ -88,8 +82,9 @@ case "${1:-}" in
   publish)
     curl -fsS http://127.0.0.1:18453/health/ready >/dev/null
     docker exec "$api" curl -fsS --max-time 3 http://agent:7070/health >/dev/null
-    install -m 644 "$release/dist/index.html" "$site/.index-0530.html"
-    mv "$site/.index-0530.html" "$site/index.html"
+    docker exec "$api" curl -fsS --max-time 3 http://render:7071/health >/dev/null
+    install -m 644 "$release/dist/index.html" "$site/.index-0650.html"
+    mv "$site/.index-0650.html" "$site/index.html"
     ;;
   rollback)
     for service in "$render" "$agent" "$api"; do

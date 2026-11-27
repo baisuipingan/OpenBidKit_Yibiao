@@ -9,21 +9,25 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/patrick/yibiao-web/internal/config"
 	"github.com/patrick/yibiao-web/internal/db"
+	"github.com/patrick/yibiao-web/internal/events"
 	"github.com/patrick/yibiao-web/internal/http/httpx"
 	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
+	"github.com/patrick/yibiao-web/internal/service/imageplan"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/service/secret"
 	"github.com/patrick/yibiao-web/internal/service/settings"
@@ -39,11 +43,13 @@ func (a testContentRunRecorder) Create(ctx context.Context, req agent.TaskRunCre
 }
 
 func TestContentPauseAndResume(t *testing.T) {
-	t.Run("restricted HTML", func(t *testing.T) { testContentPauseAndResume(t, false) })
-	t.Run("existing Markdown workspace", func(t *testing.T) { testContentPauseAndResume(t, true) })
+	t.Run("restricted HTML", func(t *testing.T) { testContentPauseAndResume(t, false, false, false) })
+	t.Run("existing Markdown workspace", func(t *testing.T) { testContentPauseAndResume(t, true, false, false) })
+	t.Run("targeted chapter retry", func(t *testing.T) { testContentPauseAndResume(t, false, true, false) })
+	t.Run("replace completed chapter", func(t *testing.T) { testContentPauseAndResume(t, false, true, true) })
 }
 
-func testContentPauseAndResume(t *testing.T, legacy bool) {
+func testContentPauseAndResume(t *testing.T, legacy, targeted, replaceExisting bool) {
 	dsn := os.Getenv("YIBIAO_CONTENT_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set YIBIAO_CONTENT_TEST_DATABASE_URL to a disposable PostgreSQL database")
@@ -80,7 +86,7 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 	}
 	first, second := uuid.NewString(), uuid.NewString()
 	for i, node := range []string{first, second} {
-		if _, err := pool.Exec(ctx, "INSERT INTO technical_plan_outline_nodes (node_id, project_id, tenant_id, sort_order, level, title) VALUES ($1,$2,$3,$4,1,$5)",
+		if _, err := pool.Exec(ctx, "INSERT INTO technical_plan_outline_nodes (node_id, project_id, tenant_id, sort_order, level, title, description) VALUES ($1,$2,$3,$4,1,$5,'说明施工组织架构与实施计划')",
 			node, project, tenant, i, "第"+fmt.Sprint(i+1)+"章"); err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +102,7 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 		t.Fatal(err)
 	}
 	var lock sync.Mutex
-	var workdir, resumePrompt string
+	var workdir, latestPrompt string
 	sessions, runs, pauses := 0, 0, 0
 	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasSuffix(req.URL.Path, "/events") {
@@ -129,7 +135,7 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 				t.Error(err)
 			}
 			runs++
-			resumePrompt = input.Stages[0].Prompt
+			latestPrompt = input.Stages[0].Prompt
 		case strings.HasSuffix(req.URL.Path, "/cancel"):
 			if req.URL.Query().Get("wait") != "1" {
 				t.Error("pause did not request settled cancellation")
@@ -138,11 +144,17 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": out})
 	}))
-	defer sidecar.Close()
+	defer func() {
+		sidecar.CloseClientConnections()
+		sidecar.Close()
+	}()
 	runSvc := taskrun.NewService(pool, log)
 	agentSvc := agent.NewService(agent.NewClient(sidecar.URL, ""), workspaces, log)
 	agentSvc.SetTaskRunRecorder(testContentRunRecorder{runSvc})
-	handler := NewContent(content.NewRunner(agentSvc, assets, log), plan, cfg, assets, nil)
+	// This sidecar fixture owns completion and does not execute stage callbacks.
+	agentSvc.SetStageCallbackURL(sidecar.URL + AgentStageValidationPath)
+	bus := events.NewBus()
+	handler := NewContent(content.NewRunner(agentSvc, assets, log), plan, cfg, assets, bus)
 	handler.SetTaskRunLister(runSvc)
 	e := echo.New()
 	e.HTTPErrorHandler = httpx.ErrorHandler
@@ -154,6 +166,7 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 		}
 	})
 	handler.Register(e.Group("/api"))
+	e.POST("/api/technical-plan/save-content-generation-options", NewTechnicalPlan(plan, nil).SaveContentGenerationOptions)
 	call := func(path, body string) map[string]any {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPost, "/api"+path, strings.NewReader(body))
@@ -169,7 +182,306 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 		}
 		return envelope.Data
 	}
-	started := call("/content/generate", "{}")
+	const htmlImageTypes = "工序带宽图、分阶段对比图"
+	// Keep the existing Markdown case as the control with HTML illustrations disabled.
+	imageKind := "htmlImage"
+	if legacy {
+		imageKind = "mermaid"
+	}
+	call("/technical-plan/save-content-generation-options", fmt.Sprintf(
+		`{"imageQuantity":100,"useAiImages":false,"useHtmlImages":%t,"useMermaidImages":%t,"htmlImageTypes":%q,
+		  "useSingleImageLayout":false,"useImageTextLayout":false,"useThreeImagesLayout":false,"useFourImagesLayout":true}`,
+		!legacy, legacy, htmlImageTypes,
+	))
+	assertImagePrompt := func() {
+		t.Helper()
+		lock.Lock()
+		prompt := latestPrompt
+		lock.Unlock()
+		allowed := "HTML 图片允许的类型："
+		if !strings.Contains(prompt, "生成方式 `"+imageKind+"`") ||
+			strings.Contains(prompt, allowed) == legacy ||
+			(!legacy && (!strings.Contains(prompt, allowed+htmlImageTypes+"。") ||
+				!strings.Contains(prompt, "四宫格（fourImages）"))) {
+			t.Fatalf("unexpected illustration instructions with kind %q: %s", imageKind, prompt)
+		}
+	}
+	if targeted {
+		unrelated := uuid.NewString()
+		firstBody := `<p>完成的正文</p><figure data-yb-size="wide" data-yb-fit="contain"><img data-yb-asset-ref="reference/existing.png" alt="原图"></figure>`
+		retainedBody, err := openxml.EncodeRestrictedBody(firstBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "INSERT INTO technical_plan_outline_nodes (node_id, project_id, tenant_id, sort_order, level, title) VALUES ($1,$2,$3,2,1,'无关失败章节')",
+			unrelated, project, tenant); err != nil {
+			t.Fatal(err)
+		}
+		priorID := uuid.NewString()
+		initial, _, err := plan.BuildContentSectionsFromNodes(ctx, tenant, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorImages := &service.ContentImagePlan{
+			HTMLTypes: htmlImageTypes,
+			Plan: imageplan.Plan{Allocations: []imageplan.Allocation{{
+				NodeID: second, Title: "第2章", Groups: []imageplan.Group{{
+					Layout: imageplan.LayoutFourImages, Kind: imageplan.KindHTML, Count: 4,
+				}},
+			}}},
+		}
+		if _, err := plan.PersistContentGenerationStartWithLayout(ctx, tenant, project, priorID, initial, false,
+			service.TargetedContentGeneration{}, priorImages, service.ContentWordRange{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		priorWorkspace := t.TempDir()
+		failedRun := content.Manifest{BodyFormat: content.BodyFormatHTML, Generated: []content.SectionState{
+			{NodeID: first, Title: "第1章", Status: "done", File: "completed.html"},
+			{NodeID: second, Title: "第2章", Status: "error", Error: "需要重试"},
+			{NodeID: unrelated, Title: "无关失败章节", Status: "failed", Error: "保留失败原因"},
+		}}
+		failedManifest, err := json.Marshal(failedRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(priorWorkspace, content.ManifestFile), failedManifest, 0600); err != nil {
+			t.Fatal(err)
+		}
+		priorSectionsDir := filepath.Join(priorWorkspace, content.SectionsDir)
+		if err := os.Mkdir(priorSectionsDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(priorSectionsDir, "completed.html"), []byte(firstBody), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := assets.CommitWorkspace(ctx, storage.Scope{TenantID: tenant, ProjectID: project}, "", priorWorkspace, artifact.CommitRules{
+			TaskID: priorID, Kind: artifact.KindContent, Include: []string{content.ManifestFile, content.SectionsDir + "/**"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// A whole run can finish with a mix of completed and failed chapters. The failure manifest
+		// must surface in load-state before the user can retry an individual chapter.
+		if n, err := plan.SyncContentFromArtifacts(ctx, tenant, project, priorID, assets, log); err != nil || n != 1 {
+			t.Fatalf("failed whole-run artifact wrote %d chapters, err = %v", n, err)
+		}
+		failedState, err := plan.LoadState(ctx, tenant, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		initial = failedState.ContentGenerationSections
+		for id, expected := range map[string]string{second: "需要重试", unrelated: "保留失败原因"} {
+			section, _ := initial[id].(map[string]any)
+			if section["status"] != "error" || section["error"] != expected {
+				t.Fatalf("failed whole-run chapter %s lost its status: %+v", id, section)
+			}
+		}
+		oldStatus := "pending"
+		var oldBody string
+		if replaceExisting {
+			oldBody = "<p>第二章已验收的正文，重生成通过前继续使用。</p>"
+			oldBody, err = openxml.EncodeRestrictedBody(oldBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := plan.UpdateSectionContentByProject(ctx, tenant, project, second, oldBody); err != nil {
+				t.Fatal(err)
+			}
+			oldSections, _, err := plan.BuildContentSectionsFromNodes(ctx, tenant, project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial[second] = oldSections[second]
+			if err := plan.PersistContentGenerationSuccess(ctx, tenant, project, priorID, initial, 2); err != nil {
+				t.Fatal(err)
+			}
+			priorState, err := plan.LoadState(ctx, tenant, project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial = priorState.ContentGenerationSections
+			oldStatus = "success"
+		}
+		_, stream := bus.Subscribe(ctx, events.Scope{TenantID: tenant, ProjectID: project}, []string{"task"})
+		assertSections := func(sections map[string]any, status string) {
+			t.Helper()
+			retried, _ := sections[second].(map[string]any)
+			if !reflect.DeepEqual(sections[first], initial[first]) || !reflect.DeepEqual(sections[unrelated], initial[unrelated]) || retried["status"] != status {
+				t.Fatalf("targeted chapter status = %#v, want %s with existing sibling statuses", sections, status)
+			}
+		}
+		requirement := "仅重试施工组织与排期"
+		started := call("/content/generate", fmt.Sprintf(`{"nodeIds":[%q],"force":true,"requirement":%q,"totalWords":30000,"imageQuantityPercent":30,"useSavedImageLayouts":true,"enabledImageKinds":[%q]}`, second, requirement, imageKind))
+		assertImagePrompt()
+		taskID, _ := started["taskId"].(string)
+		if started["sectionCount"] != float64(1) {
+			t.Fatalf("targeted generation started %+v", started)
+		}
+		assertEvent := func(status string, progress float64) {
+			t.Helper()
+			timeout := time.After(4 * time.Second)
+			for {
+				select {
+				case event := <-stream:
+					var message struct {
+						Task               map[string]any
+						TechnicalPlanPatch struct {
+							ContentGenerationSections map[string]any
+						}
+					}
+					if err := json.Unmarshal(event.Data, &message); err != nil {
+						t.Fatal(err)
+					}
+					sections := message.TechnicalPlanPatch.ContentGenerationSections
+					if message.Task["progress"] == progress && sections != nil {
+						assertSections(sections, status)
+						return
+					}
+				case <-timeout:
+					t.Fatalf("targeted generation did not send chapter statuses at progress %v", progress)
+				}
+			}
+		}
+		assertState := func(status, sectionStatus string) *service.PlanState {
+			t.Helper()
+			state, err := plan.LoadState(ctx, tenant, project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := service.ContentGenerationTarget(state.ContentGenerationTask)
+			if state.ContentGenerationTask["status"] != status || state.Outline[0].Content != retainedBody ||
+				!reflect.DeepEqual(target.NodeIDs, []string{second}) || target.Requirement != requirement {
+				t.Fatalf("targeted task state = %+v and scope = %+v", state.ContentGenerationTask, target)
+			}
+			if replaceExisting && status != "success" {
+				if !reflect.DeepEqual(target.RetainedNodeIDs, []string{second}) || state.Outline[1].Content != oldBody ||
+					!reflect.DeepEqual(state.ContentGenerationSections[second], initial[second]) {
+					t.Fatalf("replacement draft changed existing content or status: target=%+v body=%q section=%+v", target, state.Outline[1].Content, state.ContentGenerationSections[second])
+				}
+			}
+			assertSections(state.ContentGenerationSections, sectionStatus)
+			return state
+		}
+		assertEvent(oldStatus, 5)
+		assertState("running", oldStatus)
+		if marked, err := plan.PersistContentGenerationInterrupted(ctx, tenant, project, priorID, "过期中断"); err != nil || marked {
+			t.Fatalf("superseded task interruption was marked: %t, err = %v", marked, err)
+		}
+		assertState("running", oldStatus)
+		assertEvent(oldStatus, 10)
+		if paused := call("/tasks/pause-content-generation", "{}"); paused["status"] != "paused" {
+			t.Fatalf("targeted pause returned %+v", paused)
+		}
+		assertState("paused", oldStatus)
+		resumed := call("/content/resume", fmt.Sprintf(`{"taskId":%q}`, taskID))
+		if resumed["taskId"] != taskID || resumed["pendingCount"] != float64(1) {
+			t.Fatalf("targeted resume returned %+v", resumed)
+		}
+		assertImagePrompt()
+		lock.Lock()
+		dir, prompt := workdir, latestPrompt
+		lock.Unlock()
+		if !strings.Contains(prompt, requirement) || strings.Contains(prompt, first) || strings.Contains(prompt, unrelated) || strings.Contains(prompt, "全文不少于 30000 字") {
+			t.Fatalf("targeted resume prompt used the wrong requirement or scope: %s", prompt)
+		}
+		assertEvent(oldStatus, 10)
+		assertState("running", oldStatus)
+		call("/tasks/pause-content-generation", "{}")
+
+		// Commit a manifest that claims to contain an unselected chapter. Only the selected artifact may change the outline.
+		manifestPath := filepath.Join(dir, content.ManifestFile)
+		raw, err := os.ReadFile(manifestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var manifest content.Manifest
+		if err := json.Unmarshal(raw, &manifest); err != nil || len(manifest.Generated) != 1 || manifest.Generated[0].NodeID != second {
+			t.Fatalf("targeted manifest was not limited to the selected chapter: %+v, %v", manifest, err)
+		}
+		manifest.Generated[0].Status = "done"
+		manifest.Generated = append(manifest.Generated, content.SectionState{
+			NodeID: first, Title: "第1章", File: "unselected.html", Status: "done",
+		})
+		raw, err = json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifestPath, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		sectionsDir := filepath.Join(dir, content.SectionsDir)
+		if err := os.MkdirAll(sectionsDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		newBody := "<p>重试后完成的正文。</p>"
+		if err := os.WriteFile(filepath.Join(sectionsDir, manifest.Generated[0].File), []byte(newBody), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sectionsDir, "unselected.html"), []byte("<p>不应回写到第一章</p>"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		expectedSaved := float64(1)
+		if replaceExisting {
+			expectedSaved = 0
+		}
+		if result := call("/content/result", fmt.Sprintf(`{"taskId":%q,"save":true}`, taskID)); result["savedCount"] != expectedSaved {
+			t.Fatalf("targeted workspace result saved unexpected chapters: %+v", result)
+		}
+		assertState("paused", oldStatus)
+		if _, err := assets.CommitWorkspace(ctx, storage.Scope{TenantID: tenant, ProjectID: project}, "", dir, artifact.CommitRules{
+			TaskID: taskID, Kind: artifact.KindContent, Include: []string{content.ManifestFile, content.SectionsDir + "/**"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if replaceExisting {
+			if n, err := plan.SyncPartialContentFromArtifacts(ctx, tenant, project, taskID, assets, log); err != nil || n != 0 {
+				t.Fatalf("replacement failure committed %d draft chapters, err = %v", n, err)
+			}
+			if err := plan.PersistContentGenerationFailed(ctx, tenant, project, taskID, "模拟替换章生成失败"); err != nil {
+				t.Fatal(err)
+			}
+			assertState("error", "success")
+		}
+		if n, err := plan.SyncContentFromArtifacts(ctx, tenant, project, taskID, assets, log); err != nil || n != 1 {
+			t.Fatalf("targeted artifact sync wrote %d chapters, err = %v", n, err)
+		}
+		state := assertState("success", "success")
+		if body, err := openxml.EncodeRestrictedBody(newBody); err != nil || state.Outline[1].Content != body {
+			t.Fatalf("targeted artifact result mismatch, err = %v", err)
+		}
+		if n, err := plan.SyncContentFromArtifacts(ctx, tenant, project, priorID, assets, log); err == nil || n != 0 {
+			t.Fatalf("superseded task sync wrote %d chapters, err = %v", n, err)
+		}
+		if marked, err := plan.PersistContentGenerationInterrupted(ctx, tenant, project, taskID, "迟到的中断"); err != nil || marked {
+			t.Fatalf("completed task interruption was marked: %t, err = %v", marked, err)
+		}
+		assertState("success", "success")
+		if replaceExisting {
+			return
+		}
+		sections := map[string]any{second: map[string]any{"id": second, "status": "running", "content": " 	 "}}
+		if _, err := plan.PersistContentGenerationStartWithLayout(ctx, tenant, project, taskID, sections, false,
+			service.TargetedContentGeneration{NodeIDs: []string{second}, Requirement: requirement}, nil, service.ContentWordRange{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if marked, err := plan.PersistContentGenerationInterrupted(ctx, tenant, project, taskID, "当前任务中断"); err != nil || !marked {
+			t.Fatalf("current task interruption was not marked: %t, err = %v", marked, err)
+		}
+		interrupted := assertState("interrupted", "pending")
+		if logs, _ := interrupted.ContentGenerationTask["logs"].([]any); !reflect.DeepEqual(logs, []any{"正文生成任务已启动", "当前任务中断"}) {
+			t.Fatalf("interruption lost preexisting logs: %+v", logs)
+		}
+		return
+	}
+	startRequest := fmt.Sprintf(`{"imageQuantityPercent":100,"enabledImageKinds":[%q],"useSavedImageLayouts":%t}`, imageKind, !legacy)
+	if !legacy {
+		preview := call("/content/preview-image-plan", `{"useSavedImageLayouts":true}`)
+		previewPlan := preview["plan"].(map[string]any)
+		if previewPlan["totalGroups"] != float64(2) || previewPlan["totalImages"] != float64(8) {
+			t.Fatalf("preview ignored saved layout: %+v", previewPlan)
+		}
+	}
+	started := call("/content/generate", startRequest)
+	assertImagePrompt()
 	taskID, _ := started["taskId"].(string)
 	lock.Lock()
 	dir := workdir
@@ -187,6 +499,12 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 		t.Fatalf("new task has unexpected manifest: %+v", manifest)
 	}
 	if legacy {
+		// Older workspaces predate the saved allocation as well as the format marker.
+		if _, err := pool.Exec(ctx, `UPDATE technical_plan_meta
+SET extra = extra #- '{contentGenerationTask,image_plan}' #- '{contentGenerationTask,postprocessing}'
+WHERE tenant_id = $1 AND project_id = $2`, tenant, project); err != nil {
+			t.Fatal(err)
+		}
 		manifest.BodyFormat = ""
 		for i := range manifest.Generated {
 			// Preserve the filename from the old workspace even if the title changes.
@@ -201,9 +519,13 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 	if paused := call("/tasks/pause-content-generation", "{}"); paused["status"] != "paused" {
 		t.Fatalf("pause before any output returned %+v", paused)
 	}
+	if !legacy {
+		call("/technical-plan/save-content-generation-options", `{"imageQuantity":0,"useFourImagesLayout":false,"htmlImageTypes":"后续任务才使用的类型"}`)
+	}
 	if resumed := call("/content/generate", "{\"resume\":true}"); resumed["taskId"] != taskID || resumed["completedCount"] != float64(0) {
 		t.Fatalf("resume before any output returned %+v", resumed)
 	}
+	assertImagePrompt()
 
 	body := strings.Repeat("完整第一章正文。", 600)
 	secondBody := "第二章完整正文"
@@ -244,6 +566,7 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 	if resumed := call("/content/generate", "{\"resume\":true}"); resumed["taskId"] != taskID || resumed["completedCount"] != float64(1) || resumed["pendingCount"] != float64(1) {
 		t.Fatalf("resume after one chapter returned %+v", resumed)
 	}
+	assertImagePrompt()
 	run, err := runSvc.Get(ctx, taskID)
 	if err != nil || run.Status != taskrun.StatusRunning || run.WorkspaceDir != dir || run.FinishedAt != nil {
 		t.Fatalf("resumed task record = %+v, %v", run, err)
@@ -253,10 +576,10 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 		t.Fatalf("completed chapter changed after resume, err = %v", err)
 	}
 	lock.Lock()
-	if runs != 3 || pauses != 2 || strings.Count(resumePrompt, first) != 1 ||
-		!strings.Contains(resumePrompt, "sections/"+manifest.Generated[1].File) ||
-		strings.Contains(resumePrompt, "sections/"+manifest.Generated[0].File) ||
-		strings.Contains(resumePrompt, "受限 HTML 正文") == legacy {
+	if runs != 3 || pauses != 2 || strings.Count(latestPrompt, first) != 1 ||
+		!strings.Contains(latestPrompt, "sections/"+manifest.Generated[1].File) ||
+		strings.Contains(latestPrompt, "sections/"+manifest.Generated[0].File) ||
+		strings.Contains(latestPrompt, "受限 HTML 正文") == legacy {
 		t.Errorf("resume did not retain the workspace format, pending file, and completed node")
 	}
 	lock.Unlock()
@@ -269,11 +592,26 @@ func testContentPauseAndResume(t *testing.T, legacy bool) {
 		t.Fatal(err)
 	}
 	call("/tasks/pause-content-generation", "{}")
-	if finished := call("/tasks/resume-content-generation", fmt.Sprintf("{\"taskId\":%q}", taskID)); finished["status"] != "already-complete" {
-		t.Fatalf("resume after all chapters were written returned %+v", finished)
+	finished := call("/tasks/resume-content-generation", fmt.Sprintf("{\"taskId\":%q}", taskID))
+	expectedStatus := "success"
+	if legacy {
+		if finished["status"] != "already-complete" {
+			t.Fatalf("legacy resume after all chapters were written returned %+v", finished)
+		}
+	} else {
+		if finished["resumed"] != true || finished["pendingCount"] != float64(0) {
+			t.Fatalf("HTML resume did not advance to the saved audit stage: %+v", finished)
+		}
+		lock.Lock()
+		if runs != 4 || latestPrompt != "" {
+			t.Errorf("expected only postprocessing after all chapters were written")
+		}
+		lock.Unlock()
+		call("/tasks/pause-content-generation", "{}")
+		expectedStatus = "paused"
 	}
 	state, err = plan.LoadState(ctx, tenant, project)
-	if err != nil || state.ContentGenerationTask["status"] != "success" ||
+	if err != nil || state.ContentGenerationTask["status"] != expectedStatus ||
 		state.Outline[0].Content != expectedBody || state.Outline[1].Content != expectedSecondBody {
 		t.Fatalf("checkpoint failed to retain both complete chapters, err = %v", err)
 	}

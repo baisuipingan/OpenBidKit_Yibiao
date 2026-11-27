@@ -307,19 +307,21 @@ sealed class TemplateLayoutReader
             var layoutRow = new TemplateLayoutRow();
             var gridBefore = row.Row.TableRowProperties?.GetFirstChild<Wp.GridBefore>()?.Val?.Value ?? 0;
             if (gridBefore > 0) layoutRow.Cells.Add(new TemplateLayoutCell { ColSpan = gridBefore > 1 ? gridBefore : null, Borders = false });
-            foreach (var cell in row.Cells)
+            foreach (var group in LegacyHorizontalMerges.Groups(row))
             {
+                var cell = group.Start;
                 var merge = cell.Cell.TableCellProperties?.VerticalMerge;
                 // 纵向合并的续格并入起始格，不单独输出。
                 if (merge is not null && merge.Val?.Value != Wp.MergedCellValues.Restart) continue;
-                var rowSpan = merge is null ? 1 : 1 + CountMergedRows(rows, rowIndex, cell.ColumnStart);
+                var rowSpan = merge is null ? 1 : 1 + CountMergedRows(rows, rowIndex, cell.ColumnStart, group.ColumnSpan);
                 layoutRow.Cells.Add(new TemplateLayoutCell
                 {
                     Column = cell.ColumnStart,
-                    ColSpan = cell.ColumnSpan > 1 ? cell.ColumnSpan : null,
+                    ColSpan = group.ColumnSpan > 1 ? group.ColumnSpan : null,
                     RowSpan = rowSpan > 1 ? rowSpan : null,
                     Borders = HasNoCellBorders(cell.Cell) ? false : null,
-                    Blocks = cell.Cell.ChildElements.SelectMany(ReadBlock).ToList(),
+                    Blocks = cell.Cell.ChildElements.Concat(group.Continuations.SelectMany(LegacyHorizontalMerges.VisibleContinuationContent))
+                        .SelectMany(ReadBlock).ToList(),
                 });
             }
             var gridAfter = row.Row.TableRowProperties?.GetFirstChild<Wp.GridAfter>()?.Val?.Value ?? 0;
@@ -336,13 +338,14 @@ sealed class TemplateLayoutReader
         };
     }
 
-    static int CountMergedRows(List<TemplateFieldScanner.TableRowInfo> rows, int rowIndex, int columnStart)
+    static int CountMergedRows(List<TemplateFieldScanner.TableRowInfo> rows, int rowIndex, int columnStart, int columnSpan)
     {
         var count = 0;
         for (var next = rowIndex + 1; next < rows.Count; next += 1)
         {
-            var cell = rows[next].Cells.FirstOrDefault(item => item.ColumnStart == columnStart);
-            var merge = cell?.Cell.TableCellProperties?.VerticalMerge;
+            var group = LegacyHorizontalMerges.Groups(rows[next]).FirstOrDefault(item =>
+                item.Start.ColumnStart == columnStart && item.ColumnSpan == columnSpan);
+            var merge = group?.Start.Cell.TableCellProperties?.VerticalMerge;
             if (merge is null || merge.Val?.Value == Wp.MergedCellValues.Restart) break;
             count += 1;
         }

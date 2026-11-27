@@ -16,6 +16,7 @@ type PromptOptions struct {
 	HasKnowledge      bool
 	Sections          []Section
 	GlobalFacts       string
+	GlobalFactsMode   string
 	MinWords          int
 	BodyFormat        BodyFormat
 	SectionFiles      map[string]string
@@ -81,6 +82,8 @@ func BuildPrompt(opts PromptOptions) string {
 		sb.WriteString("产品型号、工期天数、资质名称。前后矛盾会导致标书被判无效。\n\n")
 	}
 
+	sb.WriteString("事实缺失处理方式：" + contentFactRule(opts.GlobalFactsMode) + "\n\n")
+
 	if opts.HasOriginalPlan {
 		sb.WriteString("## 原方案复用\n\n")
 		sb.WriteString("写每节前读取原方案中与本节相关的段落，保留适用于本次项目的原有实质内容、技术数据、表格和流程，再补充本次招标要求。")
@@ -107,6 +110,9 @@ func BuildPrompt(opts PromptOptions) string {
 		sb.WriteString(fmt.Sprintf("### %d. %s\n\n", i+1, s.Path))
 		if s.Description != "" {
 			sb.WriteString(fmt.Sprintf("- 写作要点：%s\n", s.Description))
+		}
+		if s.TablePlan != "" {
+			fmt.Fprintf(&sb, "- %s\n", s.TablePlan)
 		}
 		if s.TargetWords > 0 {
 			sb.WriteString(fmt.Sprintf("- 目标字数：约 %d 字\n", s.TargetWords))
@@ -250,7 +256,7 @@ const restrictedBodyPrompt = `4. **受限 HTML 正文**：按阅读顺序依次�
    顶层块使用 <p>、<ol>、<ul>、<table> 或 <figure>。列表项用 <li>。可用 <strong>、<em>、<u>、<br>、<sub> 和 <sup>。直接写 HTML 内容，不用 Markdown、代码围栏、文档外壳、CSS、脚本或网页链接。
    表格使用 <table data-yb-preset="headerRow">，用 <caption>、<thead>、<tbody>、<tr>、<th> 和 <td> 描述内容。可选预设还有 plain、headerColumn 和 headerRowAndColumn。避免不必要的合并单元格。
    配图位于对应段落处。每个 <figure data-yb-size="wide" data-yb-fit="contain"> 里放一个 <img data-yb-asset-ref="工具返回的实际 assetRef" alt="图片描述"> 和一个 <figcaption>图注</figcaption>。尺寸可选 square、wide、tall、panorama。按配图安排使用真实资产引用，省略 src。生成失败的图用正文描述替代。
-   图文组合可用 imageText 表格（一行两列，左图右文）。图组可用 threeImages（一行三列）或 fourImages（两行两列），每个图格放一个 figure。
+   按已分配的布局写入配图。单张图片用独立 figure。图片表格用 <table data-yb-preset="imageText">，一行两列，左图右文。三列图片用 <table data-yb-preset="threeImages">，一行三列。四宫格用 <table data-yb-preset="fourImages">，两行两列。每个图格放一个 figure，图片表格和图组都用 caption 写表题，且避免表头、合并单元格或嵌套表格。
 
 `
 

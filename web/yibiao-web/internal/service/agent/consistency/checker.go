@@ -110,10 +110,11 @@ type Report struct {
 
 // Section 是待检查的正文小节。
 type Section struct {
-	NodeID  string
-	Title   string
-	Level   int
-	Content string
+	NodeID   string
+	Title    string
+	Level    int
+	Content  string
+	ReadOnly bool
 }
 
 // Options 是检查参数。
@@ -128,6 +129,8 @@ type Options struct {
 	Model       agent.ModelConfig
 	// MaxWordsPerBatch 单批发给模型的最大字数（默认 60000）
 	MaxWordsPerBatch int
+	RequireComplete  bool
+	OnBatch          func(completed, total int) error
 }
 
 // Runner 编排一致性检查。
@@ -174,8 +177,14 @@ func (r *Runner) Check(ctx context.Context, opts Options) (*Report, error) {
 	)
 
 	for i, batch := range batches {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		result, err := r.checkBatch(ctx, opts, batch, i+1, len(batches))
 		if err != nil {
+			if opts.RequireComplete {
+				return nil, fmt.Errorf("一致性审计第 %d/%d 批失败：%w", i+1, len(batches), err)
+			}
 			r.log.Warn("批次检查失败，跳过",
 				slog.Int("batch", i+1),
 				slog.String("error", err.Error()),
@@ -188,11 +197,22 @@ func (r *Runner) Check(ctx context.Context, opts Options) (*Report, error) {
 		for _, s := range batch {
 			totalWords += countWords(s.Content)
 		}
+		if opts.OnBatch != nil {
+			if err := opts.OnBatch(i+1, len(batches)); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// 跨批矛盾：同一主体不同批取值不同
 	if len(batches) > 1 {
-		crossIssues := detectCrossBatchConflicts(allFacts)
+		readOnly := make(map[string]bool)
+		for _, section := range opts.Sections {
+			if section.ReadOnly {
+				readOnly[section.NodeID] = true
+			}
+		}
+		crossIssues := detectCrossBatchConflicts(allFacts, readOnly)
 		allIssues = append(allIssues, crossIssues...)
 	}
 
@@ -291,7 +311,7 @@ func splitBatches(sections []Section, maxWords int) [][]Section {
 //
 // 同一 category+subject 在不同小节出现不同 value → 矛盾。
 // 这是本地能算出来的，不需要再调模型。
-func detectCrossBatchConflicts(facts []Fact) []Issue {
+func detectCrossBatchConflicts(facts []Fact, readOnly map[string]bool) []Issue {
 	// 按 category+subject 分组
 	groups := make(map[string][]Fact)
 	for _, f := range facts {
@@ -318,24 +338,36 @@ func detectCrossBatchConflicts(facts []Fact) []Issue {
 			continue // 值都一样，没矛盾
 		}
 
-		// 找出出现次数最多的值作为「建议统一值」
 		var counts []valueCount
 		for v, fs := range byValue {
 			counts = append(counts, valueCount{value: v, facts: fs})
 		}
 		sort.Slice(counts, func(i, j int) bool {
-			return len(counts[i].facts) > len(counts[j].facts)
+			if len(counts[i].facts) != len(counts[j].facts) {
+				return len(counts[i].facts) > len(counts[j].facts)
+			}
+			return counts[i].value < counts[j].value
 		})
-
-		// 构造证据（每个不同取值各取一条）
+		referenceValues := make(map[string]bool)
 		var evidence []Evidence
 		for _, c := range counts {
-			f := c.facts[0]
-			evidence = append(evidence, Evidence{
-				SectionID:    f.SectionID,
-				SectionTitle: f.SectionTitle,
-				Quote:        f.Quote,
-			})
+			for _, fact := range c.facts {
+				if readOnly[fact.SectionID] {
+					referenceValues[c.value] = true
+				}
+				evidence = append(evidence, Evidence{
+					SectionID: fact.SectionID, SectionTitle: fact.SectionTitle, Quote: fact.Quote,
+				})
+			}
+		}
+		suggestion := ""
+		switch len(referenceValues) {
+		case 0:
+			suggestion = fmt.Sprintf("建议统一为「%s」（出现次数最多）", counts[0].value)
+		case 1:
+			for value := range referenceValues {
+				suggestion = fmt.Sprintf("建议统一为已完成小节的取值「%s」", value)
+			}
 		}
 
 		subject := group[0].Subject
@@ -346,7 +378,7 @@ func detectCrossBatchConflicts(facts []Fact) []Issue {
 			Description: fmt.Sprintf("「%s」在不同章节取值不一致（%s）",
 				subject, joinValues(counts)),
 			Evidence:   evidence,
-			Suggestion: fmt.Sprintf("建议统一为「%s」（出现次数最多）", counts[0].value),
+			Suggestion: suggestion,
 		})
 	}
 
@@ -567,6 +599,10 @@ func parseCheckResult(text string, batch []Section) (*Report, error) {
 
 	if err := json.Unmarshal([]byte(cleaned), &raw); err != nil {
 		return nil, fmt.Errorf("解析检查结果失败: %w（原文前 300 字：%s）", err, textutil.Truncate(text, 300))
+	}
+
+	if raw.Facts == nil || raw.Issues == nil {
+		return nil, fmt.Errorf("一致性检查结果缺少 facts 或 issues 数组")
 	}
 
 	// 补全 sectionTitle（模型可能漏）

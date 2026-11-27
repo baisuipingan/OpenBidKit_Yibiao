@@ -34,6 +34,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/export"
+	"github.com/patrick/yibiao-web/internal/service/imageplan"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
 	"github.com/patrick/yibiao-web/internal/service/render"
 	"github.com/patrick/yibiao-web/internal/service/secret"
@@ -117,10 +118,60 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 	defer word.Close()
 	exports := NewExport(export.NewService(word, assets, t.TempDir(), logger), plan, queries)
 	var completions atomic.Int32
+	var wordRepairs atomic.Int32
+	var auditChecks atomic.Int32
+	var failAudit atomic.Bool
+	var exerciseAuditRepair atomic.Bool
+	var auditRepairs atomic.Int32
+	var planningRuns atomic.Int32
+	var writingPrompt atomic.Value
+	var pauseAfterPlanning atomic.Bool
+	wordTarget := regexp.MustCompile(`目标约 ([0-9]+) 字`)
 	waitingOnModel := make(chan struct{}, 1)
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := new(bytes.Buffer)
 		_, _ = body.ReadFrom(r.Body)
+		if strings.Contains(body.String(), "投标文件的一致性审计专家") {
+			auditChecks.Add(1)
+			if failAudit.Swap(false) {
+				http.Error(w, "audit fixture unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			reply := `{"facts":[],"issues":[]}`
+			if exerciseAuditRepair.Load() && strings.Contains(body.String(), "服务期为60天") {
+				part := strings.SplitN(body.String(), "### 小节 [", 2)
+				if len(part) != 2 {
+					http.Error(w, "missing audit section ID", http.StatusBadRequest)
+					return
+				}
+				id := strings.SplitN(part[1], "]", 2)[0]
+				reply = fmt.Sprintf(`{"facts":[],"issues":[{"type":"与全局事实冲突","severity":"high","subject":"服务期","description":"服务期不一致","suggestion":"统一为90天","evidence":[{"sectionId":%q,"quote":"服务期为60天"}]}]}`, id)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+			return
+		}
+		if strings.Contains(body.String(), "精确替换错误事实") {
+			auditRepairs.Add(1)
+			reply := `{"edits":[{"issue":1,"before":"服务期为60天","after":"服务期为90天"},{"issue":1,"before":"现场作业流程","after":"替换图注"}]}`
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+			return
+		}
+		if strings.Contains(body.String(), "本节可改文字目前") {
+			if wordRepairs.Add(1) == 1 {
+				waitingOnModel <- struct{}{}
+				<-r.Context().Done()
+				return
+			}
+			target := wordTarget.FindStringSubmatch(body.String())
+			if len(target) != 2 {
+				http.Error(w, "missing word target", http.StatusBadRequest)
+				return
+			}
+			count, _ := strconv.Atoi(target[1])
+			reply := "<p>" + strings.Repeat("校", count) + "</p><!-- yibiao:keep-1 -->"
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+			return
+		}
 		switch completions.Add(1) {
 		case 1:
 			waitingOnModel <- struct{}{}
@@ -152,6 +203,7 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 	}
 	const sourceParagraph = "施工组织按工作面划分并核对作业条件。班组根据任务清单逐项检查材料和工序，现场发现的异常记录在交接表中。进场复核结束后，项目组汇总现场情况并更新作业顺序。完工前按部位检查并归档交接记录。"
 	source := strings.Repeat("<p>"+sourceParagraph+"</p>", 7) + `<figure data-yb-size="tall"><img data-yb-asset-ref="` + imageRef + `"/><figcaption>现场作业流程</figcaption></figure>`
+	auditSource := source + `<p>服务期为60天。</p><table data-yb-preset="plain"><tbody><tr><th>设备</th><th>数量</th></tr><tr><td>巡检仪</td><td>8台</td></tr></tbody></table>`
 	normalizedSource, err := openxml.EncodeRestrictedBody(source)
 	if err != nil {
 		t.Fatal(err)
@@ -209,37 +261,98 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 					defer cancel()
 					result := `{"type":"task_end","status":"success"}`
 					for _, stage := range input.Stages {
+						callStage := func(url string, prepare bool) (agent.StagePreparation, bool) {
+							if url == "" {
+								return agent.StagePreparation{}, true
+							}
+							payload, _ := json.Marshal(map[string]any{"sessionId": parts[1], "taskId": input.TaskID, "stageId": stage.ID, "prepare": prepare})
+							req, _ := http.NewRequestWithContext(stageCtx, http.MethodPost, url, bytes.NewReader(payload))
+							req.Header.Set("Content-Type", "application/json")
+							resp, err := http.DefaultClient.Do(req)
+							if err != nil {
+								return agent.StagePreparation{}, false
+							}
+							defer resp.Body.Close()
+							var reply struct {
+								OK   bool
+								Data struct {
+									agent.StagePreparation
+									Issues []struct{ Message string }
+								}
+							}
+							_ = json.NewDecoder(resp.Body).Decode(&reply)
+							return reply.Data.StagePreparation, reply.OK && len(reply.Data.Issues) == 0
+						}
+						preparation, ok := callStage(stage.PrepareURL, true)
+						if !ok {
+							result = `{"type":"task_end","status":"error"}`
+							break
+						}
+						if preparation.Skip {
+							continue
+						}
+						if stage.ID == content.PlanningStageID {
+							planRaw, _ := os.ReadFile(filepath.Join(state.path, "content-planning-input.json"))
+							var planInput struct{ Targets []content.Section }
+							_ = json.Unmarshal(planRaw, &planInput)
+							if len(planInput.Targets) != 2 {
+								t.Error("planning fixture expected two stable targets")
+								return
+							}
+							planningRuns.Add(1)
+							planned := fmt.Sprintf(`{"plans":[{"id":%q,"content_plan":{"writing_focus":"按职责记录验收结果","target_words":200,"image_suitability_score":0,"knowledge":{"item_ids":[]},"table":{"needed":false,"purpose":""}}},
+								{"id":%q,"content_plan":{"writing_focus":"说明交接对象与流程","target_words":200,"image_suitability_score":7,"knowledge":{"item_ids":[]},"table":{"needed":false,"purpose":""}}}]}`, planInput.Targets[0].NodeID, planInput.Targets[1].NodeID)
+							if err := os.WriteFile(filepath.Join(state.path, stage.OutputFile), []byte(planned), 0o600); err != nil {
+								t.Error(err)
+								return
+							}
+							if _, ok := callStage(stage.ValidateURL, false); !ok {
+								result = `{"type":"task_end","status":"error"}`
+								break
+							}
+							if pauseAfterPlanning.Swap(false) {
+								waitingOnModel <- struct{}{}
+								<-stageCtx.Done()
+								return
+							}
+							continue
+						}
 						if stage.ID == "generate-content" {
+							prompt := stage.Prompt
+							if preparation.Prompt != "" {
+								prompt = preparation.Prompt
+							}
+							writingPrompt.Store(prompt)
+							if stage.PrepareURL != "" && !strings.Contains(preparation.Prompt, "按职责记录验收结果") {
+								t.Error("validated planning focus was not passed to writing")
+							}
 							manifestFile := filepath.Join(state.path, content.ManifestFile)
 							data, _ := os.ReadFile(manifestFile)
 							var manifest content.Manifest
 							_ = json.Unmarshal(data, &manifest)
-							file := filepath.Join(state.path, content.SectionsDir, manifest.Generated[0].File)
-							_ = os.MkdirAll(filepath.Dir(file), 0o700)
-							_ = os.WriteFile(file, []byte(source), 0o600)
-							manifest.Generated[0].Status = "done"
+							sample := source
+							if exerciseAuditRepair.Load() {
+								sample = auditSource
+							}
+							for index, section := range manifest.Generated {
+								if section.Status == "done" {
+									continue
+								}
+								file := filepath.Join(state.path, content.SectionsDir, section.File)
+								_ = os.MkdirAll(filepath.Dir(file), 0o700)
+								_ = os.WriteFile(file, []byte(sample), 0o600)
+								manifest.Generated[index].Status = "done"
+							}
 							data, _ = json.Marshal(manifest)
 							_ = os.WriteFile(manifestFile, data, 0o600)
 							continue
 						}
-						if stage.ID != "layout-checking" {
+						if stage.ID != "layout-checking" && stage.ID != "word-adjusting" && stage.ID != "auditing" && stage.ID != "table-cleaning" {
 							continue
 						}
-						payload, _ := json.Marshal(map[string]string{"sessionId": parts[1], "taskId": input.TaskID, "stageId": stage.ID})
-						req, _ := http.NewRequestWithContext(stageCtx, http.MethodPost, stage.ValidateURL, bytes.NewReader(payload))
-						req.Header.Set("Content-Type", "application/json")
-						resp, err := http.DefaultClient.Do(req)
-						if err != nil {
-							return
-						}
-						var reply struct {
-							OK   bool
-							Data struct{ Issues []struct{ Message string } }
-						}
-						_ = json.NewDecoder(resp.Body).Decode(&reply)
-						_ = resp.Body.Close()
-						if !reply.OK || len(reply.Data.Issues) != 0 {
+						if _, ok := callStage(stage.ValidateURL, false); !ok {
 							result = `{"type":"task_end","status":"error"}`
+							break
 						}
 					}
 					state.stream <- result
@@ -254,7 +367,10 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 	}))
-	defer fakeAgent.Close()
+	defer func() {
+		fakeAgent.CloseClientConnections()
+		fakeAgent.Close()
+	}()
 
 	tasks := taskrun.NewService(pool, logger)
 	agents := agent.NewService(agent.NewClient(fakeAgent.URL, ""), work, logger)
@@ -290,6 +406,7 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 		}
 	})
 	handler.Register(e.Group("/api"))
+	e.POST("/api/technical-plan/save-outline", NewTechnicalPlan(plan, nil).SaveOutlineState)
 	RegisterAgentStageValidation(e, agents, "")
 	server := httptest.NewServer(e)
 	defer server.Close()
@@ -329,14 +446,14 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 
 	options(false)
 	call("/content/generate", "{}")
-	if ids := <-stages; len(ids) != 1 || ids[0].ID != "generate-content" {
+	if ids := <-stages; len(ids) != 2 || ids[0].ID != "generate-content" || ids[1].ID != "auditing" {
 		t.Fatalf("disabled layout started unexpected stages %+v", ids)
 	}
 	waitState("success")
 	options(true)
 	start := call("/content/generate", `{"force":true}`)
 	taskID := start["taskId"].(string)
-	if ids := <-stages; len(ids) != 2 || !ids[1].SkipPrompt || ids[1].ID != "layout-checking" {
+	if ids := <-stages; len(ids) != 3 || ids[1].ID != "auditing" || !ids[2].SkipPrompt || ids[2].ID != "layout-checking" {
 		t.Fatalf("layout configured unexpected stages %+v", ids)
 	}
 	select {
@@ -356,7 +473,7 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 		if resumed := call("/content/resume", fmt.Sprintf(`{"taskId":%q}`, taskID)); resumed["pendingCount"] != float64(0) || resumed["taskId"] != taskID {
 			t.Fatalf("layout-only resume %+v", resumed)
 		}
-		if ids := <-stages; len(ids) != 1 || ids[0].ID != "layout-checking" {
+		if ids := <-stages; len(ids) != 2 || ids[0].ID != "auditing" || ids[1].ID != "layout-checking" {
 			t.Fatalf("layout resume unnecessarily regenerated content %+v", ids)
 		}
 	}
@@ -376,4 +493,136 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 		strings.Count(state.Outline[0].Content, "<p>复") != 1 || !strings.Contains(state.Outline[0].Content, imageRef) {
 		t.Fatalf("unexpected repaired document stats %+v, body %s", stats, state.Outline[0].Content)
 	}
+
+	// The writing checkpoint should resume in word repair, preserving the original bounds and figure.
+	if _, err := plan.SaveGenerationConfigPatch(ctx, tenant, project, map[string]any{
+		"contentGenerationOptions": map[string]any{"wordCountRepair": true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE technical_plan_meta SET outline_word_control_snapshot =
+  '{"minimumWords":800,"maximumWords":950}'::jsonb WHERE tenant_id=$1 AND project_id=$2`, tenant, project); err != nil {
+		t.Fatal(err)
+	}
+	wordTask := call("/content/generate", `{"force":true}`)["taskId"].(string)
+	if ids := <-stages; len(ids) != 3 || ids[1].ID != "word-adjusting" || !ids[1].SkipPrompt || ids[2].ID != "auditing" {
+		t.Fatalf("word repair stages = %+v", ids)
+	}
+	select {
+	case <-waitingOnModel:
+	case <-time.After(15 * time.Second):
+		t.Fatal("word repair did not reach the model")
+	}
+	call("/tasks/pause-content-generation", "{}")
+	state = waitState("paused")
+	if state.Outline[0].Content != normalizedSource || service.SavedContentWordRange(state.ContentGenerationTask).Minimum != 800 {
+		t.Fatal("word repair pause lost source or original bounds")
+	}
+	if _, err := plan.SaveGenerationConfigPatch(ctx, tenant, project, map[string]any{
+		"contentGenerationOptions": map[string]any{"wordCountRepair": false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if result := call("/content/resume", fmt.Sprintf(`{"taskId":%q}`, wordTask)); result["taskId"] != wordTask || result["pendingCount"] != float64(0) {
+		t.Fatalf("word-only resume = %+v", result)
+	}
+	if ids := <-stages; len(ids) != 2 || ids[0].ID != "word-adjusting" || ids[1].ID != "auditing" {
+		t.Fatalf("word repair resume stages = %+v", ids)
+	}
+	state = waitState("success")
+	stats = state.ContentGenerationTask["stats"].(map[string]any)["content"].(map[string]any)
+	repair, _ := stats["word_repair"].(map[string]any)
+	if repair["status"] != "completed" || repair["inRange"] != true || !strings.Contains(state.Outline[0].Content, "<p>校") ||
+		strings.Count(state.Outline[0].Content, imageRef) != 1 || wordRepairs.Load() != 2 {
+		t.Fatalf("word repair state = %+v, body = %s", repair, state.Outline[0].Content)
+	}
+
+	// Keep both stages and their order on an audit-only retry with all writing files present.
+	exerciseAuditRepair.Store(true)
+	failAudit.Store(true)
+	auditTask := call("/content/generate", `{"force":true,"tableRequirement":"none"}`)["taskId"].(string)
+	if ids := <-stages; len(ids) != 3 || ids[1].ID != "auditing" || ids[2].ID != "table-cleaning" {
+		t.Fatalf("audit and table cleanup stages = %+v", ids)
+	}
+	state = waitState("error")
+	stats = state.ContentGenerationTask["stats"].(map[string]any)["content"].(map[string]any)
+	if stats["phase"] != "auditing" || stats["consistency_error"] == "" || !strings.Contains(state.Outline[0].Content, "服务期为60天") {
+		t.Fatalf("failed audit did not retain its phase or source: %+v", stats)
+	}
+	if result := call("/content/resume", fmt.Sprintf(`{"taskId":%q}`, auditTask)); result["taskId"] != auditTask || result["pendingCount"] != float64(0) {
+		t.Fatalf("audit resume = %+v", result)
+	}
+	if ids := <-stages; len(ids) != 2 || ids[0].ID != "auditing" || ids[1].ID != "table-cleaning" {
+		t.Fatalf("resume lost a postprocessing stage or regenerated writing: %+v", ids)
+	}
+	state = waitState("success")
+	stats = state.ContentGenerationTask["stats"].(map[string]any)["content"].(map[string]any)
+	if stats["consistency_status"] != "completed" || stats["table_cleanup_status"] != "completed" || auditChecks.Load() != 6 || auditRepairs.Load() != 1 {
+		t.Fatalf("unexpected completed audit or table cleanup state: %+v, got %d audit calls", stats, auditChecks.Load())
+	}
+	body := state.Outline[0].Content
+	if !strings.Contains(body, "服务期为90天") || strings.Contains(body, "60天") || strings.Contains(body, "<table") ||
+		!strings.Contains(body, "巡检仪") || !strings.Contains(body, "8台") ||
+		!strings.Contains(body, "现场作业流程") || strings.Count(body, imageRef) != 1 {
+		t.Fatalf("audit and table cleanup exported unexpected body: %s", body)
+	}
+
+	// A pause after validation restarts the same task and uses the accepted plans and scored image groups.
+	second := uuid.NewString()
+	if _, err := pool.Exec(ctx, `INSERT INTO technical_plan_outline_nodes
+(node_id, project_id, tenant_id, sort_order, level, title) VALUES ($1,$2,$3,1,1,'工作交接')`, second, project, tenant); err != nil {
+		t.Fatal(err)
+	}
+	handler.EnableContentPlanning()
+	pauseAfterPlanning.Store(true)
+	taskID = call("/content/generate", `{"force":true,"totalWords":400,"tableRequirement":"none","useSavedImageLayouts":true,"imageQuantityPercent":50,"enabledImageKinds":["htmlImage"]}`)["taskId"].(string)
+	if ids := <-stages; len(ids) != 4 || ids[0].ID != content.PlanningStageID || ids[1].ID != "generate-content" {
+		t.Fatalf("unexpected writing plan stages: %+v", ids)
+	}
+	select {
+	case <-waitingOnModel:
+	case <-time.After(15 * time.Second):
+		t.Fatal("writing plan was not validated")
+	}
+	call("/tasks/pause-content-generation", "{}")
+	waitState("paused")
+	if result := call("/content/resume", fmt.Sprintf(`{"taskId":%q}`, taskID)); result["taskId"] != taskID || result["pendingCount"] != float64(2) {
+		t.Fatalf("resume changed writing plan run: %+v", result)
+	}
+	<-stages
+	state = waitState("success")
+	savedPlan, _ := state.ContentGenerationPlans[state.Outline[0].NodeID].(map[string]any)
+	details, _ := savedPlan["plan"].(map[string]any)
+	secondPlan, _ := state.ContentGenerationPlans[second].(map[string]any)
+	secondDetails, _ := secondPlan["plan"].(map[string]any)
+	if planningRuns.Load() != 1 || details["writing_focus"] != "按职责记录验收结果" ||
+		details["target_words"] != float64(200) || savedPlan["table_requirement"] != "none" || details["image_needed"] != false || secondDetails["image_needed"] != true {
+		t.Fatalf("accepted writing plan was not reused: %+v, generated %d times", savedPlan, planningRuns.Load())
+	}
+	images, err := service.SavedContentImagePlan(state.ContentGenerationTask)
+	if err != nil || images == nil || len(images.Plan.Allocations) != 1 || images.Plan.Allocations[0].NodeID != second ||
+		images.Plan.Allocations[0].Groups[0].Kind != imageplan.KindHTML {
+		t.Fatalf("accepted score-based image plan was not saved: %+v (%v)", images, err)
+	}
+	assertScoredImagePrompt := func() {
+		t.Helper()
+		prompt, _ := writingPrompt.Load().(string)
+		if !strings.Contains(prompt, "### 工作交接（小节 ID："+second+"）") || strings.Contains(prompt, "### 现场管理（小节 ID：") ||
+			!strings.Contains(prompt, "生成方式 `htmlImage`") {
+			t.Fatalf("writing did not use the approved image allocation: %s", prompt)
+		}
+	}
+	assertScoredImagePrompt()
+
+	// A subsequent single-section retry still receives its saved accepted image group.
+	call("/content/generate", fmt.Sprintf(`{"force":true,"nodeIds":[%q],"useSavedImageLayouts":true,"imageQuantityPercent":20,"enabledImageKinds":["mermaid"]}`, second))
+	<-stages
+	waitState("success")
+	assertScoredImagePrompt()
+
+	call("/technical-plan/save-outline", `{"reason":"replace","outline":[{"title":"替换后的技术章节","content_mode":"ai-generate"}]}`)
+	if replaced, err := plan.LoadState(ctx, tenant, project); err != nil || len(replaced.ContentGenerationPlans) != 0 {
+		t.Fatalf("replacement retained writing plans for deleted nodes: %v", err)
+	}
+
 }

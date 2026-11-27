@@ -1739,3 +1739,24 @@ body.agent-monitor-root #root {
   background: color-mix(in srgb, var(--yb-danger, #b42318) 8%, transparent);
   overflow-wrap: anywhere;
 }
+
+.web-agent-monitor-download-error {
+  margin: 10px 0 0;
+  color: var(--yb-danger);
+}
+
+.web-agent-monitor-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 4px 6px;
+  color: var(--yb-primary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.web-agent-monitor-download:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}

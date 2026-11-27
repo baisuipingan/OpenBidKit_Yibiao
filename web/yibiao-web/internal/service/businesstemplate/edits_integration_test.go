@@ -96,6 +96,88 @@ func TestEditBusinessTableStaticCells(t *testing.T) {
 	}
 }
 
+func TestEditBusinessOuterTableRows(t *testing.T) {
+	binary := os.Getenv("OPENXML_BINARY")
+	if binary == "" {
+		t.Skip("OPENXML_BINARY is required for the helper integration test")
+	}
+	ctx := t.Context()
+	client, err := openxml.NewClient(ctx, openxml.Config{Binary: binary, PoolSize: 1}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	fields := FieldSet{
+		Version:  fieldsVersion,
+		Chapters: []Chapter{{ID: "business", Title: "商务人员表", StartBlock: 0, EndBlock: 1}},
+		Fields:   []Field{{ID: "f0001", Name: "人员姓名", Kind: "text", TableID: "t0", Row: 3}},
+	}
+	base := packageCellEditFixture(t, `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="1200"/><w:gridCol w:w="1200"/></w:tblGrid>
+<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>人员类别</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>职责</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>样板人员</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>项目负责人</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>原有人员</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:sdt><w:sdtPr><w:lock w:val="sdtLocked"/><w:id w:val="159"/><w:tag w:val="yibiao:field:f0001"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>待填写</w:t></w:r></w:sdtContent></w:sdt></w:p></w:tc></w:tr>
+</w:tbl><w:sectPr/></w:body></w:document>`)
+	block := 0
+	expected := []string{"样板人员", "项目负责人"}
+	insert := ParagraphEdit{ChapterID: "business", Block: &block, Operation: "insert_row_after",
+		Row: intPointer(1), ExpectedCells: expected, Cells: []string{"新增人员", "质量负责人"}}
+	added, updated, err := EditParagraphs(ctx, client, base, fields, []ParagraphEdit{insert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readDocumentXML(t, added)
+	if updated.Chapters[0] != fields.Chapters[0] || updated.Fields[0].Row != 4 ||
+		strings.Count(body, "<w:tr>") != 4 || strings.Count(body, "新增人员") != 1 ||
+		strings.Count(body, "质量负责人") != 1 ||
+		strings.Index(body, "样板人员") > strings.Index(body, "新增人员") ||
+		strings.Index(body, "新增人员") > strings.Index(body, "原有人员") ||
+		!strings.Contains(body, "<w:cantSplit") ||
+		!strings.Contains(body, `<w:rPr><w:b /></w:rPr><w:t xml:space="preserve">新增人员</w:t>`) {
+		t.Fatalf("insert did not preserve the source row formatting and downstream field position: %+v %s", updated, body)
+	}
+	filled, err := Fill(ctx, client, added, updated, map[string]string{"f0001": "陈工"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := readDocumentXML(t, filled); !strings.Contains(body, "陈工") ||
+		strings.Index(body, "新增人员") > strings.Index(body, "陈工") {
+		t.Fatalf("following form field no longer maps to its original row after insertion: %s", body)
+	}
+
+	remove := ParagraphEdit{ChapterID: "business", Block: &block, Operation: "delete_row", Row: intPointer(1), ExpectedCells: expected}
+	removed, updated, err := EditParagraphs(ctx, client, base, fields, []ParagraphEdit{remove})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = readDocumentXML(t, removed)
+	if updated.Fields[0].Row != 2 || strings.Count(body, "<w:tr>") != 2 ||
+		strings.Contains(body, "样板人员") || !strings.Contains(body, "yibiao:field:f0001") ||
+		!strings.Contains(body, "<w:tblHeader />") {
+		t.Fatalf("delete removed the wrong row or shifted the field metadata incorrectly: %+v %s", updated, body)
+	}
+	filled, err = Fill(ctx, client, removed, updated, map[string]string{"f0001": "陈工"})
+	if err != nil || !strings.Contains(readDocumentXML(t, filled), "陈工") {
+		t.Fatalf("following form field could not refill after deletion: %v", err)
+	}
+
+	for _, edit := range []ParagraphEdit{
+		{ChapterID: "business", Block: &block, Operation: "delete_row", Row: intPointer(0),
+			ExpectedCells: []string{"人员类别", "职责"}},
+		{ChapterID: "business", Block: &block, Operation: "delete_row", Row: intPointer(2),
+			ExpectedCells: []string{"原有人员", "待填写"}},
+		{ChapterID: "business", Block: &block, Operation: "delete_row", Row: intPointer(1),
+			ExpectedCells: []string{"过期样板", "项目负责人"}},
+	} {
+		if result, _, err := EditParagraphs(ctx, client, base, fields, []ParagraphEdit{edit}); len(result) != 0 || err == nil {
+			t.Fatalf("protected or stale row unexpectedly produced a candidate: err=%v", err)
+		}
+	}
+}
+
+func intPointer(value int) *int { return &value }
+
 func TestEditBusinessNestedTableStaticCells(t *testing.T) {
 	binary := os.Getenv("OPENXML_BINARY")
 	if binary == "" {

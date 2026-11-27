@@ -29,12 +29,19 @@ type TextTaskSpec struct {
 	ImageDataURL string
 	// System 系统消息（可选）
 	System string
+	// Messages supplies a full conversation when a revision needs a prior model reply.
+	Messages []TextMessage
 	// Timeout 超时
 	Timeout time.Duration
 	// Temperature 温度（抽取类任务建议 0）
 	Temperature *float64
 	// MaxTokens 输出上限
 	MaxTokens int
+}
+
+type TextMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 // TextTaskResult 是分析结果。
@@ -56,7 +63,7 @@ func (s *Service) RunTextTask(ctx context.Context, spec TextTaskSpec) (*TextTask
 	if spec.Provider.BaseURL == "" || spec.Provider.APIKey == "" {
 		return nil, fmt.Errorf("未配置模型服务，请先在设置中填写 API Key")
 	}
-	if strings.TrimSpace(spec.Prompt) == "" {
+	if strings.TrimSpace(spec.Prompt) == "" && len(spec.Messages) == 0 {
 		return nil, fmt.Errorf("缺少提示词")
 	}
 
@@ -71,18 +78,21 @@ func (s *Service) RunTextTask(ctx context.Context, spec TextTaskSpec) (*TextTask
 	start := time.Now()
 
 	// 构造消息
-	messages := make([]map[string]any, 0, 2)
-	if spec.System != "" {
-		messages = append(messages, map[string]any{"role": "system", "content": spec.System})
-	}
-	var userContent any = spec.Prompt
-	if spec.ImageDataURL != "" {
-		userContent = []map[string]any{
-			{"type": "text", "text": spec.Prompt},
-			{"type": "image_url", "image_url": map[string]string{"url": spec.ImageDataURL}},
+	var messages any = spec.Messages
+	if len(spec.Messages) == 0 {
+		chat := make([]map[string]any, 0, 2)
+		if spec.System != "" {
+			chat = append(chat, map[string]any{"role": "system", "content": spec.System})
 		}
+		var userContent any = spec.Prompt
+		if spec.ImageDataURL != "" {
+			userContent = []map[string]any{
+				{"type": "text", "text": spec.Prompt},
+				{"type": "image_url", "image_url": map[string]string{"url": spec.ImageDataURL}},
+			}
+		}
+		messages = append(chat, map[string]any{"role": "user", "content": userContent})
 	}
-	messages = append(messages, map[string]any{"role": "user", "content": userContent})
 
 	temperature := spec.Temperature
 	if temperature == nil && !spec.Model.ProfileConfigured {

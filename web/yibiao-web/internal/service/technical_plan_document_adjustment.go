@@ -125,7 +125,7 @@ func DocumentAdjustmentBlocker(state *PlanState) string {
 }
 
 func DocumentAdjustmentReady(state *PlanState) bool {
-	if len(state.Outline) == 0 {
+	if len(state.Outline) == 0 || DocumentBusinessReviewPending(state) {
 		return false
 	}
 	if state.ContentGenerationTask["status"] != "success" {
@@ -283,7 +283,7 @@ func (s *TechnicalPlanService) DocumentExportFailure(ctx context.Context, tenant
 const documentAdjustmentHistoryLimit = 20
 
 const (
-	DocumentAdjustmentExportPrompt = "修复整本 Word 导出失败并按原配置再次转换。请依据 export-failure.json 确认问题，保留无关内容、图片和表格。"
+	DocumentAdjustmentExportPrompt = "修复整本 Word 导出失败并按原配置再次转换。请依据 export-failure.json 确认问题，保留无关内容、图片、表格和原有的待填写项目。"
 	documentAdjustmentExportLabel  = "修复整本 Word 导出"
 )
 
@@ -501,10 +501,13 @@ func DocumentAdjustmentInput(state *PlanState) ([]*outline.AdjustmentNode, map[s
 	return nodes, files, nil
 }
 
-func PrepareDocumentAdjustment(root *os.Root, before *PlanState, original []*outline.AdjustmentNode, targets []string, allowedImages map[string]bool) (*DocumentAdjustmentCandidate, error) {
+func PrepareDocumentAdjustment(root *os.Root, before *PlanState, original []*outline.AdjustmentNode, targets []string, repairingExport bool) (*DocumentAdjustmentCandidate, error) {
 	result, err := content.ReadDocumentAdjustment(root)
 	if err != nil {
 		return nil, err
+	}
+	if DocumentBusinessReviewPending(before) && (result.Outline != nil || len(result.BusinessValues) > 0 || len(result.BusinessParagraphEdits) > 0) {
+		return nil, errors.New("商务字段尚未确认，请保留原有目录和商务底稿")
 	}
 	nodes := original
 	if result.Outline != nil {
@@ -548,10 +551,8 @@ func PrepareDocumentAdjustment(root *os.Root, before *PlanState, original []*out
 		return nil, err
 	}
 	candidate.FigureInputs = make(map[string]content.DocumentFigure)
+	allowedImages := make(map[string]bool, len(allowedFigures))
 	for reference := range allowedFigures {
-		if allowedImages == nil {
-			allowedImages = make(map[string]bool)
-		}
 		allowedImages[reference] = true
 	}
 	seenEdits := make(map[string]bool)
@@ -594,8 +595,9 @@ func PrepareDocumentAdjustment(root *os.Root, before *PlanState, original []*out
 			}
 			usedKeys[key] = true
 			previousBody := existing.Content
-			if input := sectionAdjustmentInput(before, item.ID); input != nil {
-				previousBody = input.Content
+			previousSection := sectionAdjustmentInput(before, item.ID)
+			if previousSection != nil {
+				previousBody = previousSection.Content
 			}
 			if path, modified := result.Sections[key]; modified {
 				if !isTechnical || seenEdits[key] || (len(allowed) > 0 && !allowed[item.ID]) {
@@ -618,7 +620,7 @@ func PrepareDocumentAdjustment(root *os.Root, before *PlanState, original []*out
 					"content": content.SectionPreview(body.Content, body.Text), "words": body.Words,
 				}
 			} else if isTechnical {
-				if strings.TrimSpace(previousBody) == "" {
+				if strings.TrimSpace(previousBody) == "" && !(repairingExport && previousSection != nil) {
 					return fmt.Errorf("请为技术章节 %s 提供完整正文", item.Title)
 				}
 			} else if len(item.Children) > 0 && strings.TrimSpace(previousBody) != "" {
@@ -731,30 +733,15 @@ func documentFigureReferences(inputs []content.DocumentFigure) (map[string]conte
 }
 
 // RenderDocumentFigures turns referenced declarations into staged bytes and stable project asset names.
-func RenderDocumentFigures(ctx context.Context, renderer *image.Service, scope storage.Scope, taskID string, candidate *DocumentAdjustmentCandidate, kinds map[string]bool, limit int) error {
+func RenderDocumentFigures(ctx context.Context, renderer *image.Service, scope storage.Scope, taskID string, candidate *DocumentAdjustmentCandidate, kinds map[string]bool, limit int, checkHTMLLayout bool) error {
 	if len(candidate.FigureInputs) == 0 {
 		return nil
 	}
-	if renderer == nil || len(candidate.FigureInputs) > limit {
-		return errors.New("当前配图不可用或新增数量超过配图设置")
+	names, figures, err := renderAdjustmentFigures(ctx, renderer, scope, taskID, candidate.FigureInputs, kinds, limit, checkHTMLLayout)
+	if err != nil {
+		return err
 	}
-	names := make(map[string]string, len(candidate.FigureInputs))
-	candidate.Figures = make(map[string]*image.RenderedFigure, len(candidate.FigureInputs))
-	for reference, figure := range candidate.FigureInputs {
-		if !kinds[figure.Kind] {
-			return fmt.Errorf("配图 %s 使用了未启用的生成方式", figure.Name)
-		}
-		rendered, err := renderer.Render(ctx, image.Request{
-			Scope: scope, TaskID: taskID, FigureID: figure.Name, Generation: figure.Kind,
-			Prompt: figure.Prompt, Code: figure.Code, HTML: figure.HTML, Width: figure.Width,
-			StaticHTML: true, Alt: figure.Alt,
-		})
-		if err != nil {
-			return err
-		}
-		name := "figures/" + taskID + "/" + figure.Name + "." + rendered.Format.Extension
-		names[reference], candidate.Figures[name] = name, rendered
-	}
+	candidate.Figures = figures
 	for index, node := range candidate.Outline {
 		if !slices.Contains(candidate.ChangedIDs, node.NodeID) {
 			continue
@@ -775,6 +762,10 @@ func RenderDocumentFigures(ctx context.Context, renderer *image.Service, scope s
 	}
 
 	return nil
+}
+
+func DocumentBusinessReviewPending(state *PlanState) bool {
+	return state.BusinessContentReview != nil && state.BusinessContentReview.Status != "completed"
 }
 
 // DocumentBusinessFields provides the current editable field descriptions and values for Pi.
@@ -1027,15 +1018,9 @@ WHERE tenant_id=$1 AND project_id=$2 AND node_id=$3`, tid, pid, id, parent, row.
 			}
 		}
 		patch := map[string]any{"bidDocumentAdjustmentTask": task, "contentGenerationSections": candidate.Sections}
-		for name, figure := range candidate.Figures {
-			_, err := s.artifacts.WithTx(tx).Put(ctx, artifact.PutRequest{
-				Scope: storage.Scope{TenantID: tenant, ProjectID: project}, OwnerID: owner,
-				Name: name, Kind: artifact.KindImage, MimeType: figure.Format.MimeType, TaskID: taskID,
-				Source: "agent", Content: bytes.NewReader(figure.Data), Size: int64(len(figure.Data)),
-			})
-			if err != nil {
-				return err
-			}
+		scope := storage.Scope{TenantID: tenant, ProjectID: project}
+		if err := saveAdjustmentFigures(ctx, s.artifacts.WithTx(tx), scope, owner, taskID, candidate.Figures); err != nil {
+			return err
 		}
 		if candidate.business != nil {
 			assets := s.artifacts.WithTx(tx)

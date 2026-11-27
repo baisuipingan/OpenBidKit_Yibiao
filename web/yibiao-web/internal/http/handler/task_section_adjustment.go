@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
 	"github.com/patrick/yibiao-web/internal/service/agent/globalfacts"
+	"github.com/patrick/yibiao-web/internal/service/storage"
 )
 
 func (t *Task) StartSectionAdjustment(c echo.Context) error {
@@ -89,21 +91,15 @@ func (t *Task) StartSectionAdjustment(c echo.Context) error {
 	files[globalfacts.AdjustmentRequirementFile] = []byte(requirement)
 	files["section-context.md"] = []byte(fmt.Sprintf("# %s\n\n%s\n\n全局事实见 global-facts.current.json。", section.Title, section.Description))
 	files[globalfacts.CurrentFactsFile] = facts
-	// The completion callback waits for the start snapshot to be durable.
-	persisted := make(chan bool, 1)
+	figureKinds, figureLimit, checkHTMLLayout := t.prepareAdjustmentFigures(files, state.ContentGenerationOptions)
+	projectScope := storage.Scope{TenantID: tenantID, ProjectID: pid}
+	// Validation and completion must wait for the start snapshot to be durable.
+	persisted := make(chan struct{})
+	var taskID string
+	var mu sync.Mutex
+	var candidate *service.SectionAdjustmentCandidate
+	var validationErr error
 	tools := []string{"read", "write", "edit", "grep"}
-	var validators map[string]agent.StageValidator
-	if content.SectionHasOriginalImages(section.Content) {
-		validators = map[string]agent.StageValidator{
-			content.SectionAdjustmentTaskType: func(ctx context.Context, workspace string) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				_, err := readAdjustedSection(workspace, section.Content, true)
-				return err
-			},
-		}
-	}
 	handle, err := t.textAgent.StartTask(ctx, agent.TaskSpec{
 		TenantID: tenantID, ProjectID: pid, OwnerID: owner,
 		Type: content.SectionAdjustmentTaskType, Provider: provider, Model: model, Timeout: 30 * time.Minute,
@@ -113,22 +109,52 @@ func (t *Task) StartSectionAdjustment(c echo.Context) error {
 			ID: content.SectionAdjustmentTaskType, Prompt: content.SectionAdjustmentPrompt,
 			OutputFile: content.SectionAdjustmentOutputFile, Tools: tools, MaxRetries: 1,
 		}},
-		StageValidators: validators,
-		OnComplete: func(runCtx context.Context, workspace, id string, succeeded bool) error {
-			if !<-persisted {
+		StageValidators: map[string]agent.StageValidator{
+			content.SectionAdjustmentTaskType: func(runCtx context.Context, workspace string) error {
+				select {
+				case <-persisted:
+				case <-runCtx.Done():
+					return runCtx.Err()
+				}
+				if taskID == "" {
+					return errors.New("小节调整任务启动失败")
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				root, err := os.OpenRoot(workspace)
+				if err != nil {
+					validationErr = err
+					return err
+				}
+				defer root.Close()
+				candidate, validationErr = service.PrepareSectionAdjustment(runCtx, root, section.Content, t.documentAdjustmentImages,
+					projectScope, taskID, figureKinds, figureLimit, checkHTMLLayout)
+				return validationErr
+			},
+		},
+		FinishAfterCommit: true,
+		OnComplete: func(runCtx context.Context, _, id string, succeeded bool) error {
+			<-persisted
+			if taskID == "" {
 				return errors.New("小节调整任务启动失败")
 			}
 			defer release()
-			return t.finishSectionAdjustment(runCtx, scope, owner, id, workspace, requirement, section, succeeded)
+			mu.Lock()
+			defer mu.Unlock()
+			err := validationErr
+			if err == nil && (!succeeded || candidate == nil) {
+				err = errors.New("小节调整未完成，请检查文本模型设置后重试")
+			}
+			return t.finishSectionAdjustment(runCtx, scope, owner, id, requirement, section, candidate, err)
 		},
 	}, nil)
 	if err != nil {
 		return httpx.Fail(c, "TASK_FAILED", err.Error())
 	}
-	t.Track(handle.TaskID, content.SectionAdjustmentTaskType)
+	t.track(handle.TaskID, content.SectionAdjustmentTaskType, scope)
 	task := sectionAdjustmentTask(handle.TaskID, section.ID, "running", requirement, "正在调整小节正文")
 	if err := t.tpSvc.SaveSectionAdjustmentTask(ctx, tenantID, pid, "", task); err != nil {
-		persisted <- false
+		close(persisted)
 		handle.Cancel()
 		t.MarkDone(handle.TaskID, "error")
 		return httpx.Fail(c, "TASK_FAILED", err.Error())
@@ -137,7 +163,8 @@ func (t *Task) StartSectionAdjustment(c echo.Context) error {
 		"task": task, "technicalPlanPatch": map[string]any{"sectionAdjustmentTask": task},
 	})
 	started = true
-	persisted <- true
+	taskID = handle.TaskID
+	close(persisted)
 	return httpx.OK(c, map[string]any{"success": true, "status": "running", "taskId": handle.TaskID, "task": task})
 }
 
@@ -148,11 +175,10 @@ func sectionAdjustmentTask(id, sectionID, status, requirement, message string) m
 	return task
 }
 
-func (t *Task) finishSectionAdjustment(ctx context.Context, scope bidScopeKey, owner, id, workspace, requirement string, section service.SectionAdjustmentInput, succeeded bool) error {
-	body, err := readAdjustedSection(workspace, section.Content, succeeded)
+func (t *Task) finishSectionAdjustment(ctx context.Context, scope bidScopeKey, owner, id, requirement string, section service.SectionAdjustmentInput, candidate *service.SectionAdjustmentCandidate, err error) error {
 	task := sectionAdjustmentTask(id, section.ID, "success", requirement, "小节正文已调整")
 	if err == nil {
-		err = t.tpSvc.ApplySectionAdjustment(ctx, scope.tenantID, scope.projectID, id, section, body, task)
+		err = t.tpSvc.ApplySectionAdjustment(ctx, scope.tenantID, scope.projectID, owner, id, section, candidate, task)
 	}
 	if err != nil {
 		task = sectionAdjustmentTask(id, section.ID, "error", requirement, err.Error())
@@ -171,16 +197,4 @@ func (t *Task) finishSectionAdjustment(ctx context.Context, scope bidScopeKey, o
 	}
 	t.publishTask(scope.tenantID, owner, scope.projectID, map[string]any{"task": task, "technicalPlanPatch": patch})
 	return err
-}
-
-func readAdjustedSection(workspace, current string, succeeded bool) (content.NormalizedSectionBody, error) {
-	if !succeeded {
-		return content.NormalizedSectionBody{}, errors.New("小节调整未完成，请检查文本模型设置后重试")
-	}
-	root, err := os.OpenRoot(workspace)
-	if err != nil {
-		return content.NormalizedSectionBody{}, err
-	}
-	defer root.Close()
-	return content.ReadSectionAdjustment(root, current)
 }

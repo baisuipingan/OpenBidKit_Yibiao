@@ -29,6 +29,9 @@ type CommitRules struct {
 	// 例：[]string{"*.md", "items/*.json"}
 	Include []string
 
+	// AssetNames maps selected workspace paths to their logical asset names.
+	AssetNames map[string]string
+
 	// Exclude 黑名单（glob），优先级高于 Include。
 	// 不填时用 DefaultExcludes。
 	Exclude []string
@@ -205,8 +208,11 @@ func (s *Service) CommitWorkspace(
 		defer f.Close()
 
 		assetName := rel
+		if name := rules.AssetNames[rel]; name != "" {
+			assetName = name
+		}
 		if rules.Prefix != "" {
-			assetName = rules.Prefix + "/" + rel
+			assetName = rules.Prefix + "/" + assetName
 		}
 
 		asset, err := s.Put(ctx, PutRequest{

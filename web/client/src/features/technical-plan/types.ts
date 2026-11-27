@@ -21,7 +21,7 @@ export type BidSectionExtractionStatus = 'idle' | 'running' | 'success' | 'error
 export type BackgroundTaskType = 'bid-section-extraction' | 'bid-analysis' | 'outline-generation' | 'outline-adjustment' | 'bid-template-extraction' | 'rule-page-compile' | 'global-facts-generation' | 'global-facts-adjustment' | 'section-adjustment' | 'bid-document-adjustment' | 'content-generation';
 export type BackgroundTaskStatus = 'running' | 'pausing' | 'paused' | 'success' | 'error' | 'interrupted';
 export type ContentGenerationSectionStatus = 'idle' | 'pending' | 'running' | 'success' | 'error';
-export type ContentGenerationPhase = 'planning' | 'restoring' | 'generating' | 'sections-completed' | 'word-converting' | 'word-completed' | 'auditing' | 'table-cleaning' | 'layout-checking' | 'business-filling' | 'export-repair' | 'done';
+export type ContentGenerationPhase = 'planning' | 'restoring' | 'generating' | 'sections-completed' | 'word-converting' | 'word-completed' | 'auditing' | 'table-cleaning' | 'word-adjusting' | 'layout-checking' | 'business-filling' | 'export-repair' | 'done';
 export type ContentTableRequirement = 'none' | 'light' | 'moderate' | 'heavy';
 export type SaveOutlineReason = 'sort' | 'edit' | 'delete' | 'add-root' | 'add-child' | 'replace';
 export type OutlineAttribute = '通用' | '商务/资信' | '技术' | '其他' | '目录' | '报价' | '业绩';
@@ -152,6 +152,7 @@ export interface ContentGenerationProgressDetail {
 
 export interface BackgroundTaskState {
   task_id: string;
+  target?: { nodeIds: string[] };
   type: BackgroundTaskType;
   status: BackgroundTaskStatus;
   progress: number;
@@ -234,6 +235,8 @@ export interface BackgroundTaskState {
       consistency_extract_completed?: number;
       consistency_extract_total?: number;
       consistency_summary?: string;
+      consistency_error?: string;
+      table_cleanup_error?: string;
       consistency_remaining_issues?: string[];
       table_cleanup_total?: number;
       table_cleanup_completed?: number;
@@ -242,6 +245,8 @@ export interface BackgroundTaskState {
       layout_completed?: number;
       layout_error?: string;
       layout_summary?: string;
+      word_repair?: { status: string; inRange: boolean; currentWords: number };
+      word_repair_error?: string;
       developer_stage_gate?: ContentGenerationPhase;
       business_fill?: BusinessTemplateFillState;
       rule_page?: RulePageState;
@@ -281,6 +286,7 @@ export type ContentIllustrationKind = 'ai' | 'mermaid' | 'html';
 
 export interface ContentGenerationPlanData {
   writing_focus?: string;
+  target_words?: number;
   /** 小节配图适配性，0-10 分，目前仅供正文编排记录。 */
   image_suitability_score: number;
   /** 编排后由程序按全文评分和配图比例决定是否参与新增配图。 */

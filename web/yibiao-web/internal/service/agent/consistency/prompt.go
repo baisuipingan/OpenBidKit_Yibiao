@@ -65,7 +65,17 @@ func buildBatchPrompt(globalFacts string, batch []Section, index, total int) str
 	// ===== 待检查正文 =====
 	sb.WriteString("## 待检查正文\n\n")
 	for _, s := range batch {
-		sb.WriteString(fmt.Sprintf("### 小节 [%s] %s\n\n", s.NodeID, s.Title))
+		if s.ReadOnly {
+			sb.WriteString("标为「已完成·只读」的小节仅供核对。若新写小节与只读小节矛盾，除非全局事实另有明确要求，建议将新写小节与只读小节统一。只读小节本身的问题可列出供人工复核。\n\n")
+			break
+		}
+	}
+	for _, s := range batch {
+		label := ""
+		if s.ReadOnly {
+			label = "（已完成·只读）"
+		}
+		sb.WriteString(fmt.Sprintf("### 小节 [%s] %s%s\n\n", s.NodeID, s.Title, label))
 		sb.WriteString(stripMarkup(s.Content))
 		sb.WriteString("\n\n")
 	}

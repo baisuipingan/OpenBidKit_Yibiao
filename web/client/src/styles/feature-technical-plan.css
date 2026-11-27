@@ -1874,6 +1874,39 @@
   transition: background var(--yb-duration-fast) ease, border-color var(--yb-duration-fast) ease, box-shadow var(--yb-duration-fast) ease, color var(--yb-duration-fast) ease, transform var(--yb-duration-fast) ease;
 }
 
+.content-outline-row.has-regeneration-action {
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  column-gap: 4px;
+}
+
+.content-outline-row.has-regeneration-action > .content-outline-item {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.content-outline-regenerate {
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  background: rgba(23, 32, 51, 0.06);
+  border: 0;
+  border-radius: var(--yb-radius-pill);
+  color: var(--yb-primary);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.content-outline-regenerate:hover:enabled {
+  background: var(--yb-primary);
+  color: #fff;
+}
+
+.content-outline-regenerate:disabled {
+  color: inherit;
+  opacity: 0.55;
+  cursor: default;
+}
+
 .content-outline-item:hover,
 .content-outline-item.is-active {
   background: #ffffff;
