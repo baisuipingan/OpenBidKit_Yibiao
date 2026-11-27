@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -117,6 +118,9 @@ func (a *AI) GenerateImage(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	selected, err := a.settings.ImageModelForGeneration(ctx, tenantID)
+	if errors.Is(err, settings.ErrLegacyOfficialProvider) {
+		return httpx.Fail(c, "MISSING_CONFIG", err.Error())
+	}
 	if err != nil {
 		return httpx.Internal(err)
 	}

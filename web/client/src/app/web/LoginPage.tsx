@@ -88,7 +88,7 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
         <div className="yb-login-brand">
           <div className="yb-login-mark" aria-hidden="true">标</div>
           <div>
-            <h1>{bootstrap?.appName || '投标工具箱'}</h1>
+            <h1>{bootstrap?.appName || '标书工作台'}</h1>
             <p>
               {bootstrap?.multiTenant
                 ? '登录以使用标书编制工作台'

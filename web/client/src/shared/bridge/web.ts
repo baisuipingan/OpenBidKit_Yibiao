@@ -13,7 +13,6 @@
 
 import type { AiHttpErrorPayload, ChatCompletionRequest, JsonCompletionRequest } from '../types/ai';
 import type { DeveloperExpansionReplaceTestPayload, DeveloperLayoutFigureRequest } from '../types/ipc';
-import type { OfficialAccountState, OfficialEmailCredentials, OfficialRechargeOrder } from '../types/officialAccount';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -296,7 +295,6 @@ async function request<T>(path: string, body?: unknown, opts?: {
   // 首次请求时自动获取（没有项目会自动创建），前端代码不用关心。
   const needsProject = !path.startsWith('/projects') &&
     !path.startsWith('/auth') &&
-    !path.startsWith('/official-account') &&
     !path.startsWith('/config') &&
     !path.startsWith('/upload') &&
     !path.startsWith('/health') &&
@@ -757,10 +755,7 @@ const EVENT_TOPIC: Record<string, string> = {
   'tasks.onTaskEvent': 'task',
   'agent.onStatus': 'agent.status',
   'agent.onQuestion': 'agent.question',
-  'ai.onBalanceInsufficient': 'ai.balance',
   'autoConfirmation.onChanged': 'auto-confirmation',
-  'officialAccount.onStateChanged': 'official-account',
-  'officialAccount.onRechargeOrderChanged': 'official-order',
   'knowledgeBase.onEvent': 'knowledge-base',
   'export.onWordExportProgress': 'export.progress',
   'dualLayerPdf.onEvent': 'dual-layer-pdf',
@@ -927,10 +922,6 @@ const WEB_NOOP_HANDLERS: Record<string, (...args: any[]) => unknown> = {
     }).run(payload);
   },
 
-  /** 捐赠 / 公众号：桌面版专属 */
-  'donation.getInfo': () => Promise.resolve(null),
-  'officialAccount.getInfo': () => Promise.resolve(null),
-
   /**
    * 可行性研究报告（Web 版）。
    *
@@ -1096,14 +1087,6 @@ async function downloadCheckWorkbook(path: string, filename: string, payload: un
 }
 
 const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
-  'officialAccount.enableAnonymous': () => changeOfficialAccount('/official-account/enable-anonymous'),
-  'officialAccount.bindEmail': (input: OfficialEmailCredentials) => changeOfficialAccount('/official-account/bind-email', input),
-  'officialAccount.loginWithEmail': (input: OfficialEmailCredentials) => changeOfficialAccount('/official-account/login-with-email', input),
-  'officialAccount.refreshBalance': () => changeOfficialAccount('/official-account/refresh-balance'),
-  'officialAccount.logout': () => changeOfficialAccount('/official-account/logout'),
-  'officialAccount.createRechargeOrder': (input: { productId: string }) => changeOfficialOrder('create-recharge-order', input),
-  'officialAccount.getRechargeOrder': (orderNo: string) => changeOfficialOrder('get-recharge-order', { orderNo }),
-  'officialAccount.closeRechargeOrder': (orderNo: string) => changeOfficialOrder('close-recharge-order', { orderNo }),
   'ai.testImageModel': () => request('/ai/test-image-model', {}),
   'projects.current': (options?: { projectId?: string }) =>
     request('/projects/current', { projectId: options?.projectId || getProjectId() }),
@@ -1485,19 +1468,6 @@ async function requestAI(path: string, payload: ChatCompletionRequest) {
   }
 }
 
-async function changeOfficialAccount(path: string, input?: OfficialEmailCredentials) {
-  const state = await request<OfficialAccountState>(path, input || {});
-  listeners.get('official-account')?.forEach((listener) => listener(state));
-  return state;
-}
-
-async function changeOfficialOrder(action: string, input: { orderNo: string } | { productId: string }) {
-  const order = await request<OfficialRechargeOrder>(`/official-account/${action}`, input);
-  const update = { order: { ...order, qrCode: null }, created: action === 'create-recharge-order' };
-  listeners.get('official-order')?.forEach((listener) => listener(update));
-  return order;
-}
-
 function buildNamespace(ns: string): any {
   return new Proxy(
     {},
@@ -1545,10 +1515,6 @@ function buildNamespace(ns: string): any {
           if (!topic) {
             // 未映射的事件：返回空取消函数，前端不会崩
             return () => () => {};
-          }
-          if (key === 'officialAccount.onRechargeOrderChanged') {
-            return (cb: (order: OfficialRechargeOrder, created: boolean) => void) =>
-              subscribe(topic, ({ order, created }) => cb(order, created));
           }
           return (cb: Listener) => subscribe(topic, (data) => {
             if (key === 'dualLayerPdf.onEvent' && data?.projectId !== getProjectId()) return;
@@ -1599,7 +1565,6 @@ function buildNamespace(ns: string): any {
  * 这里显式声明转换规则。
  */
 const POSITIONAL_ARGS: Record<string, string[]> = {
-  'officialAccount.getInvoiceApplication': ['orderNo'],
   'autoConfirmation.setEnabled': ['enabled'],
   'storage.clean': ['groupId'],
   /**

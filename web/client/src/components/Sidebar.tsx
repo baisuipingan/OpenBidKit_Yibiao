@@ -46,6 +46,7 @@ const navigationIcons: Record<SectionId, ComponentType<SVGProps<SVGSVGElement>>>
 function Sidebar({ activeSection, developerMode, onSectionChange }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const web = window.yibiao.platform === 'web';
   const showNotice = useNoticeToast();
   const menuItems = getAppMenuItems(developerMode);
   const activeParent = getParentMenuItemBySection(activeSection, developerMode);
@@ -66,7 +67,7 @@ function Sidebar({ activeSection, developerMode, onSectionChange }: SidebarProps
 
       <div className="brand-block">
         <div className="brand-mark" aria-hidden="true">
-          <img src={logoUrl} alt="" />
+          {web ? <span className="workbench-brand-mark">标</span> : <img src={logoUrl} alt="" />}
         </div>
         <div className="brand-copy">
           <strong>标书工作台</strong>
@@ -150,7 +151,7 @@ function Sidebar({ activeSection, developerMode, onSectionChange }: SidebarProps
           </section>
           <section>
             <h4>需要帮助</h4>
-            <p>数据存放在你部署的服务器上，不会外传。遇到问题联系系统管理员。</p>
+            <p>项目文件存放在部署服务器上。遇到问题请联系工作台管理员。</p>
           </section>
         </div>
       </AppDialog>

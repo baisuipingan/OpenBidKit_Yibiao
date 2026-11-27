@@ -7,7 +7,6 @@ interface ImportMetaEnv {
   /** API 基地址，默认 /api（走 vite 代理或同源部署）。 */
   readonly VITE_API_BASE?: string;
   /** Optional deployment-specific public plugin catalog. */
-  readonly VITE_PLUGIN_MARKET_URL?: string;
 }
 
 interface ImportMeta {

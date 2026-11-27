@@ -15,16 +15,13 @@ func TestFetchModelInfoEmptyName(t *testing.T) {
 	}
 }
 
-func TestFetchModelInfoKnownModel(t *testing.T) {
+func TestFetchModelInfoGuidesManualConfiguration(t *testing.T) {
 	t.Parallel()
 	result, err := FetchModelInfo(context.Background(), "deepseek-v4.1-flash")
 	if err != nil {
-		t.Skipf("catalog unavailable: %v", err)
+		t.Fatal(err)
 	}
-	if !result.Success || result.Model == nil {
-		t.Fatalf("expected catalog hit, got %+v", result)
-	}
-	if result.Model.Context <= 0 || result.Model.Output <= 0 {
-		t.Fatalf("unexpected limits: %+v", result.Model)
+	if result.Success || result.Model != nil || result.ModelName != "deepseek-v4.1-flash" || result.Message != "请根据所选服务商的模型说明手动填写高级参数" {
+		t.Fatalf("unexpected model information response: %+v", result)
 	}
 }

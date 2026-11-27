@@ -99,7 +99,7 @@ export const appMenuItems: AppMenuItem[] = [
       {
         id: 'plugin-manager',
         label: '插件管理',
-        description: '浏览插件市场，查看可在工作台使用的功能',
+        description: '管理工作台的辅助功能',
         icon: 'code',
       },
       {

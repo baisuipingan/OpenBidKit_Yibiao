@@ -128,14 +128,7 @@ func New(d Deps) (*echo.Echo, func()) {
 	}
 
 	settingsSvc := settings.NewService(d.Pool, cipher, d.Config.AI.DefaultBaseURL, d.Logger)
-	if !d.Config.IsProd() && d.Config.Auth.OfficialOrigin != "" {
-		if err := settingsSvc.SetOfficialOrigin(d.Config.Auth.OfficialOrigin); err != nil {
-			panic(err)
-		}
-	}
-	officialAccounts := handler.NewOfficialAccount(settingsSvc, d.Bus, !d.Config.Auth.DemoAuthBypass && d.Config.Auth.SecretsKey != "")
-	settingsSvc.SetOfficialProxy(strings.TrimRight(d.Config.Agent.CallbackBaseURL, "/") + "/internal/official-model/v1")
-	officialAccounts.RegisterModelProxy(e)
+	settingsSvc.DisableLegacyOfficialIntegration()
 	tpSvc.SetTenderParser(settingsSvc.ParseDocument)
 
 	// 上传服务：处理前端文件上传（getPathForFile 伪路径）
@@ -624,7 +617,6 @@ func New(d Deps) (*echo.Echo, func()) {
 
 	// 桌面版专属接口的兼容实现（不能让前端拿 404）
 	compatH.Register(api)
-	officialAccounts.Register(api)
 
 	// Word 导出（始终注册；无助手时 handler 返回 EXPORT_FAILED）
 	exportH.Register(api)

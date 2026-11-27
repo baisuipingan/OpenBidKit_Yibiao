@@ -18,6 +18,7 @@ function isManagedWorkbenchSection(section: SectionId) {
 }
 
 function App() {
+  const web = window.yibiao.platform === 'web';
   const [activeSection, setActiveSection] = useState<SectionId>('bid-generation');
   const [developerMode, setDeveloperMode] = useState(false);
   const leaveGuardRef = useRef<((nextSection?: string) => Promise<boolean>) | null>(null);
@@ -59,10 +60,14 @@ function App() {
 
   return (
     <>
-      <GpuHardwareAccelerationPrompt />
-      <RequiredOnlineServicesPrompt />
-      <UpdateNotifier noticeEnabled />
-      <LicenseStatusPrompt />
+      {!web && (
+        <>
+          <GpuHardwareAccelerationPrompt />
+          <RequiredOnlineServicesPrompt />
+          <UpdateNotifier noticeEnabled />
+          <LicenseStatusPrompt />
+        </>
+      )}
       <AppShell
         activeSection={activeSection}
         developerMode={developerMode}

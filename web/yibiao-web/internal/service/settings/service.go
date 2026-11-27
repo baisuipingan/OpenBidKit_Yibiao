@@ -53,6 +53,21 @@ func NewService(pool *pgxpool.Pool, cipher Cipher, defaultBaseURL string, log *s
 	}
 }
 
+var ErrLegacyOfficialProvider = errors.New("原易标官方模型已停用，请在设置中选择并保存其他模型服务商")
+
+// DisableLegacyOfficialIntegration retains historical profiles without exposing their old account service.
+func (s *Service) DisableLegacyOfficialIntegration() {
+	s.official = nil
+	s.officialProxyBaseURL = ""
+}
+
+func (s *Service) CheckModelProvider(provider string) error {
+	if provider == "official" && s.official == nil {
+		return ErrLegacyOfficialProvider
+	}
+	return nil
+}
+
 // TextView 是前端可见的文本模型配置（不含明文 Key）。
 type TextView struct {
 	MultimodalEnabled  bool    `json:"multimodal_enabled"`
@@ -148,10 +163,13 @@ func (s *Service) GetView(ctx context.Context, tenantID string) (*View, error) {
 	for provider, profile := range profiles {
 		key := usableModelKey(profileKeys[provider], s.effectiveTextBase(profile.BaseURL))
 		if provider == "official" {
-			profile = s.officialTextProfile(profile)
-			key, err = s.officialTextKey(ctx, tenantID, false)
-			if err != nil && !errors.Is(err, ErrOfficialLoginRequired) && !errors.Is(err, secret.ErrDecryptFailed) {
-				return nil, err
+			key = ""
+			if s.official != nil {
+				profile = s.officialTextProfile(profile)
+				key, err = s.officialTextKey(ctx, tenantID, false)
+				if err != nil && !errors.Is(err, ErrOfficialLoginRequired) && !errors.Is(err, secret.ErrDecryptFailed) {
+					return nil, err
+				}
 			}
 		}
 		textView := activeTextView(provider, profile, key)
@@ -368,6 +386,9 @@ func (s *Service) Provider(ctx context.Context, tenantID string) (agent.Provider
 	provider := NormalizeTextProvider(row.TextProvider)
 	profile := profiles[provider]
 	if provider == "official" {
+		if s.official == nil {
+			return agent.Provider{}, agent.ModelConfig{}, ErrLegacyOfficialProvider
+		}
 		profile = s.officialTextProfile(profile)
 		key, err := s.officialTextKey(ctx, tenantID, true)
 		if err != nil {

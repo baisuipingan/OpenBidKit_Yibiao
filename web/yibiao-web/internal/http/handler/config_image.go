@@ -57,7 +57,7 @@ func (c *Config) saveCompatibleImageModel(e echo.Context, tenantID string, body,
 		}
 	}
 	err := c.svc.SaveImageModel(e.Request().Context(), tenantID, request)
-	if errors.Is(err, settings.ErrImageModelKeyChange) || errors.Is(err, settings.ErrImageModelEndpoint) {
+	if errors.Is(err, settings.ErrImageModelKeyChange) || errors.Is(err, settings.ErrImageModelEndpoint) || errors.Is(err, settings.ErrLegacyOfficialProvider) {
 		return httpx.BadRequest(err.Error())
 	}
 	if err != nil {

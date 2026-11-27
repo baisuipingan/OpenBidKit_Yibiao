@@ -1,7 +1,6 @@
-import { ArrowRightIcon, Cross2Icon } from '@radix-ui/react-icons';
+import { ArrowRightIcon, Cross2Icon, ReaderIcon } from '@radix-ui/react-icons';
 import * as Popover from '@radix-ui/react-popover';
 import { useEffect, useId, useState } from 'react';
-import logoUrl from '../../../../assets/icon_256.png';
 import type { SectionId } from '../../../shared/types/navigation';
 import { useWebPetState, WEB_PET_OPEN_EVENT } from '../webPetState';
 
@@ -53,10 +52,10 @@ export default function WebPetLauncher({ onSectionChange, projectSelected, taskS
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         className={`web-pet-trigger is-${placement}`}
-        aria-label={task ? `易标桌宠，${task.title}` : '易标桌宠'}
-        title={task ? `易标桌宠 · ${task.title}` : '易标桌宠'}
+        aria-label={task ? `工作台助手，${task.title}` : '工作台助手'}
+        title={task ? `工作台助手 · ${task.title}` : '工作台助手'}
       >
-        <img src={logoUrl} alt="" />
+        <ReaderIcon aria-hidden="true" width={26} height={26} />
         {task && <span className="web-pet-task-dot" aria-hidden="true" />}
       </Popover.Trigger>
       <Popover.Portal>
@@ -69,9 +68,9 @@ export default function WebPetLauncher({ onSectionChange, projectSelected, taskS
           aria-labelledby={titleId}
         >
           <header className="web-pet-panel-head">
-            <img src={logoUrl} alt="" />
-            <h2 id={titleId}>易标桌宠</h2>
-            <Popover.Close className="web-pet-close" aria-label="关闭桌宠面板">
+            <ReaderIcon aria-hidden="true" width={22} height={22} />
+            <h2 id={titleId}>工作台助手</h2>
+            <Popover.Close className="web-pet-close" aria-label="关闭助手面板">
               <Cross2Icon aria-hidden="true" />
             </Popover.Close>
           </header>

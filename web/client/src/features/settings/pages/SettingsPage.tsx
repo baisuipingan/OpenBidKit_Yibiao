@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { trackConfigUsage } from '../../../shared/analytics/analytics';
-import { downloadWebSource, getWebSourceStatus, isDemoAuthBypass, isWebBridge, logoutWeb } from '../../../shared/bridge/web';
+import { downloadWebSource, getWebSourceStatus, isDemoAuthBypass, logoutWeb } from '../../../shared/bridge/web';
 import { AppDialog, AppSwitch, DetailHelpLink, FloatingToolbar, InlineSpinner, InputWithAction, OfflineLicenseActivationDialog, useAutoAnswer, useToast } from '../../../shared/ui';
 import { showUpdateReadyToast } from '../../../shared/updateToast';
 import type { FloatingToolbarGroup } from '../../../shared/ui';
@@ -730,12 +730,16 @@ interface SettingsPageProps {
 
 // 管理设置草稿，并在离开文本模型设置时提示尚未填写的上下文长度。
 function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, registerLeaveGuard }: SettingsPageProps) {
-  const isWebAgentMonitor = window.yibiao?.platform === 'web';
-  const [state, setState] = useState<SettingsPageState>(initialState);
+  const isWebBridge = window.yibiao?.platform === 'web';
+  const [state, setState] = useState<SettingsPageState>(() => isWebBridge ? {
+    ...initialState,
+    textModel: { provider: 'custom', ...textProviderDefaults.custom },
+    imageModel: { ...imageProviderDefaults.custom },
+  } : initialState);
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => request?.tab ?? 'general');
   const [rechargeRequested, setRechargeRequested] = useState(false);
   const [savedConfig, setSavedConfig] = useState<ClientConfig | null>(null);
-  const accountTabs = window.yibiao?.platform === 'web' ? officialApiTabs.slice(1) : officialApiTabs;
+  const accountTabs = officialApiTabs;
   const [officialApiTab, setOfficialApiTab] = useState<typeof officialApiTabs[number]['id']>(accountTabs[0].id);
   const [textModels, setTextModels] = useState<string[]>([]);
   const [reasoningEfforts, setReasoningEfforts] = useState<string[]>([]);
@@ -800,6 +804,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
   useEffect(() => {
     void loadTextConfig();
     void window.yibiao?.getVersion().then(setAppVersion);
+    if (isWebBridge) return;
     void window.yibiao?.license?.getStatus().then(setLicenseStatus).catch(() => setLicenseStatus(null));
 
     const unsubs: Array<() => void> = [];
@@ -825,12 +830,12 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     );
 
     return () => { unsubs.forEach((unsub) => unsub()); };
-  }, []);
+  }, [isWebBridge]);
 
   // 复用账户通知同步自动保存的 Key，只更新该字段，不覆盖页面其他草稿。
   const configLoaded = savedConfig !== null;
   useEffect(() => {
-    if (!configLoaded) return;
+    if (isWebBridge || !configLoaded) return;
     let disposed = false;
     let revision = 0;
     const syncOfficialKey = async () => {
@@ -862,15 +867,15 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     const unsubscribe = window.yibiao.officialAccount.onStateChanged(() => { void syncOfficialKey(); });
     void syncOfficialKey();
     return () => { disposed = true; unsubscribe(); };
-  }, [configLoaded]);
+  }, [configLoaded, isWebBridge]);
 
   // 应用级跳转请求只消费一次，之后重新进入设置页或切换分类不会再次触发。
   useEffect(() => {
     if (!request) return;
     void changeSettingsTab(request.tab);
-    if (request.openRecharge) setRechargeRequested(true);
+    if (!isWebBridge && request.openRecharge) setRechargeRequested(true);
     onRequestHandled?.();
-  }, [request, onRequestHandled, changeSettingsTab]);
+  }, [request, onRequestHandled, changeSettingsTab, isWebBridge]);
 
   // 充值只在官方文本模型页打开；已切走或当前不是官方服务商时放弃本次请求。
   useEffect(() => {
@@ -895,9 +900,12 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       }
 
       const textModelProfiles = normalizeTextModelProfiles(config.text_model_profiles);
-      const activeTextProfile = normalizeTextModelProfile(config.text_model_provider, textModelProfiles[config.text_model_provider]);
+      const textProvider = isWebBridge && config.text_model_provider === 'official' ? 'custom' : config.text_model_provider;
+      const activeTextProfile = normalizeTextModelProfile(textProvider, textModelProfiles[textProvider]);
       const imageModelProfiles = normalizeImageModelProfiles(config.image_model_profiles);
-      const activeImageProfile = normalizeImageModelProfile(config.image_model.provider, config.image_model);
+      const activeImageProfile = isWebBridge && config.image_model.provider === 'official'
+        ? imageModelProfiles.custom
+        : normalizeImageModelProfile(config.image_model.provider, config.image_model);
       imageModelProfiles[activeImageProfile.provider] = activeImageProfile;
       const jevConfig = readJevConfig(config.components);
       setJevDraft(jevConfig);
@@ -906,7 +914,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       setState((prev) => ({
         ...prev,
         textModel: {
-          provider: config.text_model_provider,
+          provider: textProvider,
           ...activeTextProfile,
         },
         textModelProfiles,
@@ -1086,8 +1094,36 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
   };
 
-  const saveTextConfig = async () => {
-    await saveClientConfig(createClientConfig());
+  const saveWebSettings = async (
+    patch: Parameters<typeof window.yibiao.config.save>[0],
+    apply: (current: ClientConfig) => ClientConfig,
+    showSuccess = true,
+  ) => {
+    try {
+      const result = await window.yibiao.config.save(patch);
+      if (!result?.success) throw new Error(result?.message || '配置保存失败');
+      setSavedConfig((current) => current ? apply(current) : current);
+      if (typeof patch.developer_mode === 'boolean') onDeveloperModeChange?.(patch.developer_mode);
+      if (showSuccess) showToast('配置已保存', 'success');
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '配置保存失败', 'error');
+      return false;
+    }
+  };
+
+  const saveWebGeneral = () => {
+    const patch = { developer_mode: state.general.developer_mode };
+    return saveWebSettings(patch, (current) => ({ ...current, ...patch }));
+  };
+
+  const saveTextConfig = async (config: ClientConfig, showSuccess = true) => {
+    if (!isWebBridge) return saveClientConfig(config);
+    const { official: _official, ...profiles } = config.text_model_profiles;
+    const patch = { text_model_provider: config.text_model_provider, text_model_profiles: profiles };
+    return saveWebSettings(patch, (current) => ({
+      ...current, text_model_provider: config.text_model_provider, text_model_profiles: config.text_model_profiles,
+    }), showSuccess);
   };
 
   const updateDeveloperMode = (developerMode: boolean) => {
@@ -1208,8 +1244,11 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     });
   };
 
+  const textProviderKeyUrl = isWebBridge && state.textModel.provider === 'jinlong' ? '' : textProviderApiKeyUrls[state.textModel.provider];
+  const imageProviderKeyUrl = isWebBridge && state.imageModel.provider === 'jinlong' ? '' : imageProviderApiKeyUrls[state.imageModel.provider];
+
   const openTextProviderApiKeyPage = async () => {
-    const url = textProviderApiKeyUrls[state.textModel.provider];
+    const url = textProviderKeyUrl;
     if (!url) {
       showToast('自定义服务商没有预置 API Key 获取页面', 'info');
       return;
@@ -1226,7 +1265,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
   };
 
   const openImageProviderApiKeyPage = async () => {
-    const url = imageProviderApiKeyUrls[state.imageModel.provider];
+    const url = imageProviderKeyUrl;
     if (!url) {
       showToast('自定义生图服务没有预置 API Key 获取页面', 'info');
       return;
@@ -1246,11 +1285,13 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     try {
       setTestingTextModel(true);
       const config = createClientConfig();
-      const result = await persistSettingsConfig(config);
-      if (!result?.success) {
-        throw new Error(result?.message || '配置保存失败');
+      if (isWebBridge) {
+        if (!await saveTextConfig(config, false)) return;
+      } else {
+        const result = await persistSettingsConfig(config);
+        if (!result?.success) throw new Error(result?.message || '配置保存失败');
+        setSavedConfig(config);
       }
-      setSavedConfig(config);
       const content = await window.yibiao?.ai.chat({
         messages: [{ role: 'user', content: 'hi' }],
         timeout_ms: 30000,
@@ -1343,10 +1384,11 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
   const refreshSavedImageConfig = async () => {
     const next = await window.yibiao.config.load();
     if (!next) return;
+    const imageModelProfiles = normalizeImageModelProfiles(next.image_model_profiles);
     setState((prev) => ({
       ...prev,
-      imageModel: normalizeImageModelProfile(next.image_model.provider, next.image_model),
-      imageModelProfiles: normalizeImageModelProfiles(next.image_model_profiles),
+      imageModel: isWebBridge && next.image_model.provider === 'official' ? imageModelProfiles.custom : normalizeImageModelProfile(next.image_model.provider, next.image_model),
+      imageModelProfiles,
     }));
     setSavedConfig(next);
     trackConfigUsage({}, next);
@@ -1775,7 +1817,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
 
     if (!savedConfig?.developer_mode || isActiveTabDirty()) {
-      const saved = await saveClientConfig(nextConfig);
+      const saved = isWebBridge ? await saveWebGeneral() : await saveClientConfig(nextConfig);
       if (!saved) {
         return;
       }
@@ -1798,7 +1840,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
 
     if (!savedConfig?.developer_mode || isActiveTabDirty()) {
-      const saved = await saveClientConfig(nextConfig);
+      const saved = isWebBridge ? await saveWebGeneral() : await saveClientConfig(nextConfig);
       if (!saved) {
         return;
       }
@@ -1814,6 +1856,10 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
   const saveActiveTabConfig = async () => {
     if (activeTab === 'general') {
+      if (isWebBridge) {
+        await saveWebGeneral();
+        return;
+      }
       const nextConfig = createClientConfig();
       const previousGpuEnabled = Boolean(savedConfig?.gpu_hardware_acceleration_enabled);
       const nextGpuEnabled = Boolean(state.general.gpu_hardware_acceleration_enabled);
@@ -1854,7 +1900,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       return;
     }
     if (activeTab === 'text-model') {
-      await saveTextConfig();
+      await saveTextConfig(createClientConfig());
       return;
     }
     if (activeTab === 'image-model') {
@@ -1866,7 +1912,12 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       return;
     }
     if (activeTab === 'agent') {
-      await saveClientConfig(createClientConfig({ includeAgentAutoAnswer: true }));
+      if (isWebBridge) {
+        const patch = { agent_auto_answer_enabled: agentAutoAnswerDraft };
+        await saveWebSettings(patch, (current) => ({ ...current, ...patch }));
+      } else {
+        await saveClientConfig(createClientConfig({ includeAgentAutoAnswer: true }));
+      }
     }
   };
 
@@ -2027,14 +2078,14 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             </label>
             {state.general.developer_mode && (
               <>
-                {!isWebAgentMonitor && <label className="settings-row">
+                {!isWebBridge && <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>默认打开 Token 统计小窗</strong>
                     <span>开启后，应用下次启动时自动打开开发者 Token 统计悬浮窗</span>
                   </div>
                   <AppSwitch checked={state.general.developer_token_stats_auto_open} onCheckedChange={(checked) => updateDeveloperTokenStatsAutoOpen(checked)} />
                 </label>}
-                {!isWebAgentMonitor && <label className="settings-row">
+                {!isWebBridge && <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>默认打开 Pi Agent 执行监视器</strong>
                     <span>开启后，应用下次启动时自动打开 Pi Agent 执行监视器</span>
@@ -2044,7 +2095,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <div className="settings-row">
                   <div className="settings-row-copy">
                     <strong>Token 统计小窗</strong>
-                    <span>{isWebAgentMonitor
+                    <span>{isWebBridge
                       ? '查看本次服务启动以来的文本模型用量'
                       : '半透明悬浮展示文本模型输入、输出、总量、缓存命中和请求次数'}</span>
                   </div>
@@ -2057,7 +2108,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <div className="settings-row">
                   <div className="settings-row-copy">
                     <strong>Pi Agent 执行监视器</strong>
-                    <span>{isWebAgentMonitor
+                    <span>{isWebBridge
                     ? '查看当前项目的 Pi Agent 运行状态、活动会话和近期任务'
                     : '只读查看窗口打开后的任务输入、助手输出、工具调用和最终结果；关闭后立即停止采集'}</span>
                   </div>
@@ -2097,13 +2148,16 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 value={state.textModel.provider}
                 onChange={(event) => updateTextModelProvider(event.target.value as TextModelProvider)}
               >
-                {textModelProviders.map((provider) => (
-                  <option value={provider.value} key={provider.value}>{provider.label}</option>
+                {textModelProviders.filter((provider) => !isWebBridge || provider.value !== 'official').map((provider) => (
+                  <option value={provider.value} key={provider.value}>{isWebBridge && provider.value === 'jinlong' ? '金龙中转站' : provider.label}</option>
                 ))}
               </select>
             </label>
           </div>
-          {state.textModel.provider === 'official' ? (
+          {isWebBridge && savedConfig?.text_model_provider === 'official' && (
+            <p role="status">请选择并保存一个文本模型服务商，然后继续生成内容。</p>
+          )}
+          {!isWebBridge && state.textModel.provider === 'official' ? (
             <>
               <div className="settings-list">
                 <label className="settings-row">
@@ -2194,18 +2248,23 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>API Key</strong>
-                    <span>仅保存在本机配置文件中，不暴露给 Renderer 以外的原始能力</span>
+                    <span>{isWebBridge ? '由服务器加密保存' : '仅保存在本机配置文件中，不暴露给 Renderer 以外的原始能力'}</span>
                   </div>
-                  <InputWithAction
+                  {isWebBridge && !textProviderKeyUrl ? <input
+                    type="password"
+                    value={state.textModel.api_key}
+                    placeholder="请输入文本模型 API Key"
+                    onChange={(event) => updateTextModelConfig({ api_key: event.target.value }, { clearModels: true })}
+                  /> : <InputWithAction
                     type="password"
                     value={state.textModel.api_key}
                     placeholder="请输入文本模型 API Key"
                     onChange={(event) => updateTextModelConfig({ api_key: event.target.value }, { clearModels: true })}
                     actionLabel="获取"
                     actionTitle="打开当前服务商的 API Key 获取页面"
-                    actionDisabled={!textProviderApiKeyUrls[state.textModel.provider]}
+                    actionDisabled={!textProviderKeyUrl}
                     onAction={() => { void openTextProviderApiKeyPage(); }}
-                  />
+                  />}
                 </label>
                 <label className="settings-row">
                   <div className="settings-row-copy">
@@ -2247,10 +2306,10 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
               <div className="settings-group-title settings-group-title-with-action">
                 <span>高级参数</span>
-                <button type="button" className="inline-action settings-group-action" onClick={fetchTextModelInfo} disabled={loadingModelInfo}>
+                {!isWebBridge && <button type="button" className="inline-action settings-group-action" onClick={fetchTextModelInfo} disabled={loadingModelInfo}>
                   {loadingModelInfo && <InlineSpinner />}
                   {loadingModelInfo ? '填充中' : '自动填充高级参数'}
-                </button>
+                </button>}
               </div>
               <div className="settings-list">
                 <div className="settings-row">
@@ -2265,7 +2324,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>模型思考强度</strong>
-                    <span>可手动录入，自动填充后可选择模型明确支持的档位；选择默认时不发送参数</span>
+                    <span>{isWebBridge ? '填写模型支持的思考强度，留空时使用模型默认值' : '可手动录入，自动填充后可选择模型明确支持的档位；选择默认时不发送参数'}</span>
                   </div>
                   {reasoningEfforts.length > 0 ? (
                     <select
@@ -2287,7 +2346,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>上下文长度限制</strong>
-                    <span>可手动录入或自动填充；处理长文本时会自动截断并分批处理</span>
+                    <span>{isWebBridge ? '按所选模型填写；处理长文本时会自动分批' : '可手动录入或自动填充；处理长文本时会自动截断并分批处理'}</span>
                   </div>
                   <input
                     type="number"
@@ -2301,7 +2360,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>输出token上限</strong>
-                    <span>可手动录入或自动填充；留空时使用默认值 {currentTextProviderDefault.output_token_limit}</span>
+                    <span>{isWebBridge ? '留空时使用默认值' : '可手动录入或自动填充；留空时使用默认值'} {currentTextProviderDefault.output_token_limit}</span>
                   </div>
                   <input
                     type="number"
@@ -2392,11 +2451,14 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                   updateImageModelProvider(provider);
                 }}
               >
-                {imageProviders.map((provider) => (
-                  <option value={provider.value} key={provider.value}>{provider.label}</option>
+                {imageProviders.filter((provider) => !isWebBridge || provider.value !== 'official').map((provider) => (
+                  <option value={provider.value} key={provider.value}>{isWebBridge && provider.value === 'jinlong' ? '金龙中转站' : provider.label}</option>
                 ))}
               </select>
             </label>
+            {isWebBridge && savedConfig?.image_model.provider === 'official' && (
+              <p role="status">请选择并保存一个生图服务商，然后测试生图配置。</p>
+            )}
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>Base URL</strong>
@@ -2410,21 +2472,18 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 disabled={state.imageModel.provider !== 'custom' && state.imageModel.provider !== 'comfyui'}
               />
             </label>
-            {isWebBridge && state.imageModel.provider === 'official' && (
-              <div className="settings-row">
-                <div className="settings-row-copy">
-                  <strong>官方账户</strong>
-                  <span>生图与文本共用官方邮箱账户，可在「文本模型」登录。</span>
-                </div>
-              </div>
-            )}
-            {state.imageModel.provider !== 'comfyui' && (!isWebBridge || state.imageModel.provider !== 'official') && (
+            {state.imageModel.provider !== 'comfyui' && (
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>API Key</strong>
                 <span>{getImageApiKeyDescription(state.imageModel.provider)}</span>
               </div>
-              <InputWithAction
+              {isWebBridge && !imageProviderKeyUrl ? <input
+                type="password"
+                value={state.imageModel.api_key}
+                placeholder="请输入生图服务 API Key"
+                onChange={(event) => updateImageModelConfig({ api_key: event.target.value }, { clearModels: true })}
+              /> : <InputWithAction
                 type="password"
                 value={state.imageModel.api_key}
                 placeholder="请输入生图服务 API Key"
@@ -2432,7 +2491,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 actionLabel="获取"
                 actionTitle="打开当前生图服务商的 API Key 获取页面"
                 onAction={() => { void openImageProviderApiKeyPage(); }}
-              />
+              />}
             </label>
             )}
             {state.imageModel.provider === 'comfyui' && (
@@ -2468,10 +2527,9 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                     value={state.imageModel.model_name}
                     placeholder={getImageModelPlaceholder(state.imageModel.provider)}
                     onChange={(event) => updateImageModelConfig({ model_name: event.target.value })}
-                    disabled={isWebBridge && state.imageModel.provider === 'official'}
                   />
                 ))}
-                {state.imageModel.provider !== 'comfyui' && (!isWebBridge || state.imageModel.provider !== 'official') && (
+                {state.imageModel.provider !== 'comfyui' && (
                 <button
                   type="button"
                   className="inline-action"
@@ -2944,7 +3002,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
               </div>
             </article>}
             <article className="about-info-card about-links-card">
-              <span>服务信息</span>
+              <span>{isWebBridge ? '标书工作台' : '服务信息'}</span>
               <ul className="about-links-list">
                 {isWebBridge && <li className="about-links-item">
                   <span className="about-links-label">当前版本</span>
@@ -2962,6 +3020,10 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                   <span className="about-links-label">登录方式</span>
                   <span className="about-links-value">账号密码（由管理员分配）</span>
                 </li>
+                {isWebBridge && <li className="about-links-item">
+                  <span className="about-links-label">开源许可</span>
+                  <span className="about-links-value">AGPL-3.0，源码包包含许可证与作者归属说明</span>
+                </li>}
               </ul>
               {isWebBridge && (
                 <div className="about-update-actions">
@@ -2980,7 +3042,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             <div className="privacy-statement-head">
               <span>Privacy</span>
               <strong>隐私声明</strong>
-              <p>{isWebBridge ? 'Web 工作台在部署方服务器上处理并保存项目数据。' : '本工具尽量把数据处理留在本机和你自行选择的服务商之间，只保留运行所必需的最少信息。'}</p>
+              <p>{isWebBridge ? '项目数据由标书工作台所在服务器处理和保存。' : '本工具尽量把数据处理留在本机和你自行选择的服务商之间，只保留运行所必需的最少信息。'}</p>
             </div>
             {isWebBridge ? <div className="privacy-list">
               <article className="privacy-item">
@@ -3015,7 +3077,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       <AppDialog
         open={contextLengthDialogOpen}
         title="上下文长度设置提醒"
-        description={<>建议设置文本模型的<strong>上下文长度限制</strong>；如果不清楚如何设置，可点击“<strong>自动填充高级参数</strong>”。</>}
+        description={isWebBridge ? '建议按所选文本模型的规格填写上下文长度限制。' : <>建议设置文本模型的<strong>上下文长度限制</strong>；如果不清楚如何设置，可点击“<strong>自动填充高级参数</strong>”。</>}
         preventClose
         actions={
           <>
@@ -3028,11 +3090,11 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
           </>
         }
       />
-      <OfflineLicenseActivationDialog
+      {!isWebBridge && <OfflineLicenseActivationDialog
         open={offlineLicenseDialogOpen}
         onOpenChange={setOfflineLicenseDialogOpen}
         onActivated={setLicenseStatus}
-      />
+      />}
       {storageDialogOpen && <StorageSpaceDialog onClose={() => setStorageDialogOpen(false)} />}
       {isWebBridge && <WebChangelogDialog open={changelogOpen} onOpenChange={setChangelogOpen} />}
       <FloatingToolbar groups={settingsToolbarGroups} label="设置保存工具条" />

@@ -1,11 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog';
+import { ReaderIcon } from '@radix-ui/react-icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AppDialog, EmptyState, useToast } from '../../../shared/ui';
 import type { AvailablePlugin } from '../../../shared/types/ipc';
 import type { WebPetChange, WebPetSettings } from '../../../shared/bridge/web';
-import { loadPublicPlugins } from '../pluginMarket';
-import { changeWebPet, openWebPet, refreshWebPet, useWebPetState, WEB_PET_ID } from '../webPetState';
-import appIcon from '../../../../assets/icon_64.png';
+import { changeWebPet, openWebPet, refreshWebPet, useWebPetState } from '../webPetState';
 
 const downloadCountFormatter = new Intl.NumberFormat('zh-CN');
 
@@ -18,18 +17,18 @@ function formatPluginOperationError(action: string, error: unknown) {
 
 type PluginCardInfo = Pick<AvailablePlugin, 'name' | 'description' | 'author' | 'version' | 'tags' | 'iconUrl'>;
 
-function PluginCard({ plugin, status, children }: { plugin: PluginCardInfo; status: ReactNode; children: ReactNode }) {
+function PluginCard({ plugin, status, icon, children }: { plugin: PluginCardInfo; status: ReactNode; icon?: ReactNode; children: ReactNode }) {
   const [failedIconUrl, setFailedIconUrl] = useState('');
 
   return (
     <article className="plugin-card">
       <div className="plugin-card-head">
-        {plugin.iconUrl && plugin.iconUrl !== failedIconUrl ? (
+        {icon ?? (plugin.iconUrl && plugin.iconUrl !== failedIconUrl ? (
           <img className="plugin-card-icon" src={plugin.iconUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
             onError={(event) => setFailedIconUrl(event.currentTarget.getAttribute('src') ?? '')} />
         ) : (
           <span className="plugin-card-icon is-placeholder" aria-hidden="true">📦</span>
-        )}
+        ))}
         <div className="plugin-card-title">
           <strong>{plugin.name}</strong>
           <small>{plugin.author || '未知作者'}{plugin.version && ` · v${plugin.version}`}</small>
@@ -51,12 +50,12 @@ function PluginCard({ plugin, status, children }: { plugin: PluginCardInfo; stat
 }
 
 const webPetCard: PluginCardInfo = {
-  name: '易标桌宠',
+  name: '工作台助手',
   description: '在浮动面板查看当前项目的任务进度，并打开投标或可研工作台。',
-  author: 'Web 工作台',
+  author: '标书工作台',
   version: '',
   tags: [],
-  iconUrl: appIcon,
+  iconUrl: '',
 };
 
 function WebPetCard() {
@@ -72,7 +71,7 @@ function WebPetCard() {
       await changeWebPet(change);
       setDialog(null);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '无法保存桌宠设置', 'error');
+      showToast(error instanceof Error ? error.message : '无法保存工作台助手设置', 'error');
     } finally {
       setBusy(false);
     }
@@ -81,7 +80,7 @@ function WebPetCard() {
   const status = pet.error ? '读取失败' : !pet.ready ? '正在读取' : pet.enabled ? '已启用' : pet.installed ? '已停用' : '未安装';
   return (
     <>
-      <PluginCard plugin={webPetCard} status={
+      <PluginCard plugin={webPetCard} icon={<span className="plugin-card-icon is-placeholder" aria-hidden="true"><ReaderIcon width={24} height={24} /></span>} status={
         <span className={`plugin-status-pill${pet.enabled ? ' is-enabled' : ''}`}>{status}</span>
       }>
         {pet.error ? (
@@ -89,7 +88,7 @@ function WebPetCard() {
         ) : pet.ready && (
           pet.installed ? (
             <>
-              {pet.enabled && <button type="button" className="primary-action" onClick={openWebPet}>打开桌宠</button>}
+              {pet.enabled && <button type="button" className="primary-action" onClick={openWebPet}>打开助手</button>}
               <button type="button" className={pet.enabled ? 'secondary-action' : 'primary-action'} disabled={busy}
                 onClick={() => void apply({ action: pet.enabled ? 'disable' : 'enable' })}
               >{pet.enabled ? '停用' : '启用'}</button>
@@ -108,7 +107,7 @@ function WebPetCard() {
       </PluginCard>
       <AppDialog
         open={dialog === 'configure'}
-        title="桌宠设置"
+        title="工作台助手设置"
         onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
         preventClose={busy}
         actions={
@@ -128,8 +127,8 @@ function WebPetCard() {
       </AppDialog>
       <AppDialog
         open={dialog === 'uninstall'}
-        title="卸载易标桌宠"
-        description="卸载后将移除浮动面板和桌宠设置。"
+        title="卸载工作台助手"
+        description="卸载后将移除浮动面板和助手设置。"
         onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
         preventClose={busy}
         actions={
@@ -143,42 +142,16 @@ function WebPetCard() {
   );
 }
 
-function WebPluginMarket({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
-  const [plugins, setPlugins] = useState<AvailablePlugin[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [refresh, setRefresh] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError('');
-    void loadPublicPlugins(AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]))
-      .then((items) => {
-        if (!controller.signal.aborted) setPlugins(items);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError('暂时无法读取插件市场，请刷新重试。');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [refresh]);
-
+function WebPluginsPage({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
   return (
     <div className="plugins-page">
-      <section className="plugins-panel" aria-label="插件市场">
+      <section className="plugins-panel" aria-label="内置插件">
         <div className="plugins-head">
           <div className="plugins-head-copy">
-            <h2>插件市场</h2>
-            <p>可在浏览器安装易标桌宠。下方同时列出市场中的桌面插件。</p>
+            <h2>内置插件</h2>
           </div>
           <div className="plugins-head-actions">
             <button type="button" className="primary-action" onClick={onOpenWorkbench}>打开投标工作台</button>
-            <button type="button" className="secondary-action" onClick={() => setRefresh((count) => count + 1)} disabled={loading}>
-              {loading ? '正在刷新' : '刷新市场'}
-            </button>
           </div>
         </div>
 
@@ -186,32 +159,6 @@ function WebPluginMarket({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
           <div className="plugins-grid" aria-label="网页插件">
             <WebPetCard />
           </div>
-          {error && (
-            <div role="alert">
-              <EmptyState title="插件市场加载失败" tone="error" hint={error} />
-            </div>
-          )}
-          {!plugins.length && loading && <EmptyState title="正在读取插件" />}
-          {!plugins.length && !loading && !error && <EmptyState title="暂无公开插件" />}
-          {plugins.length > 0 && (
-            <div className="plugins-grid" aria-label="桌面插件">
-              {plugins.map((plugin) => (
-                <PluginCard key={plugin.id} plugin={plugin.id === WEB_PET_ID ? { ...plugin, name: `${plugin.name}（桌面版）` } : plugin}
-                  status={<span className="plugin-status-pill">桌面客户端</span>}>
-                  {plugin.repository && (
-                    <button type="button" className="secondary-action" aria-label={`查看 ${plugin.name} 仓库`} onClick={() => void window.yibiao.openExternal(plugin.repository)}>
-                      查看仓库
-                    </button>
-                  )}
-                  {plugin.releaseUrl && (
-                    <button type="button" className="secondary-action" aria-label={`下载 ${plugin.name} 桌面安装包`} onClick={() => void window.yibiao.openExternal(plugin.releaseUrl)}>
-                      下载桌面安装包
-                    </button>
-                  )}
-                </PluginCard>
-              ))}
-            </div>
-          )}
         </div>
       </section>
     </div>
@@ -557,6 +504,6 @@ function DesktopPluginsPage() {
 
 export default function PluginsPage({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
   return window.yibiao.platform === 'web'
-    ? <WebPluginMarket onOpenWorkbench={onOpenWorkbench} />
+    ? <WebPluginsPage onOpenWorkbench={onOpenWorkbench} />
     : <DesktopPluginsPage />;
 }

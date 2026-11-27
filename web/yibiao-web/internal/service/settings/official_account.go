@@ -69,6 +69,9 @@ func (s *Service) SetOfficialOrigin(origin string) error {
 }
 
 func (s *Service) officialModelURL() string {
+	if s.official == nil {
+		return ""
+	}
 	return s.official.origin + officialModelPath
 }
 

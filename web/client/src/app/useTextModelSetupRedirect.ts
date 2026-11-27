@@ -30,6 +30,7 @@ export function useTextModelSetupRedirect(requestSectionChange: (section: Sectio
   });
 
   useEffect(() => {
+    if (window.yibiao.platform === 'web') return;
     let disposed = false;
     let balanceRedirectAt = 0;
     let startupBalanceCheck = false;
@@ -74,7 +75,7 @@ export function useTextModelSetupRedirect(requestSectionChange: (section: Sectio
         if (config.text_model_provider === 'official') {
           startupBalanceCheck = true;
           checkStartupBalance();
-        } else if (window.yibiao.platform !== 'web' && (!config.api_key || !config.model_name || !config.base_url)) {
+        } else if (!config.api_key || !config.model_name || !config.base_url) {
           redirectRef.current(false, '文本模型尚未配置，请先完成设置');
         }
       })

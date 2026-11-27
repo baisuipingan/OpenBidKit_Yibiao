@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.66-web',
+    changes: [
+      '工作台使用独立标识和模型设置，移除上游账号、充值、插件市场及公告入口。',
+      '内置工作台助手保留任务进度和快捷跳转，版本和源码由当前部署提供。',
+    ],
+  },
+  {
     version: '0.1.65-web',
     changes: [
       '资信库测试资料导入保留图片名称原文，并统一浏览器和服务端的图片相对路径校验。',
@@ -76,7 +83,7 @@ export const webReleaseNotes: WebReleaseNote[] = [
   {
     version: '0.1.55-web',
     changes: [
-      '插件管理支持安装、启停、配置和卸载易标桌宠。浮动面板显示当前项目进度，可打开投标或可研工作台。',
+      '插件管理支持安装、启停、配置和卸载浮动助手。助手显示当前项目进度，可打开投标或可研工作台。',
     ],
   },
   {

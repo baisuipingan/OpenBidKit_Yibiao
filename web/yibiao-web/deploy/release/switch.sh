@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=/opt/openbidkit-web-migration
-release="$root/releases/0.1.65-web"
+release="$root/releases/0.1.66-web"
 site=/opt/1panel/www/openbidkit-web-migration
 api=openbidkit-migration-api
 agent=openbidkit-migration-agent
 render=openbidkit-migration-render
 render_image="$render:${release##*/}"
-rollback_suffix=pre0650
+rollback_suffix=pre0660
 
 case "${1:-}" in
   stage)
@@ -83,8 +83,8 @@ case "${1:-}" in
     curl -fsS http://127.0.0.1:18453/health/ready >/dev/null
     docker exec "$api" curl -fsS --max-time 3 http://agent:7070/health >/dev/null
     docker exec "$api" curl -fsS --max-time 3 http://render:7071/health >/dev/null
-    install -m 644 "$release/dist/index.html" "$site/.index-0650.html"
-    mv "$site/.index-0650.html" "$site/index.html"
+    install -m 644 "$release/dist/index.html" "$site/.index-0660.html"
+    mv "$site/.index-0660.html" "$site/index.html"
     ;;
   rollback)
     for service in "$render" "$agent" "$api"; do

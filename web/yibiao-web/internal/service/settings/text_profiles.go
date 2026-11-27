@@ -64,9 +64,6 @@ func NormalizeTextProvider(provider string) string {
 }
 
 func defaultTextProfiles(officialBase string) map[string]TextProfile {
-	if officialBase == "" {
-		officialBase = "https://v3.yibiao.pro/qhp-ai/anonymous/openai/v1"
-	}
 	profiles := make(map[string]TextProfile, len(textProviders))
 	for _, provider := range textProviders {
 		p := TextProfile{ContextLengthLimit: 400000, OutputTokenLimit: 128000, OutputLimitConfigured: true, ConcurrencyLimit: 10, Temperature: .7, RequestMode: "stream"}
@@ -100,7 +97,7 @@ func (s *Service) readTextProfiles(row store.TenantSetting) (map[string]TextProf
 			return nil, fmt.Errorf("读取文本模型档案失败：%w", err)
 		}
 	}
-	profiles := defaultTextProfiles(s.defaultBaseURL)
+	profiles := defaultTextProfiles(s.officialModelURL())
 	for provider, p := range extra.Profiles {
 		if _, known := profiles[provider]; known {
 			profiles[provider] = p
@@ -191,6 +188,9 @@ func (s *Service) TextModelListCredentials(ctx context.Context, tenantID, provid
 	}
 	provider = NormalizeTextProvider(provider)
 	if provider == "official" {
+		if s.official == nil {
+			return "", "", ErrLegacyOfficialProvider
+		}
 		return "", "", errors.New("官方文本模型请在设置中选择性价比或高质量模式")
 	}
 	if address == "" {
@@ -357,8 +357,11 @@ func (s *Service) saveTextProfiles(ctx context.Context, tid uuid.UUID, req SaveT
 		if req.Provider != "" {
 			provider = NormalizeTextProvider(req.Provider)
 		}
+		if err := s.CheckModelProvider(provider); err != nil {
+			return err
+		}
 		for name, patch := range req.Profiles {
-			if name == provider {
+			if name == provider || (name == "official" && s.official == nil) {
 				continue
 			}
 			profile, known := profiles[name]
@@ -412,7 +415,9 @@ func (s *Service) saveTextProfiles(ctx context.Context, tid uuid.UUID, req SaveT
 			}
 		}
 		profiles[provider] = active
-		delete(keys, "official")
+		if s.official != nil {
+			delete(keys, "official")
+		}
 
 		if err := q.UpdateTextProvider(ctx, store.UpdateTextProviderParams{
 			TenantID: tid, MultimodalEnabled: pgtype.Bool{Bool: active.MultimodalEnabled, Valid: true},

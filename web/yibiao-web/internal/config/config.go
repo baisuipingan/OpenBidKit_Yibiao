@@ -64,7 +64,6 @@ type AuthConfig struct {
 	// DemoAuthBypass 打开后，未带令牌的请求会以默认管理员身份继续。
 	// 仅用于演示/本地联调，生产环境禁止开启；登录与租户代码仍保留。
 	DemoAuthBypass bool
-	OfficialOrigin string
 }
 
 type StoreConfig struct {
@@ -166,7 +165,6 @@ func Load() (*Config, error) {
 			RefreshTokenTTL: envDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
 			DefaultTenantID: env("DEFAULT_TENANT_ID", ""),
 			DemoAuthBypass:  envBool("DEMO_AUTH_BYPASS", false),
-			OfficialOrigin:  env("YIBIAO_OFFICIAL_API_ORIGIN", ""),
 		},
 		Store: StoreConfig{
 			Root:        env("STORAGE_ROOT", "/workspace/data"),
@@ -224,9 +222,6 @@ func (c *Config) validate() error {
 		}
 	}
 	if c.IsProd() {
-		if c.Auth.OfficialOrigin != "" {
-			problems = append(problems, "生产环境使用固定官方账号服务地址")
-		}
 		if len(c.Auth.JWTSecret) < 32 {
 			problems = append(problems, "生产环境 JWT_SECRET 至少 32 字符")
 		}

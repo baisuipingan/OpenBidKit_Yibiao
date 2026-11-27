@@ -261,6 +261,15 @@ func (c *Config) Save(e echo.Context) error {
 	}
 
 	ctx := e.Request().Context()
+	nestedImage, hasNestedImage := body["image_model"].(map[string]any)
+	for _, provider := range []string{
+		pickString(body, "text_provider", "text_model_provider", "provider"),
+		firstNonEmpty(pickString(body, "image_provider"), pickString(nestedImage, "provider")),
+	} {
+		if err := c.svc.CheckModelProvider(provider); err != nil {
+			return httpx.BadRequest(err.Error())
+		}
+	}
 	components, _ := body["components"].(map[string]any)
 	limits, err := renderLimitsPatch(components)
 	if err != nil {
@@ -305,7 +314,6 @@ func (c *Config) Save(e echo.Context) error {
 
 	// 生图模型：前端 ClientConfig 用嵌套 image_model 对象；
 	// 旧接口用扁平 image_* 字段。两种都要认。
-	nestedImage, hasNestedImage := body["image_model"].(map[string]any)
 	hasImageFlat := false
 	for _, k := range []string{
 		"image_provider", "image_base_url", "image_api_key", "image_model", "image_model_profiles",
@@ -506,9 +514,7 @@ type getModelInfoRequest struct {
 	ModelID   string `json:"model_name"`
 }
 
-// GetModelInfo 按模型名从官方缓存填充高级参数。
-//
-// 与桌面版相同：不访问用户配置的 Base URL / API Key。
+// GetModelInfo keeps the Web bridge response format for clients with the old lookup action.
 func (c *Config) GetModelInfo(e echo.Context) error {
 	var req getModelInfoRequest
 	_ = e.Bind(&req)
@@ -615,7 +621,7 @@ func textSettingsRequest(body map[string]any) (settings.SaveTextRequest, error) 
 }
 
 func textSettingsError(err error) error {
-	if errors.Is(err, settings.ErrTextKeyOriginChanged) || errors.Is(err, settings.ErrTextKeyEndpoint) {
+	if errors.Is(err, settings.ErrTextKeyOriginChanged) || errors.Is(err, settings.ErrTextKeyEndpoint) || errors.Is(err, settings.ErrLegacyOfficialProvider) {
 		return httpx.BadRequest(err.Error())
 	}
 	return httpx.Internal(fmt.Errorf("保存文本模型配置失败: %w", err))

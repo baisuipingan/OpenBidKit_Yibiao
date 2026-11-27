@@ -8,7 +8,6 @@ import {
   type WebPetSettings,
 } from '../../shared/bridge/web';
 
-export const WEB_PET_ID = 'openbidkit-pet';
 export const WEB_PET_OPEN_EVENT = 'yibiao:web-pet-open';
 
 type WebPetState = WebPetSettings & { ready: boolean; error: string };
@@ -33,7 +32,7 @@ export async function refreshWebPet() {
     if (!attempt.signal.aborted) publish({ ...settings, ready: true, error: '' });
   } catch (error) {
     if (!attempt.signal.aborted) {
-      publish({ ...state, error: error instanceof Error ? error.message : '无法读取桌宠设置' });
+      publish({ ...state, error: error instanceof Error ? error.message : '无法读取工作台助手设置' });
     }
   } finally {
     if (reading === attempt) reading = undefined;

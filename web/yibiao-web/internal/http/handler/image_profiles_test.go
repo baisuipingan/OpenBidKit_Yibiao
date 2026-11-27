@@ -84,6 +84,23 @@ func TestImageProfileHTTP(t *testing.T) {
 		}
 	})
 	svc := settings.NewService(pool, secret.PlainCipher{}, "", slog.Default())
+	if err := svc.SaveText(ctx, tenant, settings.SaveTextRequest{Provider: "official", Model: "REASONING"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SaveImageModel(ctx, tenant, settings.SaveImageModelRequest{Provider: "official"}); err != nil {
+		t.Fatal(err)
+	}
+	legacyProfiles := func() string {
+		t.Helper()
+		var previous string
+		if err := pool.QueryRow(ctx, `SELECT jsonb_build_array(extra #> '{text_model_profiles,official}',
+extra #> '{image_model_profiles,official}')::text FROM tenant_settings WHERE tenant_id=$1`, tenant).Scan(&previous); err != nil {
+			t.Fatal(err)
+		}
+		return previous
+	}
+	previousProfiles := legacyProfiles()
+	svc.DisableLegacyOfficialIntegration()
 	NewConfig(svc, nil).Register(group)
 	NewAI(svc, nil).Register(group)
 	post := func(path, body string, status int, ok bool) string {
@@ -98,12 +115,42 @@ func TestImageProfileHTTP(t *testing.T) {
 		}
 		return rec.Body.String()
 	}
+	for _, check := range []struct {
+		path, body string
+		status     int
+	}{
+		{"/config/save", `{"developer_mode":true,"text_model_provider":"official"}`, 400},
+		{"/config/save-text", `{"provider":"official"}`, 400},
+		{"/config/save-image", `{"image_model":{"provider":"official"}}`, 400},
+		{"/config/list-models", `{}`, 200},
+		{"/config/list-models", `{"model_list_kind":"image"}`, 200},
+		{"/ai/chat", `{"messages":[{"role":"user","content":"fixture"}]}`, 200},
+		{"/ai/test-image-model", `{}`, 200},
+		{"/ai/generate-image", `{}`, 200},
+	} {
+		response := post(check.path, check.body, check.status, false)
+		if !strings.Contains(response, settings.ErrLegacyOfficialProvider.Error()) {
+			t.Fatalf("%s did not offer a provider change: %s", check.path, response)
+		}
+	}
+	response := post("/config/load", `{}`, 200, true)
+	if !strings.Contains(response, `"text_model_provider":"official"`) || !strings.Contains(response, `"developer_mode":false`) {
+		t.Fatalf("legacy settings could not be loaded or a rejected request changed the settings: %s", response)
+	}
+	response = post("/config/status", `{}`, 200, true)
+	if !strings.Contains(response, `"imageReady":false`) || !strings.Contains(response, `"textReady":false`) {
+		t.Fatalf("legacy model unexpectedly ready: %s", response)
+	}
+	post("/config/save", `{"text_model_provider":"custom","text_model_profiles":{"official":{"model_name":"ignored"}},"image_model":{"provider":"milorouter"},"image_model_profiles":{"official":{"model_name":"ignored"}}}`, 200, true)
+	if currentProfiles := legacyProfiles(); currentProfiles != previousProfiles {
+		t.Fatal("switching providers changed the legacy profile data")
+	}
 	base := upstream.URL + "/v1"
 	body := fmt.Sprintf("{\"image_model\":{\"provider\":\"google-ai-studio\"},\"image_model_profiles\":{\"google-ai-studio\":{\"base_url\":%q,\"api_key\":\"fixture-google-key\",\"model_name\":\"gemini-fixture\",\"image_size\":\"1K\",\"request_mode\":\"normal\"}}}", base)
 	post("/config/save", body, 200, true)
 	post("/ai/test-image-model", "{}", 200, true)
 	post("/config/save-image", "{\"image_provider\":\"volcengine\"}", 200, true)
-	response := post("/config/load", "{}", 200, true)
+	response = post("/config/load", "{}", 200, true)
 	if strings.Contains(response, "fixture-google-key") || !strings.Contains(response, "\"api_key\":\"__CONFIGURED__\"") {
 		t.Fatal("image profiles did not expose masked state")
 	}

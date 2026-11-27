@@ -234,6 +234,11 @@ func (s *Service) ImageModels(ctx context.Context, tenantID string) (ImageModel,
 }
 
 func (s *Service) effectiveOfficialImage(ctx context.Context, tenantID string, model ImageModel) (ImageModel, error) {
+	if s.official == nil {
+		model.APIKey = ""
+		model.Test = ImageModelTest{Status: "unavailable", LastError: ErrLegacyOfficialProvider.Error()}
+		return model, nil
+	}
 	model.BaseURL, model.Model, model.RequestMode = s.officialModelURL(), "IMAGE_GENERATION", "stream"
 	key, err := s.officialTextKey(ctx, tenantID, true)
 	if err != nil && !errors.Is(err, ErrOfficialLoginRequired) {
@@ -250,6 +255,9 @@ func (s *Service) effectiveOfficialImage(ctx context.Context, tenantID string, m
 func (s *Service) OfficialImageRequestModel(ctx context.Context, tenantID string, model ImageModel) (ImageModel, error) {
 	if model.Provider != "official" {
 		return model, nil
+	}
+	if s.official == nil {
+		return ImageModel{}, ErrLegacyOfficialProvider
 	}
 	model, err := s.effectiveOfficialImage(ctx, tenantID, model)
 	if err != nil {
@@ -272,6 +280,9 @@ func (s *Service) ImageModelListCredentials(ctx context.Context, tenantID, provi
 		selected = profiles[NormalizeImageProvider(provider)]
 	}
 	if selected.Provider == "official" {
+		if s.official == nil {
+			return "", "", ErrLegacyOfficialProvider
+		}
 		return "", "", errors.New("官方生图使用固定模型 IMAGE_GENERATION")
 	}
 	address = firstImageSetting(address, selected.BaseURL)
@@ -369,8 +380,11 @@ func (s *Service) SaveImageModel(ctx context.Context, tenantID string, req SaveI
 		if req.Provider != "" {
 			cfg.active = NormalizeImageProvider(req.Provider)
 		}
+		if err := s.CheckModelProvider(cfg.active); err != nil {
+			return err
+		}
 		for provider, patch := range req.Profiles {
-			if _, known := cfg.profiles[provider]; !known || provider == cfg.active {
+			if _, known := cfg.profiles[provider]; !known || provider == cfg.active || (provider == "official" && s.official == nil) {
 				continue
 			}
 			if provider == "official" {
