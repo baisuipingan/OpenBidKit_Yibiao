@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -596,7 +597,7 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 				if tail.Status == "success" {
 					atomic.StoreInt32(&successFlag, 1)
 				} else if tail.Error != "" && failureReason == "" {
-					failureReason = truncateErr(tail.Error)
+					failureReason = truncateErr(strings.ReplaceAll(tail.Error, spec.Provider.APIKey, "（已隐藏）"))
 				}
 				cancel()
 			}
@@ -663,7 +664,7 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 				}
 				_ = json.Unmarshal(raw, &sf)
 				if sf.Error != "" {
-					failureReason = truncateErr(sf.Error)
+					failureReason = truncateErr(strings.ReplaceAll(sf.Error, spec.Provider.APIKey, "（已隐藏）"))
 				}
 			}
 

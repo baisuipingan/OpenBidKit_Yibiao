@@ -522,31 +522,21 @@ function extractMessageText(message) {
  * （无效 API key、网络中断等），必须当成错误，否则会误判任务成功。
  */
 function getAssistantError(messages = []) {
-  // 显式错误优先
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i];
-    if (m?.role === 'assistant' && m?.error) {
-      return typeof m.error === 'string' ? m.error : m.error.message || '模型返回错误';
-    }
+  const message = messages.findLast((item) => item?.role === 'assistant');
+  if (!message) return '';
+  if (message.stopReason === 'error') {
+    return message.errorMessage || 'Pi Agent 模型请求失败';
+  }
+  if (message.error) {
+    return typeof message.error === 'string' ? message.error : message.error.message || '模型返回错误';
   }
 
-  // 检查最后一条助手消息是否「空回合」
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i];
-    if (m?.role !== 'assistant') continue;
-
-    const text = extractMessageText(m).trim();
-    const toolCalls = Array.isArray(m?.tool_calls) ? m.tool_calls : [];
-    const contentParts = Array.isArray(m?.content) ? m.content : [];
-    const hasToolUse = toolCalls.length > 0 || contentParts.some((p) => p?.type === 'tool_use' || p?.type === 'tool-call');
-
-    // 本轮既没文本也没工具调用 = 模型实际没工作
-    if (!text && !hasToolUse) {
-      return '模型返回了空响应（可能是 API Key 无效、额度不足或服务不可用）';
-    }
-    break;
+  const parts = Array.isArray(message.content) ? message.content : [];
+  const hasToolUse = (Array.isArray(message.tool_calls) && message.tool_calls.length > 0)
+    || parts.some((part) => ['toolCall', 'tool_use', 'tool-call'].includes(part?.type));
+  if (!extractMessageText(message).trim() && !hasToolUse) {
+    return '模型未返回文字或工具调用';
   }
-
   return '';
 }
 

@@ -22,7 +22,7 @@ import { Type } from 'typebox';
 import { createAskUserTool } from './askuser.mjs';
 
 import { createCallbackTools } from './tools.mjs';
-import { createNormalCompletionTransport } from './normal-completion.mjs';
+import { createModelCompletionTransport } from './model-completion.mjs';
 
 /** 原生工具。不随业务阶段收缩。 */
 export const NATIVE_AGENT_TOOLS = ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'];
@@ -102,24 +102,18 @@ export async function createPiSession(opts) {
   const thinkingLevel = !diagnosticValue && PI_REASONING_LEVELS.has(reasoningEffort) ? reasoningEffort : 'off';
   const temperature = modelConfig.temperature;
   const hasTemperature = !diagnosticValue && Number.isFinite(temperature) && temperature >= 0 && temperature <= 2;
-  const normalTransport = !diagnosticValue && modelConfig.requestMode === 'normal'
-    ? await createNormalCompletionTransport(provider.baseUrl)
-    : null;
-  const openAICompletions = hasTemperature || normalTransport
-    ? await import('@earendil-works/pi-ai/api/openai-completions')
-    : null;
+  const completionTransport = await createModelCompletionTransport(provider.baseUrl, {
+    normal: !diagnosticValue && modelConfig.requestMode === 'normal',
+  });
+  const openAICompletions = await import('@earendil-works/pi-ai/api/openai-completions');
 
   modelRuntime.registerProvider('yibiao', {
     name: 'Yibiao AI',
     baseUrl: provider.baseUrl,
     api: 'openai-completions',
-    ...(openAICompletions && {
-      streamSimple: (model, context, options) => {
-        const streamOptions = hasTemperature ? { ...options, temperature } : options;
-        if (normalTransport) return normalTransport(openAICompletions.streamSimple, model, context, streamOptions);
-        return openAICompletions.streamSimple(model, context, streamOptions);
-      },
-    }),
+    streamSimple: (model, context, options) => completionTransport(
+      openAICompletions.streamSimple, model, context, hasTemperature ? { ...options, temperature } : options,
+    ),
     models: [
       {
         id: provider.model || 'default',

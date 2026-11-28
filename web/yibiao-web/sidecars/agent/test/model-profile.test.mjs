@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createPiSession } from '../src/session.mjs';
+import { runTask } from '../src/runner.mjs';
 
 test('Pi handles normal and streamed tools, usage, errors, and cancellation', { timeout: 30000 }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'pi-model-profile-'));
@@ -68,13 +69,24 @@ test('Pi handles normal and streamed tools, usage, errors, and cancellation', { 
       return;
     }
     res.setHeader('Content-Type', 'text/event-stream');
+    const adjacent = req.url.startsWith('/adjacent/');
+    const spacing = adjacent ? '\r\n' : '\n\n';
     const send = (delta, finishReason = null) => {
-      res.write('data: ' + JSON.stringify({
+      const event = JSON.stringify({
         ...reply,
         object: 'chat.completion.chunk',
         choices: [{ index: 0, delta, finish_reason: finishReason }],
-      }) + '\n\n');
+      });
+      if (req.url.startsWith('/multiline/')) {
+        res.write('data: {\ndata: ' + event.slice(1) + '\n\n');
+      } else {
+        res.write('data: ' + event + spacing);
+      }
     };
+    if (req.url.startsWith('/bad-stream/')) {
+      res.end('data: {broken}\n\n');
+      return;
+    }
     if (callTool) {
       const name = tool.function.name;
       const args = JSON.stringify({ value: name === 'diagnostic_echo' ? diagnosticValue : 'expected' });
@@ -84,7 +96,7 @@ test('Pi handles normal and streamed tools, usage, errors, and cancellation', { 
     } else {
       send({ role: 'assistant', content: 'fixture reply' }, 'stop');
     }
-    res.write('data: ' + JSON.stringify({ ...reply, choices: [], usage }) + '\n\n');
+    res.write('data: ' + JSON.stringify({ ...reply, choices: [], usage }) + spacing);
     res.end('data: [DONE]\n\n');
   });
   await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
@@ -190,6 +202,33 @@ test('Pi handles normal and streamed tools, usage, errors, and cancellation', { 
     } finally {
       cancel.session.dispose();
     }
+  }
+
+  for (const kind of ['adjacent', 'multiline']) {
+    calls.length = 0;
+    const configured = await create(kind, { ...advanced, requestMode: 'stream' }, {
+      provider: { ...provider, baseUrl: endpoint + '/' + kind + '/v1' },
+      customTools: [tool],
+      activeTools: ['fixture_tool'],
+    });
+    const events = await run(configured);
+    assert.equal(calls.length, 1);
+    const assistant = events.filter((event) => event.type === 'message_end' && event.message?.role === 'assistant');
+    assert.equal(assistant[0].message.stopReason, 'toolUse');
+    assert.equal(assistant[1].message.usage.totalTokens, 26);
+  }
+
+  const broken = await create('bad-stream', { requestMode: 'stream' }, {
+    provider: { ...provider, baseUrl: endpoint + '/bad-stream/v1' },
+  });
+  try {
+    broken.session.settingsManager.setRetryEnabled(false);
+    await assert.rejects(runTask({
+      session: broken,
+      stages: [{ id: 'planning', prompt: 'Plan the document.', maxRetries: 0 }],
+    }), /JSON|Unexpected|position/);
+  } finally {
+    broken.session.dispose();
   }
 
   for (const [name, message] of [

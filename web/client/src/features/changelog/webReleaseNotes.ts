@@ -6,6 +6,10 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.72-web',
+    changes: ['正文编排和写作兼容模型返回的连续流式事件。任务失败时保留模型的具体错误。'],
+  },
+  {
     version: '0.1.71-web',
     changes: ['长时间的一致性审计可以继续等待处理结果，保留原有的任务取消与超时控制。'],
   },

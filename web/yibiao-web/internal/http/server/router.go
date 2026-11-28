@@ -329,7 +329,11 @@ func New(d Deps) (*echo.Echo, func()) {
 			if err != nil {
 				msg = "正文生成失败：" + err.Error()
 			} else if !succeeded {
-				msg = "正文生成失败：Agent 未成功完成"
+				reason := "Agent 未成功完成"
+				if run, loadErr := taskRunSvc.Get(ctx, taskID); loadErr == nil && run.Error != "" {
+					reason = run.Error
+				}
+				msg = "正文生成失败：" + reason
 			} else if n == 0 {
 				msg = "正文生成失败：未得到有效章节"
 			}
