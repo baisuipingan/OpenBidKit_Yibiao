@@ -127,9 +127,9 @@ type StartOptions struct {
 	GlobalFacts     string
 	GlobalFactsMode string
 	// MinWords 全文字数下限（0 表示不限）
-	MinWords int
-	// ImagePlan 配图编排结果（格式化文本），空表示不配图
-	ImagePlan             string
+	MinWords              int
+	ImagePlan             *imageplan.Plan
+	HTMLImageTypes        string
 	CheckHTMLFigureLayout bool
 	TableRequirement      string
 
@@ -181,10 +181,7 @@ type ResumeState struct {
 
 // Start 启动正文生成任务。
 //
-// 阶段设计（单阶段多轮）：
-//
-//	一个 Agent 任务里逐节生成，每节写完就落盘。
-//	这样即使中途失败，已完成的节不会丢。
+// 正文在同一个任务内分批生成。每节写完即落盘，供暂停或失败后续写。
 func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) {
 	if len(opts.Sections) == 0 {
 		return nil, fmt.Errorf("没有待生成的正文小节")
@@ -231,7 +228,6 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		GlobalFacts:       opts.GlobalFacts,
 		GlobalFactsMode:   opts.GlobalFactsMode,
 		MinWords:          opts.MinWords,
-		ImagePlan:         opts.ImagePlan,
 		TableRequirement:  opts.TableRequirement,
 		// 恢复时告诉 Agent 哪些已经完成，让它跳过
 		CompletedSections: completedSectionList(opts.Resume),
@@ -439,25 +435,44 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 	preparers := make(map[string]agent.StagePreparer)
 	var planned atomic.Bool
 	planned.Store(true)
-	stages, err = addContentPlanning(opts, pending, prepareContent, stages, validators, preparers, generateStageID, promptOptions, &planned)
+	stages, prepareWriting, err := addContentPlanning(opts, pending, prepareContent, stages, validators, preparers, &planned)
 	if err != nil {
 		return nil, err
 	}
-	if hasOriginalImages {
-		validators[generateStageID] = func(ctx context.Context, workspace string) error {
+	writingTools := append([]string{"read", "write", "edit", "bash", "grep", "ls", "find"}, toolNames(opts.ToolDecls)...)
+	for index, batch := range writingBatches(pending) {
+		stageID := generateStageID
+		if index > 0 {
+			stageID = fmt.Sprintf("%s-%d", generateStageID, index+1)
+		}
+		batchPrompt := promptOptions
+		batchPrompt.Sections = batch
+		batchPrompt.MinWords = 0
+		batchPrompt.ImagePlan = writingImagePrompt(opts.ImagePlan, opts.HTMLImageTypes, batch)
+		preparers[stageID] = func(ctx context.Context, directory, _ string, _ *agent.StageAnswer) (agent.StagePreparation, error) {
+			prompt := batchPrompt
+			if prepareWriting != nil {
+				var err error
+				prompt, err = prepareWriting(ctx, directory, prompt)
+				if err != nil {
+					return agent.StagePreparation{}, err
+				}
+			}
+			return agent.StagePreparation{Prompt: BuildPrompt(prompt)}, nil
+		}
+		validators[stageID] = func(ctx context.Context, directory string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := checkOriginalImageManifest(workspace, opts.Sections); err != nil {
+			if err := checkOriginalImageManifest(directory, opts.Sections); err != nil {
 				return err
 			}
-			items, done := scanWorkspaceProgress(workspace, opts.Sections, format)
-			if done != len(opts.Sections) {
-				return fmt.Errorf("正文尚未完成：%d/%d 节", done, len(opts.Sections))
-			}
-			_, err := protectOriginalImageProgress(items, restoration.Load())
-			return err
+			return validateWritingBatch(directory, batch, format, filterProgress)
 		}
+		stages = append(stages, agent.Stage{
+			ID: stageID, Prompt: BuildPrompt(batchPrompt), Tools: writingTools,
+			OutputFile: ManifestFile, MaxRetries: 1,
+		})
 	}
 	phases := []struct {
 		id  string
@@ -467,13 +482,6 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		{"auditing", opts.OnAudit},
 		{"table-cleaning", opts.OnTableCleanup},
 		{"layout-checking", opts.OnLayout},
-	}
-	if len(pending) > 0 || opts.OnLayout == nil && opts.OnWordRepair == nil && opts.OnAudit == nil && opts.OnTableCleanup == nil {
-		stages = append(stages, agent.Stage{
-			ID: generateStageID, Prompt: BuildPrompt(promptOptions),
-			Tools:      append([]string{"read", "write", "edit", "bash", "grep", "ls", "find"}, toolNames(opts.ToolDecls)...),
-			OutputFile: ManifestFile, MaxRetries: 1,
-		})
 	}
 	snapshotForPostprocess := func(ctx context.Context, workspace string) (ProgressSnapshot, error) {
 		if opts.Ready != nil {

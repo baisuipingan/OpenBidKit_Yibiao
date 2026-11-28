@@ -210,7 +210,7 @@ func BuildPrompt(opts PromptOptions) string {
 	}
 	// ===== 工作流程 =====
 	sb.WriteString("## 工作流程\n\n")
-	sb.WriteString("1. 先读招标文件的相关章节（用 `read_file` 配合行范围，或 `bash` + `grep` 定位）\n")
+	sb.WriteString("1. 先读招标文件的相关章节（用 `read` 配合行范围，或 `grep` 定位）\n")
 	sb.WriteString("2. 按顺序逐节生成，每节写完**立即**写入对应文件\n")
 	sb.WriteString("3. 每写完一节，用 `count_words` 核对字数，偏差过大就调整\n")
 	step := 4
@@ -219,7 +219,7 @@ func BuildPrompt(opts PromptOptions) string {
 		step++
 	}
 	sb.WriteString(fmt.Sprintf("%d. 更新清单文件 `%s`，把该节 status 改成 `done` 并记录字数\n", step, ManifestFile))
-	sb.WriteString(fmt.Sprintf("%d. 全部完成后确认清单里所有节都是 `done`\n\n", step+1))
+	sb.WriteString(fmt.Sprintf("%d. 只处理本轮列出的小节。确认这些节写入文件并更新清单后结束，保留其他小节和清单条目。\n\n", step+1))
 
 	// ===== 清单格式 =====
 	sb.WriteString("## 清单文件格式\n\n")

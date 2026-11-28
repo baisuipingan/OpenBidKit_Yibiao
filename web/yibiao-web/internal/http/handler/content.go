@@ -391,7 +391,7 @@ func (h *Content) Generate(c echo.Context) error {
 	var planning *content.PlanningOptions
 	var imagePlan *service.ContentImagePlan
 	var sectionImagePlan *imageplan.Plan
-	var imagePlanText string
+	var htmlImageTypes string
 	if h.contentPlanningEnabled && len(req.NodeIDs) == 0 {
 		planning, err = contentPlanningOptions(planState, req, sections)
 		if err != nil {
@@ -406,7 +406,7 @@ func (h *Content) Generate(c echo.Context) error {
 			return httpx.Internal(err)
 		}
 		sectionImagePlan = imagePlan.Plan.ForSections(contentSectionSet(sections))
-		imagePlanText = contentImagePlanPrompt(sectionImagePlan, imagePlan.HTMLTypes)
+		htmlImageTypes = imagePlan.HTMLTypes
 	}
 	checkHTMLFigureLayout, _ := planState.ContentGenerationOptions["htmlImageOptimization"].(bool)
 	ready := make(chan struct{})
@@ -426,7 +426,8 @@ func (h *Content) Generate(c echo.Context) error {
 		GlobalFacts:           globalFacts,
 		GlobalFactsMode:       planState.GlobalFactsMode,
 		MinWords:              minWords,
-		ImagePlan:             imagePlanText,
+		ImagePlan:             sectionImagePlan,
+		HTMLImageTypes:        htmlImageTypes,
 		CheckHTMLFigureLayout: checkHTMLFigureLayout,
 		TableRequirement:      req.TableRequirement,
 		Planning:              planning,
@@ -1308,20 +1309,23 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	}
 
 	// 5. 续接仅执行尚未完成小节的原配图安排。
-	var imagePlanText string
+	var sectionImagePlan *imageplan.Plan
+	var htmlImageTypes string
 	checkHTMLFigureLayout, _ := planState.ContentGenerationOptions["htmlImageOptimization"].(bool)
 	imagePlan, err := service.SavedContentImagePlan(planState.ContentGenerationTask)
 	if err != nil {
 		return httpx.Internal(err)
 	}
 	if imagePlan != nil {
-		imagePlanText = contentImagePlanPrompt(imagePlan.Plan.ForSections(contentSectionSet(pending)), imagePlan.HTMLTypes)
+		sectionImagePlan = imagePlan.Plan.ForSections(contentSectionSet(pending))
+		htmlImageTypes = imagePlan.HTMLTypes
 	} else {
 		// Older tasks have no snapshot. Preserve their original fallback when first resumed.
 		imageCount := imageCountForSections(generation, len(sections))
 		if !generation.DisableImages && imageCount > 0 {
 			if plan, planErr := planSectionImages(generation, planState, pending, imageCount); planErr == nil {
-				imagePlanText = contentImagePlanPrompt(plan, contentHTMLImageTypes(planState))
+				sectionImagePlan = plan
+				htmlImageTypes = contentHTMLImageTypes(planState)
 			}
 		}
 	}
@@ -1379,7 +1383,8 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 		GlobalFacts:           globalFacts,
 		GlobalFactsMode:       planState.GlobalFactsMode,
 		MinWords:              minWords,
-		ImagePlan:             imagePlanText,
+		ImagePlan:             sectionImagePlan,
+		HTMLImageTypes:        htmlImageTypes,
 		CheckHTMLFigureLayout: checkHTMLFigureLayout,
 		TableRequirement:      generation.TableRequirement,
 		Resume: &content.ResumeState{

@@ -398,29 +398,29 @@ func applySectionPlans(input planningInputData, pending []Section, plans map[str
 
 func addContentPlanning(opts StartOptions, pending []Section, prepareContent map[string][]byte,
 	stages []agent.Stage, validators map[string]agent.StageValidator, preparers map[string]agent.StagePreparer,
-	generateStage string, prompt PromptOptions, planned *atomic.Bool) ([]agent.Stage, error) {
+	planned *atomic.Bool) ([]agent.Stage, func(context.Context, string, PromptOptions) (PromptOptions, error), error) {
 	if len(pending) == 0 {
-		return stages, nil
+		return stages, nil, nil
 	}
 	if opts.Resume != nil {
 		root, err := os.OpenRoot(opts.Resume.WorkspaceDir)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		_, statErr := root.Stat(planningInput)
 		root.Close()
 		if os.IsNotExist(statErr) {
-			return stages, nil
+			return stages, nil, nil
 		}
 		if statErr != nil {
-			return nil, statErr
+			return nil, nil, statErr
 		}
 	} else if opts.Planning == nil {
-		return stages, nil
+		return stages, nil, nil
 	} else {
 		raw, err := planningInputFromStart(opts)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		prepareContent[planningInput] = raw
 	}
@@ -483,45 +483,40 @@ func addContentPlanning(opts StartOptions, pending []Section, prepareContent map
 		}
 		return acceptPlanning(root, input, hash, plans)
 	}
-	preparers[generateStage] = func(ctx context.Context, directory, _ string, _ *agent.StageAnswer) (agent.StagePreparation, error) {
+	prepareWriting := func(ctx context.Context, directory string, prompt PromptOptions) (PromptOptions, error) {
 		if err := wait(ctx); err != nil {
-			return agent.StagePreparation{}, err
+			return prompt, err
 		}
 		root, err := os.OpenRoot(directory)
 		if err != nil {
-			return agent.StagePreparation{}, err
+			return prompt, err
 		}
 		defer root.Close()
 		input, hash, err := readPlanningInput(root)
 		if err != nil {
-			return agent.StagePreparation{}, err
+			return prompt, err
 		}
 		checkpoint, err := loadAcceptedPlanning(root, hash)
 		if err != nil {
-			return agent.StagePreparation{}, err
+			return prompt, err
 		}
-		for _, section := range pending {
+		for _, section := range prompt.Sections {
 			if _, ok := checkpoint.Plans[section.NodeID]; !ok {
-				return agent.StagePreparation{}, fmt.Errorf("正文编排缺少小节「%s」", section.Title)
+				return prompt, fmt.Errorf("正文编排缺少小节「%s」", section.Title)
 			}
 		}
-		if opts.OnPlanning != nil {
+		if !planned.Load() && opts.OnPlanning != nil {
 			if err := opts.OnPlanning(ctx, filepath.Base(directory), len(input.Targets)+len(input.Reused), checkpoint.Plans, checkpoint.Images, input.HTMLImageTypes); err != nil {
-				return agent.StagePreparation{}, err
+				return prompt, err
 			}
 		}
 		planned.Store(true)
-		nextPrompt := prompt
-		nextPrompt.Sections = applySectionPlans(input, pending, checkpoint.Plans)
+		prompt.Sections = applySectionPlans(input, prompt.Sections, checkpoint.Plans)
 		if checkpoint.Images != nil {
-			selected := make(map[string]bool, len(pending))
-			for _, section := range pending {
-				selected[section.NodeID] = true
-			}
-			nextPrompt.ImagePlan = checkpoint.Images.ForSections(selected).ContentPrompt(input.HTMLImageTypes)
+			prompt.ImagePlan = writingImagePrompt(checkpoint.Images, input.HTMLImageTypes, prompt.Sections)
 		}
-		return agent.StagePreparation{Prompt: BuildPrompt(nextPrompt)}, nil
+		return prompt, nil
 	}
 	return append(stages, agent.Stage{ID: PlanningStageID, Prompt: planningPrompt, OutputFile: planningResult,
-		MaxRetries: 1, Tools: []string{"read", "write", "edit", "grep", "ls", "find"}}), nil
+		MaxRetries: 1, Tools: []string{"read", "write", "edit", "grep", "ls", "find"}}), prepareWriting, nil
 }

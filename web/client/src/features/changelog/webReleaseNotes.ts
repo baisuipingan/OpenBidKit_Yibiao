@@ -6,6 +6,10 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.73-web',
+    changes: ['长篇正文分批撰写并逐批核对实际产物。模型提前结束时继续补写缺失小节，已完成小节可用于续跑。'],
+  },
+  {
     version: '0.1.72-web',
     changes: ['正文编排和写作兼容模型返回的连续流式事件。任务失败时保留模型的具体错误。'],
   },
