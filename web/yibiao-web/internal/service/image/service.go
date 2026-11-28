@@ -243,7 +243,7 @@ func (s *Service) Render(ctx context.Context, req Request) (*RenderedFigure, err
 			return nil, err
 		}
 		if model.Test.Status != "available" {
-			return nil, fmt.Errorf("请先在设置中测试当前生图模型")
+			return nil, fmt.Errorf("请联系工作区管理员测试当前生图模型")
 		}
 		size := model.Size
 		if req.ImageSize != "" {

@@ -7,9 +7,22 @@ import WorkspaceDatabaseGate from './app/WorkspaceDatabaseGate';
 import DeveloperTokenStatsWindow from './features/developer/pages/DeveloperTokenStatsWindow';
 import PiAgentMonitorWindow from './features/developer/pages/PiAgentMonitorWindow';
 import WebAgentMonitorWindow from './features/developer/pages/WebAgentMonitorWindow';
+import { useCanManageWorkspace } from './shared/bridge/webSession';
 import './styles.css';
 
 const windowMode = new URLSearchParams(window.location.search).get('window');
+
+function Workspace({ children }: { children?: React.ReactNode }) {
+  const canManageWorkspace = useCanManageWorkspace();
+  if (children && canManageWorkspace) return <>{children}</>;
+  return (
+    <AppProviders>
+      <WorkspaceDatabaseGate>
+        <App />
+      </WorkspaceDatabaseGate>
+    </AppProviders>
+  );
+}
 
 if (windowMode === 'dual-layer-pdf-worker') {
   // 批量转双层 PDF 的隐藏工作窗口：没有界面，只按需加载处理脚本。
@@ -20,22 +33,18 @@ if (windowMode === 'dual-layer-pdf-worker') {
       {windowMode === 'token-stats' ? (
         window.yibiao?.platform === 'web' ? (
           <AuthGate>
-            <DeveloperTokenStatsWindow />
+            <Workspace><DeveloperTokenStatsWindow /></Workspace>
           </AuthGate>
         ) : <DeveloperTokenStatsWindow />
       ) : windowMode === 'agent-monitor' ? (
         window.yibiao?.platform === 'web' ? (
           <AuthGate>
-            <WebAgentMonitorWindow />
+            <Workspace><WebAgentMonitorWindow /></Workspace>
           </AuthGate>
         ) : <PiAgentMonitorWindow />
       ) : (
         <AuthGate>
-          <AppProviders>
-            <WorkspaceDatabaseGate>
-              <App />
-            </WorkspaceDatabaseGate>
-          </AppProviders>
+          <Workspace />
         </AuthGate>
       )}
     </React.StrictMode>

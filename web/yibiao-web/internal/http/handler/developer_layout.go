@@ -20,6 +20,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service/export"
 	"github.com/patrick/yibiao-web/internal/service/image"
 	"github.com/patrick/yibiao-web/internal/service/openxml"
@@ -46,9 +47,10 @@ func NewDeveloperLayout(ai *AI, images *image.Service, word *export.Service, q *
 }
 
 func (h *DeveloperLayout) Register(g *echo.Group) {
-	g.POST("/developer-layout-figure/reset", h.reset)
-	g.POST("/developer-layout-figure/render", h.render)
-	g.POST("/developer-layout-figure/render-preview", h.preview)
+	admin := middleware.RequireAdministrator
+	g.POST("/developer-layout-figure/reset", h.reset, admin)
+	g.POST("/developer-layout-figure/render", h.render, admin)
+	g.POST("/developer-layout-figure/render-preview", h.preview, admin)
 }
 
 func (h *DeveloperLayout) scope(c echo.Context) (storage.Scope, string, error) {

@@ -71,7 +71,7 @@ function OutlineSelectionDialog({
   const [selectedIds, setSelectedIds] = useState<string[]>(selection.selected_ids);
   const [countdownSeconds, setCountdownSeconds] = useState(0);
   const interactionReportedRef = useRef(false);
-  const { enabled: autoAnswerEnabled, saving: autoAnswerSaving, setEnabled: setAutoAnswerEnabled } = useAutoAnswer();
+  const { canSetEnabled, enabled: autoAnswerEnabled, saving: autoAnswerSaving, setEnabled: setAutoAnswerEnabled } = useAutoAnswer();
   const rows = useMemo(() => flattenItems(items), [items]);
   const rowsById = useMemo(() => new Map(rows.map((row) => [row.item.id, row])), [rows]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -272,10 +272,10 @@ function OutlineSelectionDialog({
             <div className="outline-selection-summary">
               <span>{!selectedLeafCount ? '请至少选择一个目录' : missingRuleBasis ? '请为规则和页码目录选择应答依据' : `将使用 ${selectedLeafCount} 个目录`}</span>
               <div className="outline-selection-auto-answer">
-                <label>
+                {canSetEnabled && <label>
                   <AppSwitch checked={autoAnswerEnabled} disabled={autoAnswerSaving || saving} onCheckedChange={(checked) => void setAutoAnswerEnabled(checked)} />
                   <span>自动确认</span>
-                </label>
+                </label>}
                 {selection.auto_answer_at && (
                   <small>{countdownSeconds} 秒后自动提交默认选择</small>
                 )}

@@ -77,6 +77,22 @@ func RequireRole(roles ...string) echo.MiddlewareFunc {
 	}
 }
 
+// IsAdministrator reports whether the role can manage the workbench.
+func IsAdministrator(role string) bool {
+	return role == "owner" || role == "admin"
+}
+
+// RequireAdministrator restricts a route to administrators after Auth.
+func RequireAdministrator(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		role, _ := c.Get(CtxRole).(string)
+		if !IsAdministrator(role) {
+			return httpx.Forbidden("需要管理员权限")
+		}
+		return next(c)
+	}
+}
+
 // ProjectScope 从 X-Project-Id 或路径参数读取项目 ID，写入 context。
 //
 // 只做「取出来」这一件事，归属校验由 service 层查库完成

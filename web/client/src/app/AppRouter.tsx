@@ -1,4 +1,5 @@
 import type { SectionId } from '../shared/types/navigation';
+import { useCanManageWorkspace } from '../shared/bridge/webSession';
 import type { SettingsPageRequest } from '../features/settings/types';
 import { getAppMenuItemById } from './menuConfig';
 import ContentExpansionReplaceTestPage from '../features/developer/pages/ContentExpansionReplaceTestPage';
@@ -32,6 +33,10 @@ interface AppRouterProps {
 }
 
 function AppRouter({ activeSection, developerMode, onDeveloperModeChange, onSectionChange, registerLeaveGuard, settingsRequest, onSettingsRequestHandled }: AppRouterProps) {
+  const canManageWorkspace = useCanManageWorkspace();
+  if ((activeSection === 'settings' && !canManageWorkspace) || (activeSection.startsWith('developer-') && !developerMode)) {
+    return <SecondaryMenuPage menuItem={getAppMenuItemById('bid-generation', false)!} onNavigate={onSectionChange} />;
+  }
   const activeMenuItem = getAppMenuItemById(activeSection, developerMode);
 
   if (activeMenuItem?.children?.length) {

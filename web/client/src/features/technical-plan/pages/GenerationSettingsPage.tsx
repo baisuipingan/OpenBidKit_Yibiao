@@ -1,5 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
+import { useCanManageWorkspace } from '../../../shared/bridge/webSession';
 import { AppDialog, AppSwitch, isLibreOfficeRequiredMessage, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
 import type { ImageModelStatus, OutlineExpansionMode, OutlineMode, OutlineWordControlOptions } from '../../../shared/types';
 import type { ExportTemplateRecord, ExportTemplateScope } from '../../../shared/types/exportFormat';
@@ -286,6 +288,7 @@ function GenerationSettingsPage({
   onCreateExportTemplate,
   onContentGenerationOptionsChange,
 }: GenerationSettingsPageProps) {
+  const canManageWorkspace = useCanManageWorkspace();
   const [originalPlanBusy, setOriginalPlanBusy] = useState(false);
   const [outlineModeBusy, setOutlineModeBusy] = useState(false);
   const [outlineExpansionModeBusy, setOutlineExpansionModeBusy] = useState(false);
@@ -387,7 +390,7 @@ function GenerationSettingsPage({
 
   useEffect(() => {
     let cancelled = false;
-    window.yibiao?.config.load().then((config) => {
+    loadWorkspaceRuntime().then((config) => {
       if (!cancelled) {
         setImageModelStatus(config.image_model?.status || 'untested');
         setDefaultExportTemplateId(config.technical_plan_default_export_template_id);
@@ -623,7 +626,7 @@ function GenerationSettingsPage({
   };
 
   const saveDefaultExportTemplate = async () => {
-    if (exportTemplateBusy || !selectedExportTemplate) return;
+    if (!canManageWorkspace || exportTemplateBusy || !selectedExportTemplate) return;
     const templateId = selectedExportTemplate.template_id;
     setExportTemplateBusy(true);
     try {
@@ -1314,7 +1317,7 @@ function GenerationSettingsPage({
                   </select>
                   {selectedExportTemplateIsDefault ? (
                     <span id="generation-settings-default-template-badge" className="template-default-badge">默认</span>
-                  ) : (
+                  ) : canManageWorkspace && (
                     <button
                       type="button"
                       className="secondary-action"

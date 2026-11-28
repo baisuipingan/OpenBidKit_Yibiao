@@ -1,3 +1,4 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { MarkdownEditor, MarkdownFullscreenViewer, MarkdownRenderer, ProgressBar, useToast } from '../../../shared/ui';
 import type { OutlineData, OutlineItem } from '../../../shared/types';
@@ -174,7 +175,7 @@ function ContentPage({
   }, [leaves, selectedItemId]);
 
   useEffect(() => {
-    window.yibiao?.config.load()
+    loadWorkspaceRuntime()
       .then((config) => {
         if (config?.export_format) setExportFormat(config.export_format);
       })

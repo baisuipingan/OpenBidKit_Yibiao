@@ -13,6 +13,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/auth"
 	"github.com/patrick/yibiao-web/internal/events"
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/observ"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 )
@@ -64,6 +65,9 @@ func (h *Event) Stream(c echo.Context) error {
 
 	// Agent 监视器单独建立连接，避免其他 topic 使用它的项目参数。
 	if slices.Contains(topics, agent.MonitorTopic) {
+		if !middleware.IsAdministrator(id.Role) {
+			return httpx.Forbidden("需要管理员权限")
+		}
 		if len(topics) != 1 {
 			return httpx.BadRequest("Agent 监视器需要单独订阅")
 		}

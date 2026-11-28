@@ -6,6 +6,12 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.67-web',
+    changes: [
+      '所有者和管理员可以查看并修改工作区设置，普通成员使用工作区配置的模型完成投标业务。',
+    ],
+  },
+  {
     version: '0.1.66-web',
     changes: [
       '工作台使用独立标识和模型设置，移除上游账号、充值、插件市场及公告入口。',

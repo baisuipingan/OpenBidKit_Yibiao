@@ -1,3 +1,4 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import { useEffect, useState } from 'react';
 import { isLibreOfficeRequiredMessage, MarkdownFullscreenViewer, MarkdownRenderer, UploadBoard, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
 import type { FeasibilitySourceFile } from '../types';
@@ -23,7 +24,7 @@ function SourcesPage({ sourceFiles, busy, onImport, onRemove }: SourcesPageProps
   const hasDocumentTabs = sourceFiles.length > 1;
 
   useEffect(() => {
-    void window.yibiao?.config.load().then((config) => {
+    void loadWorkspaceRuntime().then((config) => {
       const provider = config.components?.file_parser?.provider;
       setParserLabel(provider === 'local' || !provider ? '本地解析' : provider);
     }).catch(() => undefined);

@@ -66,11 +66,15 @@ func (c *Config) saveCompatibleImageModel(e echo.Context, tenantID string, body,
 	return nil
 }
 
-func compatibleImageResponse(model settings.ImageModel) map[string]any {
-	state := model.Test
-	if state.Status == "available" && model.Validate() != nil {
-		state = settings.ImageModelTest{Status: "untested"}
+func imageModelTestState(model settings.ImageModel) settings.ImageModelTest {
+	if model.Test.Status == "available" && model.Validate() != nil {
+		return settings.ImageModelTest{Status: "untested"}
 	}
+	return model.Test
+}
+
+func compatibleImageResponse(model settings.ImageModel) map[string]any {
+	state := imageModelTestState(model)
 	testedAt := ""
 	if !state.TestedAt.IsZero() {
 		testedAt = state.TestedAt.Format(time.RFC3339Nano)

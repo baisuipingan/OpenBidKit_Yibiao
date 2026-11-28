@@ -1,8 +1,12 @@
 import * as Tooltip from '@radix-ui/react-tooltip';
+import { ExitIcon } from '@radix-ui/react-icons';
 import { useEffect, useState, type ComponentType, type ReactElement, type SVGProps } from 'react';
 import { getAppMenuItems, getParentMenuItemBySection } from '../app/menuConfig';
 import type { AppMenuItem, SectionId } from '../shared/types/navigation';
-import { AppDialog, useNoticeToast } from '../shared/ui';
+import { isDemoAuthBypass, logoutWeb } from '../shared/bridge/web';
+import { useCanManageWorkspace } from '../shared/bridge/webSession';
+import { AppDialog, useNoticeToast, useToast } from '../shared/ui';
+import WebSourceLink from '../shared/ui/WebSourceLink';
 import ProjectSwitcher from './ProjectSwitcher';
 import logoUrl from '../../assets/icon_256.png';
 
@@ -46,10 +50,30 @@ const navigationIcons: Record<SectionId, ComponentType<SVGProps<SVGSVGElement>>>
 function Sidebar({ activeSection, developerMode, onSectionChange }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const web = window.yibiao.platform === 'web';
+  const canManageWorkspace = useCanManageWorkspace();
+  const { showToast } = useToast();
   const showNotice = useNoticeToast();
   const menuItems = getAppMenuItems(developerMode);
   const activeParent = getParentMenuItemBySection(activeSection, developerMode);
+
+  const signOut = async () => {
+    setSigningOut(true);
+    try {
+      await logoutWeb();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '退出登录失败', 'error');
+      setSigningOut(false);
+    }
+  };
+
+  const logoutButton = web && !canManageWorkspace && !isDemoAuthBypass() ? (
+    <button type="button" className="settings-trigger sidebar-footer-shortcut" aria-label="退出工作台" disabled={signingOut} onClick={() => void signOut()}>
+      <span className="nav-icon" aria-hidden="true"><ExitIcon /></span>
+      <span className="settings-copy"><strong>{signingOut ? '正在退出' : '退出'}</strong></span>
+    </button>
+  ) : null;
 
 
   const handleMenuItemClick = (item: AppMenuItem) => {
@@ -117,7 +141,8 @@ function Sidebar({ activeSection, developerMode, onSectionChange }: SidebarProps
       <div className="sidebar-footer">
         <div className="sidebar-footer-shortcuts">
           {collapsed ? wrapTooltip('使用说明', renderUserGuideButton(() => setGuideOpen(true))) : renderUserGuideButton(() => setGuideOpen(true))}
-          {collapsed ? wrapTooltip('设置', renderSettingsButton(activeSection, onSectionChange)) : renderSettingsButton(activeSection, onSectionChange)}
+          {canManageWorkspace && (collapsed ? wrapTooltip('设置', renderSettingsButton(activeSection, onSectionChange)) : renderSettingsButton(activeSection, onSectionChange))}
+          {logoutButton && (collapsed ? wrapTooltip('退出工作台', logoutButton) : logoutButton)}
         </div>
       </div>
 
@@ -153,6 +178,11 @@ function Sidebar({ activeSection, developerMode, onSectionChange }: SidebarProps
             <h4>需要帮助</h4>
             <p>项目文件存放在部署服务器上。遇到问题请联系工作台管理员。</p>
           </section>
+          {web && !canManageWorkspace && <section>
+            <h4>开源许可</h4>
+            <p>标书工作台按 AGPL-3.0 发布，源码包包含许可证与作者归属说明。</p>
+            <WebSourceLink />
+          </section>}
         </div>
       </AppDialog>
     </aside>

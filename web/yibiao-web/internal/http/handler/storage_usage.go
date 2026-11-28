@@ -9,6 +9,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service/taskrun"
 	"github.com/patrick/yibiao-web/internal/service/upload"
 	"github.com/patrick/yibiao-web/internal/service/workspace"
@@ -27,8 +28,8 @@ func NewStorageUsage(db *pgxpool.Pool, uploads *upload.Service, layout *Develope
 }
 
 func (h *StorageUsage) Register(g *echo.Group) {
-	g.POST("/storage/get-usage", h.Get)
-	g.POST("/storage/clean", h.Clean)
+	g.POST("/storage/get-usage", h.Get, middleware.RequireAdministrator)
+	g.POST("/storage/clean", h.Clean, middleware.RequireAdministrator)
 }
 
 type usageItem struct {

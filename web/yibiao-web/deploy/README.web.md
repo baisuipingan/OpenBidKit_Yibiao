@@ -29,7 +29,7 @@ docker compose -f yibiao-web/deploy/compose.web.yml exec -T api curl -fsS http:/
 docker compose -f yibiao-web/deploy/compose.web.yml exec -T agent test -w /var/lib/yibiao/agent
 ```
 
-Compose 从宿主机私有目录挂载运行时密钥。目录权限 `0700` 限制宿主访问，文件对容器进程可读。已有安装直接复用原密钥。首次登录使用 `admin@local` 和 `bootstrap_admin_password` 文件中的密码。在工作台设置页填写支持流式工具调用的文本模型地址、模型名和 API Key。
+Compose 从宿主机私有目录挂载运行时密钥。目录权限 `0700` 限制宿主访问，文件对容器进程可读。已有安装直接复用原密钥。首次登录使用 `admin@local` 和 `bootstrap_admin_password` 文件中的密码。所有者和管理员可在设置页填写文本、生图模型和 API Key。配置按工作区共享，普通成员通过投标和可研功能使用已配置的模型。
 
 ### 暗标图片复核
 

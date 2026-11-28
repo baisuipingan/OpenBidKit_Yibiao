@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
@@ -45,17 +46,18 @@ func NewAgent(svc *agent.Service, metrics *service.UsageRecorder, settingsSvc *s
 
 // Register 注册路由。已登录。
 func (h *Agent) Register(g *echo.Group) {
+	admin := middleware.RequireAdministrator
 	// 健康检查：确认 sidecar 可达
-	g.POST("/agent/health", h.Health)
+	g.POST("/agent/health", h.Health, admin)
 	g.POST("/agent/get-status", h.Status)
-	g.POST("/agent/monitor", h.Monitor)
-	g.POST("/agent/monitor-task", h.MonitorTask)
-	g.GET("/agent/monitor-task/:taskId/outputs/:assetId/download", h.DownloadMonitorTaskOutput)
-	g.POST("/developer-token-stats/get", h.TokenStats)
-	g.POST("/developer-token-stats/reset", h.ResetTokenStats)
+	g.POST("/agent/monitor", h.Monitor, admin)
+	g.POST("/agent/monitor-task", h.MonitorTask, admin)
+	g.GET("/agent/monitor-task/:taskId/outputs/:assetId/download", h.DownloadMonitorTaskOutput, admin)
+	g.POST("/developer-token-stats/get", h.TokenStats, admin)
+	g.POST("/developer-token-stats/reset", h.ResetTokenStats, admin)
 
 	// 自检：跑一个最小 Agent 任务，验证整条链路
-	g.POST("/agent/self-check", h.SelfCheck)
+	g.POST("/agent/self-check", h.SelfCheck, admin)
 
 	// 取消任务
 	g.POST("/agent/cancel", h.Cancel)

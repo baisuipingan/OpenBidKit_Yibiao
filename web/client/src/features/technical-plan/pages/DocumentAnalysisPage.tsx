@@ -1,3 +1,4 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import { useEffect, useState } from 'react';
 import { isLibreOfficeRequiredMessage, MarkdownFullscreenViewer, MarkdownRenderer, UploadBoard, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
 import type { FileParserProvider } from '../../../shared/types';
@@ -62,7 +63,7 @@ function DocumentAnalysisPage({
       }
 
       try {
-        const config = await window.yibiao.config.load();
+        const config = await loadWorkspaceRuntime();
         if (mounted) {
           setConfiguredParserLabel(parserLabels[config.components?.file_parser?.provider] || parserLabels.local);
         }

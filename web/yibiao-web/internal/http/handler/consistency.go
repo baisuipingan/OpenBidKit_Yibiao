@@ -65,6 +65,9 @@ func (h *Consistency) Check(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	if err := authorizeProviderOverride(c, req.Provider != nil); err != nil {
+		return err
+	}
 
 	// 模型配置
 	var provider agent.Provider
@@ -143,6 +146,9 @@ func (h *Consistency) Repair(c echo.Context) error {
 	var req repairRequest
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
+	}
+	if err := authorizeProviderOverride(c, req.Provider != nil); err != nil {
+		return err
 	}
 	if len(req.Issues) == 0 {
 		return httpx.BadRequest("没有要修复的问题")

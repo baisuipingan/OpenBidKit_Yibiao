@@ -1,11 +1,13 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { useCanManageWorkspace } from '../bridge/webSession';
 import type { AgentQuestion } from '../types';
 import AppSwitch from './AppSwitch';
 import MarkdownRenderer from './MarkdownRenderer';
 import { useToast } from './ToastProvider';
 
 interface AutoAnswerContextValue {
+  canSetEnabled: boolean;
   enabled: boolean;
   saving: boolean;
   setEnabled: (enabled: boolean) => Promise<void>;
@@ -22,6 +24,7 @@ export function useAutoAnswer() {
 
 // 全局承接 Agent 的待确认问题，并将用户回答返回 Main 进程。
 export function AgentQuestionDialogProvider({ children }: { children: ReactNode }) {
+  const canSetEnabled = useCanManageWorkspace();
   const [question, setQuestion] = useState<AgentQuestion | null>(null);
   const [selectedOptionId, setSelectedOptionId] = useState('');
   const [customAnswer, setCustomAnswer] = useState('');
@@ -97,7 +100,7 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
 
   // 两处开关共用 Main 侧配置，修改后立即持久化。
   const setAutoAnswerEnabled = async (enabled: boolean) => {
-    if (autoAnswerSaving) return;
+    if (!canSetEnabled || autoAnswerSaving) return;
     setAutoAnswerSaving(true);
     try {
       const result = await window.yibiao.autoConfirmation.setEnabled(enabled);
@@ -143,6 +146,7 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
 
   return (
     <AutoAnswerContext.Provider value={{
+      canSetEnabled,
       enabled: autoAnswerEnabled,
       saving: autoAnswerSaving,
       setEnabled: setAutoAnswerEnabled,
@@ -208,10 +212,10 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
 
             <footer className="agent-question-actions">
               <div className="agent-question-auto-answer">
-                <label>
+                {canSetEnabled && <label>
                   <AppSwitch checked={autoAnswerEnabled} disabled={autoAnswerSaving || submitting} onCheckedChange={(checked) => void setAutoAnswerEnabled(checked)} />
                   <span>自动回答</span>
-                </label>
+                </label>}
                 {question?.auto_answer_at && recommendedOption && (
                   <small>{countdownSeconds} 秒后自动执行“{recommendedOption.label}”</small>
                 )}

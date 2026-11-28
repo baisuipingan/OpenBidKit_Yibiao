@@ -9,6 +9,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/agent/outline"
@@ -54,7 +55,7 @@ func (h *Outline) SetTaskRunLister(lister TaskRunLister) {
 
 // Register 注册路由。
 func (h *Outline) Register(g *echo.Group) {
-	g.POST("/outline/generate", h.Generate)
+	g.POST("/outline/generate", h.Generate, middleware.RequireAdministrator)
 	g.POST("/outline/events", h.Events)
 	g.POST("/outline/result", h.Result)
 	g.POST("/outline/save", h.Save)

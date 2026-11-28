@@ -19,6 +19,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/settings"
 	"github.com/patrick/yibiao-web/internal/service/storage"
@@ -64,7 +65,7 @@ func (c *Credential) Register(g *echo.Group) {
 		g.POST("/credential-library/save-"+kind.route, c.saveHandler(kind))
 		g.POST("/credential-library/delete-"+kind.route, c.deleteHandler(kind))
 	}
-	g.POST("/credential-library/import-test-data", c.ImportTestData)
+	g.POST("/credential-library/import-test-data", c.ImportTestData, middleware.RequireAdministrator)
 }
 
 type credentialSnapshot struct {

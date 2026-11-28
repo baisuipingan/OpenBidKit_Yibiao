@@ -61,7 +61,7 @@ type TextTaskResult struct {
 // 直接调 OpenAI 兼容的 /chat/completions，不走 sidecar。
 func (s *Service) RunTextTask(ctx context.Context, spec TextTaskSpec) (*TextTaskResult, error) {
 	if spec.Provider.BaseURL == "" || spec.Provider.APIKey == "" {
-		return nil, fmt.Errorf("未配置模型服务，请先在设置中填写 API Key")
+		return nil, fmt.Errorf("未配置模型服务，请联系工作区管理员配置 API Key")
 	}
 	if strings.TrimSpace(spec.Prompt) == "" && len(spec.Messages) == 0 {
 		return nil, fmt.Errorf("缺少提示词")

@@ -350,7 +350,7 @@ func (s *Service) unregisterSession(sessionID string) {
 //  5. 任务结束时清理
 func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(TaskEvent)) (*TaskHandle, error) {
 	if spec.Provider.BaseURL == "" || spec.Provider.APIKey == "" {
-		return nil, fmt.Errorf("未配置模型服务，请先在设置中填写 API Key")
+		return nil, fmt.Errorf("未配置模型服务，请联系工作区管理员配置 API Key")
 	}
 	if len(spec.Stages) == 0 {
 		return nil, fmt.Errorf("任务至少需要一个阶段")

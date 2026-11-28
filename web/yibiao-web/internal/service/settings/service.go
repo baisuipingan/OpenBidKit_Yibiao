@@ -53,7 +53,7 @@ func NewService(pool *pgxpool.Pool, cipher Cipher, defaultBaseURL string, log *s
 	}
 }
 
-var ErrLegacyOfficialProvider = errors.New("原易标官方模型已停用，请在设置中选择并保存其他模型服务商")
+var ErrLegacyOfficialProvider = errors.New("原易标官方模型已停用，请联系工作区管理员配置其他模型服务商")
 
 // DisableLegacyOfficialIntegration retains historical profiles without exposing their old account service.
 func (s *Service) DisableLegacyOfficialIntegration() {
@@ -403,7 +403,7 @@ func (s *Service) Provider(ctx context.Context, tenantID string) (agent.Provider
 	baseURL := s.effectiveTextBase(profile.BaseURL)
 	apiKey := usableModelKey(keys[provider], baseURL)
 	if apiKey == "" {
-		return agent.Provider{}, agent.ModelConfig{}, fmt.Errorf("尚未配置该文本模型服务商的 API Key，请先在设置中填写")
+		return agent.Provider{}, agent.ModelConfig{}, fmt.Errorf("尚未配置该文本模型服务商的 API Key，请联系工作区管理员配置")
 	}
 	return agent.Provider{BaseURL: baseURL, APIKey: apiKey, Model: profile.Model}, profile.runtime(provider), nil
 }

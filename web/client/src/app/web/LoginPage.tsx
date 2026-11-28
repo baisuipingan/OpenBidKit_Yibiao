@@ -5,10 +5,11 @@
  * 由 AuthGate 控制是否显示。
  */
 import { useEffect, useState, type FormEvent } from 'react';
-import { setTokens } from '../../shared/bridge/web';
+import { clearProject, setTokens } from '../../shared/bridge/web';
+import type { WebSessionUser } from '../../shared/bridge/webSession';
 
 interface LoginPageProps {
-  onSuccess: () => void;
+  onSuccess: (user: WebSessionUser) => void;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
@@ -70,11 +71,12 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
       }
 
       const { accessToken, refreshToken, user } = body.data;
+      clearProject();
       localStorage.setItem('yb_tenant_id', user.tenantId);
       localStorage.setItem('yb_user', JSON.stringify(user));
       setTokens(accessToken, refreshToken);
 
-      onSuccess();
+      onSuccess(user);
     } catch (e) {
       setError(e instanceof Error ? e.message : '网络连接失败');
     } finally {

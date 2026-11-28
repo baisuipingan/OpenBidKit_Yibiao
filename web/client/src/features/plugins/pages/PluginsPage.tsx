@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { AppDialog, EmptyState, useToast } from '../../../shared/ui';
 import type { AvailablePlugin } from '../../../shared/types/ipc';
 import type { WebPetChange, WebPetSettings } from '../../../shared/bridge/web';
+import { useCanManageWorkspace } from '../../../shared/bridge/webSession';
 import { changeWebPet, openWebPet, refreshWebPet, useWebPetState } from '../webPetState';
 
 const downloadCountFormatter = new Intl.NumberFormat('zh-CN');
@@ -59,6 +60,7 @@ const webPetCard: PluginCardInfo = {
 };
 
 function WebPetCard() {
+  const canManageWorkspace = useCanManageWorkspace();
   const pet = useWebPetState();
   const { showToast } = useToast();
   const [dialog, setDialog] = useState<'configure' | 'uninstall' | null>(null);
@@ -66,6 +68,7 @@ function WebPetCard() {
   const [busy, setBusy] = useState(false);
 
   async function apply(change: WebPetChange) {
+    if (!canManageWorkspace || busy) return;
     setBusy(true);
     try {
       await changeWebPet(change);
@@ -85,6 +88,8 @@ function WebPetCard() {
       }>
         {pet.error ? (
           <button type="button" className="secondary-action" onClick={() => void refreshWebPet()}>重试</button>
+        ) : pet.ready && !canManageWorkspace ? (
+          pet.enabled && <button type="button" className="primary-action" onClick={openWebPet}>打开助手</button>
         ) : pet.ready && (
           pet.installed ? (
             <>
@@ -106,7 +111,7 @@ function WebPetCard() {
         )}
       </PluginCard>
       <AppDialog
-        open={dialog === 'configure'}
+        open={canManageWorkspace && dialog === 'configure'}
         title="工作台助手设置"
         onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
         preventClose={busy}
@@ -126,7 +131,7 @@ function WebPetCard() {
         </label>
       </AppDialog>
       <AppDialog
-        open={dialog === 'uninstall'}
+        open={canManageWorkspace && dialog === 'uninstall'}
         title="卸载工作台助手"
         description="卸载后将移除浮动面板和助手设置。"
         onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}

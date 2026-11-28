@@ -1,3 +1,4 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import { Profiler, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Popover from '@radix-ui/react-popover';
@@ -484,7 +485,7 @@ function KnowledgeBasePage() {
   const loadInitialData = async () => {
     try {
       setListLoading(true);
-      const config = await window.yibiao?.config.load();
+      const config = await loadWorkspaceRuntime();
       setDeveloperMode(Boolean(config?.developer_mode));
       const data = await window.yibiao?.knowledgeBase.list();
       if (data) {
@@ -635,7 +636,7 @@ function KnowledgeBasePage() {
 
   const loadDeveloperMode = async () => {
     try {
-      const config = await window.yibiao?.config.load();
+      const config = await loadWorkspaceRuntime();
       setDeveloperMode(Boolean(config?.developer_mode));
     } catch (error) {
       console.warn('读取开发者模式失败', error);

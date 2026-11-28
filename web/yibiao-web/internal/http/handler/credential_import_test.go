@@ -109,6 +109,7 @@ func TestCredentialFixtureReplacement(t *testing.T) {
 		return func(c echo.Context) error {
 			c.Set(middleware.CtxTenantID, owner.TenantID)
 			c.Set(middleware.CtxUserID, owner.UserID)
+			c.Set(middleware.CtxRole, "owner")
 			return next(c)
 		}
 	})

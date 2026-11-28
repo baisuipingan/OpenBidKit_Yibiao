@@ -13,6 +13,7 @@ import (
 
 	"github.com/patrick/yibiao-web/internal/events"
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service/docparse"
 	"github.com/patrick/yibiao-web/internal/service/settings"
 )
@@ -43,20 +44,22 @@ func NewConfig(svc *settings.Service, bus *events.Bus) *Config {
 
 // Register 注册路由。
 func (c *Config) Register(g *echo.Group) {
-	g.POST("/config/load", c.Load)
+	admin := middleware.RequireAdministrator
+	g.POST("/config/load", c.Load, admin)
 	// 统一保存入口：前端 config.save 传整个配置对象，
 	// 只暴露 save-text / save-image 会让设置页保存时 404。
-	g.POST("/config/save", c.Save)
-	g.POST("/config/save-text", c.SaveText)
-	g.POST("/config/save-image", c.SaveImage)
+	g.POST("/config/save", c.Save, admin)
+	g.POST("/config/save-text", c.SaveText, admin)
+	g.POST("/config/save-image", c.SaveImage, admin)
+	g.POST("/config/runtime", c.Runtime)
 	g.POST("/config/status", c.Status)
-	g.POST("/config/list-models", c.ListModels)
-	g.POST("/config/get-model-info", c.GetModelInfo)
+	g.POST("/config/list-models", c.ListModels, admin)
+	g.POST("/config/get-model-info", c.GetModelInfo, admin)
 	g.POST("/config/list-system-fonts", c.ListSystemFonts)
 	g.POST("/config/web-pet", c.GetWebPet)
-	g.POST("/config/web-pet/update", c.UpdateWebPet)
+	g.POST("/config/web-pet/update", c.UpdateWebPet, admin)
 	g.POST("/auto-confirmation/get-state", c.GetAutoAnswer)
-	g.POST("/auto-confirmation/set-enabled", c.SetAutoAnswer)
+	g.POST("/auto-confirmation/set-enabled", c.SetAutoAnswer, admin)
 }
 
 func (c *Config) GetWebPet(e echo.Context) error {
@@ -195,6 +198,35 @@ func (c *Config) Load(e echo.Context) error {
 	}
 
 	return httpx.OK(e, body)
+}
+
+// Runtime returns the settings read by the normal workbench screens.
+func (c *Config) Runtime(e echo.Context) error {
+	tenantID, _ := identity(e)
+	ctx := e.Request().Context()
+	view, err := c.svc.GetView(ctx, tenantID)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	imageModel, err := c.svc.ImageModel(ctx, tenantID)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	role, _ := e.Get(middleware.CtxRole).(string)
+	return httpx.OK(e, map[string]any{
+		"developer_mode":    view.DeveloperMode && middleware.IsAdministrator(role),
+		"text_ready":        textModelReady(view.Text),
+		"concurrency_limit": view.Text.ConcurrencyLimit,
+		"image_model": map[string]any{
+			"status":            imageModelTestState(imageModel).Status,
+			"concurrency_limit": imageModel.ConcurrencyLimit,
+		},
+		"components": map[string]any{
+			"file_parser": map[string]string{"provider": docparse.NormalizeParser(view.Parser.TenderParser)},
+		},
+		"technical_plan_default_export_template_id": view.DefaultExportTemplateID,
+		"export_format": nil,
+	})
 }
 
 func boolField(body map[string]any, field string) *bool {
@@ -434,19 +466,21 @@ func (c *Config) Status(e echo.Context) error {
 		return httpx.Internal(err)
 	}
 
-	textReady := view.Text.HasAPIKey && view.Text.BaseURL != "" && view.Text.Model != ""
 	imageModel, err := c.svc.ImageModel(e.Request().Context(), tenantID)
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	imageReady := imageModel.Test.Status == "available" && imageModel.Validate() == nil
 
 	return httpx.OK(e, map[string]any{
-		"textReady":   textReady,
-		"imageReady":  imageReady,
+		"textReady":   textModelReady(view.Text),
+		"imageReady":  imageModelTestState(imageModel).Status == "available",
 		"hasTextKey":  view.Text.HasAPIKey,
 		"hasImageKey": imageModel.APIKey != "",
 	})
+}
+
+func textModelReady(model settings.TextView) bool {
+	return model.HasAPIKey && model.BaseURL != "" && model.Model != ""
 }
 
 // ListModels 列出设置页选择的服务商提供的模型。

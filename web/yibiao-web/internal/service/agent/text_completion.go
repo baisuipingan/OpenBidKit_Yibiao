@@ -71,7 +71,7 @@ type chatReply struct {
 // RequestTextCompletion sends a direct OpenAI-compatible request and accumulates streamed text.
 func RequestTextCompletion(ctx context.Context, client *http.Client, tenantID string, provider Provider, cfg ModelConfig, messages any, opts TextCompletionOptions) (TextCompletion, error) {
 	if provider.BaseURL == "" || provider.APIKey == "" || provider.Model == "" {
-		return TextCompletion{}, errors.New("请先配置文本模型服务地址、API Key 和模型名称")
+		return TextCompletion{}, errors.New("请联系工作区管理员配置文本模型服务地址、API Key 和模型名称")
 	}
 	release, err := directTextRequests.acquire(ctx, [2]string{tenantID, cfg.ProfileProvider}, cfg.ConcurrencyLimit)
 	if err != nil {

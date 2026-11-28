@@ -10,6 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/agent/bidanalysis"
@@ -59,7 +60,7 @@ func (h *BidAnalysis) SetTools(decls []any) {
 
 // Register 注册路由。
 func (h *BidAnalysis) Register(g *echo.Group) {
-	g.POST("/bid-analysis/start", h.Start)
+	g.POST("/bid-analysis/start", h.Start, middleware.RequireAdministrator)
 	g.POST("/bid-analysis/events", h.StreamEvents)
 	g.POST("/bid-analysis/status", h.Status)
 	g.POST("/bid-analysis/items", h.ListItems)

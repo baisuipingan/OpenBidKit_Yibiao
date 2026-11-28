@@ -1,3 +1,4 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent } from 'react';
 import { trackConfigUsage } from '../../../shared/analytics/analytics';
@@ -314,7 +315,7 @@ function OutlineEditPage({
   const staleText = panelBusy && Number.isFinite(updatedAt) ? `最近更新 ${Math.floor(Math.max(0, nowTick - updatedAt) / 1000)} 秒前` : '';
   useEffect(() => {
     let cancelled = false;
-    window.yibiao?.config.load().then((cfg) => {
+    loadWorkspaceRuntime().then((cfg) => {
       if (cancelled) return;
       if (cfg?.export_format) {
         setExportFormat(cfg.export_format);

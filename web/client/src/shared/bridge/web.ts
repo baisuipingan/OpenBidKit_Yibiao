@@ -12,7 +12,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import type { AiHttpErrorPayload, ChatCompletionRequest, JsonCompletionRequest } from '../types/ai';
+import type { ClientConfig } from '../types/config';
 import type { DeveloperExpansionReplaceTestPayload, DeveloperLayoutFigureRequest } from '../types/ipc';
+import type { WebSessionUser } from './webSession';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -269,14 +271,40 @@ async function tryRefresh(): Promise<boolean> {
 /** 通知外层跳登录页。由 App 注册，避免 bridge 直接依赖路由。 */
 let onUnauthorized: (() => void) | null = null;
 
-export function setUnauthorizedHandler(fn: () => void) {
+export function setUnauthorizedHandler(fn: (() => void) | null) {
   onUnauthorized = fn;
+}
+
+export async function loadWebSession(signal: AbortSignal): Promise<WebSessionUser | null> {
+  const fetchSession = () => {
+    const token = getAccessToken();
+    return fetch(`${API_BASE}/auth/me`, { signal, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  };
+  if (!getAccessToken() && !demoAuthBypass) return null;
+  let response = await fetchSession();
+  if (response.status === 401 && !demoAuthBypass && await tryRefresh()) response = await fetchSession();
+  if (response.status === 401 && !demoAuthBypass) return null;
+  return readResponse<WebSessionUser>(response);
+}
+
+interface WorkspaceRuntimeConfig {
+  developer_mode?: ClientConfig['developer_mode'];
+  concurrency_limit: ClientConfig['concurrency_limit'];
+  image_model: Pick<ClientConfig['image_model'], 'concurrency_limit' | 'status'>;
+  components: { file_parser: Pick<ClientConfig['components']['file_parser'], 'provider'> };
+  technical_plan_default_export_template_id?: string;
+  export_format?: ClientConfig['export_format'] | null;
+}
+
+export function loadWorkspaceRuntime(): Promise<WorkspaceRuntimeConfig> {
+  return window.yibiao.platform === 'web' ? request('/config/runtime', {}) : window.yibiao.config.load();
 }
 
 export async function logoutWeb() {
   const refreshToken = localStorage.getItem(REFRESH_KEY);
   await request('/auth/logout', { refreshToken });
   clearTokens();
+  clearProject();
   localStorage.removeItem('yb_user');
   onUnauthorized?.();
 }

@@ -215,6 +215,9 @@ func (h *Content) Generate(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	if err := authorizeProviderOverride(c, req.Provider != nil); err != nil {
+		return err
+	}
 	if req.Resume {
 		state, err := h.planSvc.LoadState(c.Request().Context(), tenantID, projectID)
 		if err != nil {

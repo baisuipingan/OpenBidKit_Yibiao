@@ -1,3 +1,5 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
+import { useCanManageWorkspace } from '../../../shared/bridge/webSession';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useState } from 'react';
 import { trackPageView } from '../../../shared/analytics/analytics';
@@ -15,6 +17,7 @@ const templateDateFormatter = new Intl.DateTimeFormat('zh-CN', {
 });
 
 function MyTemplatesPage() {
+  const canManageWorkspace = useCanManageWorkspace();
   const { showToast } = useToast();
   const [templates, setTemplates] = useState<ExportTemplateRecord[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -37,7 +40,7 @@ function MyTemplatesPage() {
     try {
       const [items, config] = await Promise.all([
         window.yibiao?.templates.list(),
-        window.yibiao?.config.load(),
+        loadWorkspaceRuntime(),
       ]);
       const nextTemplates = items || [];
       setTemplates(nextTemplates);
@@ -82,6 +85,7 @@ function MyTemplatesPage() {
   };
 
   const handleSetDefault = async (templateId: string) => {
+    if (!canManageWorkspace || savingDefault) return;
     setSavingDefault(true);
     try {
       await window.yibiao!.config.save({ technical_plan_default_export_template_id: templateId });
@@ -202,7 +206,7 @@ function MyTemplatesPage() {
               <div className="template-library-preview-actions">
                 {selectedTemplateIsDefault ? (
                   <span className="template-default-badge">默认</span>
-                ) : (
+                ) : canManageWorkspace && (
                   <button
                     type="button"
                     className="secondary-action"

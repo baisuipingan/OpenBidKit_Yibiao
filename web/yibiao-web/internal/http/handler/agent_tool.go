@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/observ"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/agenttool"
@@ -95,7 +96,7 @@ func (h *AgentTool) RegisterClient(g *echo.Group) {
 	g.POST("/agent/answer-question", h.AnswerQuestion)
 	g.POST("/agent/suppress-question-auto-answer", h.SuppressAutoAnswer)
 	// 开发调试：直接推一条提问事件验证前端弹窗
-	g.POST("/agent/test-push-question", h.TestPushQuestion)
+	g.POST("/agent/test-push-question", h.TestPushQuestion, middleware.RequireAdministrator)
 }
 
 // toolCallbackRequest 是 sidecar 发来的回调请求。

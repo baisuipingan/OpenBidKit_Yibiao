@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/patrick/yibiao-web/internal/http/httpx"
+	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service/agent"
 	"github.com/patrick/yibiao-web/internal/service/settings"
 	"github.com/patrick/yibiao-web/internal/service/upload"
@@ -53,12 +54,21 @@ func NewAI(settingsSvc *settings.Service, uploads *upload.Service) *AI {
 
 // Register 注册路由。
 func (a *AI) Register(g *echo.Group) {
-	g.POST("/ai/chat", a.Chat)
-	g.POST("/ai/request-json", a.RequestJSON)
-	g.POST("/ai/developer-expansion-json", a.DeveloperExpansionJSON)
-	g.POST("/ai/test-image-model", a.TestImageModel)
-	g.POST("/ai/test-jev", a.TestJev)
-	g.POST("/ai/generate-image", a.GenerateImage)
+	admin := middleware.RequireAdministrator
+	g.POST("/ai/chat", a.Chat, admin)
+	g.POST("/ai/request-json", a.RequestJSON, admin)
+	g.POST("/ai/developer-expansion-json", a.DeveloperExpansionJSON, admin)
+	g.POST("/ai/test-image-model", a.TestImageModel, admin)
+	g.POST("/ai/test-jev", a.TestJev, admin)
+	g.POST("/ai/generate-image", a.GenerateImage, admin)
+}
+
+func authorizeProviderOverride(c echo.Context, provided bool) error {
+	role, _ := c.Get(middleware.CtxRole).(string)
+	if provided && !middleware.IsAdministrator(role) {
+		return httpx.Forbidden("请联系工作区管理员配置模型")
+	}
+	return nil
 }
 
 func (a *AI) DeveloperExpansionJSON(c echo.Context) error {

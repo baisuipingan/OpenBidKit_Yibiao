@@ -43,6 +43,9 @@ func (t *Task) StartGlobalFactsGeneration(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	if err := authorizeProviderOverride(c, req.Provider != nil); err != nil {
+		return err
+	}
 	scope := bidScopeKey{tenantID, projectID}
 	release, err := t.reserveBidProject(scope)
 	if err != nil {

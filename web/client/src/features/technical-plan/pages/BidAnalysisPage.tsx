@@ -1,3 +1,4 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useMemo, useState } from 'react';
 import { trackConfigUsage } from '../../../shared/analytics/analytics';
@@ -374,7 +375,7 @@ function BidAnalysisPage({
     try {
       setRunning(true);
       const configState = await saveConfig(nextTaskIds, false, sectionChoice);
-      const config = await window.yibiao?.config.load();
+      const config = await loadWorkspaceRuntime();
       const forceRerun = !taskIds?.length && configState.selectedTaskIds.every((id) => tasks[id]?.status === 'success');
       const result = await window.yibiao?.tasks.startBidAnalysis({
         mode: configState.mode,

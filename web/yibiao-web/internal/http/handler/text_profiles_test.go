@@ -9,11 +9,13 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 
+	"github.com/patrick/yibiao-web/internal/auth"
 	"github.com/patrick/yibiao-web/internal/config"
 	"github.com/patrick/yibiao-web/internal/db"
 	"github.com/patrick/yibiao-web/internal/http/httpx"
@@ -66,19 +68,27 @@ func TestTextProfileHTTP(t *testing.T) {
 	defer upstream.Close()
 	server := echo.New()
 	server.HTTPErrorHandler = httpx.ErrorHandler
-	group := server.Group("", func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
-			c.Set(middleware.CtxTenantID, tenantID)
-			return next(c)
-		}
+	mgr := auth.NewManager(config.AuthConfig{
+		JWTSecret: "fixture-signing-key", AccessTokenTTL: time.Hour,
 	})
+	group := server.Group("", middleware.Auth(mgr, nil))
 	svc := settings.NewService(pool, secret.PlainCipher{}, "", slog.Default())
 	NewConfig(svc, nil).Register(group)
 	NewAI(svc, nil).Register(group)
+	tokens := make(map[string]string)
+	for _, role := range []string{"owner", "admin", "member"} {
+		token, _, err := mgr.IssueAccessToken(uuid.NewString(), tenantID, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens[role] = token
+	}
+	role := "owner"
 	post := func(path, body string, wantStatus int, wantOK bool) (json.RawMessage, string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tokens[role])
 		recorder := httptest.NewRecorder()
 		server.ServeHTTP(recorder, req)
 		var envelope struct {
@@ -111,5 +121,28 @@ func TestTextProfileHTTP(t *testing.T) {
 	data, _ = post("/ai/chat", "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", http.StatusOK, true)
 	if string(data) != "\"fixture reply\"" {
 		t.Fatalf("unexpected reply: %s", data)
+	}
+	post("/config/save", `{"developer_mode":true}`, http.StatusOK, true)
+	role = "admin"
+	post("/config/load", "{}", http.StatusOK, true)
+	post("/config/save", `{"components":{"file_parser":{"provider":"local"}}}`, http.StatusOK, true)
+	data, _ = post("/config/runtime", "{}", http.StatusOK, true)
+	if !strings.Contains(string(data), `"developer_mode":true`) {
+		t.Fatalf("developer mode missing for administrator: %s", data)
+	}
+
+	role = "member"
+	post("/config/load", "{}", http.StatusForbidden, false)
+	post("/config/save", `{"developer_mode":false}`, http.StatusForbidden, false)
+	data, _ = post("/config/status", "{}", http.StatusOK, true)
+	if !strings.Contains(string(data), `"textReady":true`) {
+		t.Fatalf("stored text model unavailable to member: %s", data)
+	}
+	post("/config/web-pet", "{}", http.StatusOK, true)
+	post("/auto-confirmation/get-state", "{}", http.StatusOK, true)
+	data, _ = post("/config/runtime", "{}", http.StatusOK, true)
+	const wantRuntime = `{"components":{"file_parser":{"provider":"local"}},"concurrency_limit":7,"developer_mode":false,"export_format":null,"image_model":{"concurrency_limit":2,"status":"untested"},"technical_plan_default_export_template_id":"","text_ready":true}`
+	if string(data) != wantRuntime {
+		t.Fatalf("unexpected member runtime settings: %s", data)
 	}
 }

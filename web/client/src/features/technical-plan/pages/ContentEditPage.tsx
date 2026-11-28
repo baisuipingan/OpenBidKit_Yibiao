@@ -1,10 +1,11 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Popover from '@radix-ui/react-popover';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { trackConfigUsage } from '../../../shared/analytics/analytics';
 import { AppDialog, ProgressBar, ResumeBanner, useToast } from '../../../shared/ui';
 import { OUTLINE_CONTENT_MODE_LABELS } from '../../../shared/types';
-import type { ClientConfig, OutlineContentMode, TechnicalPlanOutlineData as OutlineData, TechnicalPlanOutlineItem as OutlineItem, OutlineWordControlOptions } from '../../../shared/types';
+import type { OutlineContentMode, TechnicalPlanOutlineData as OutlineData, TechnicalPlanOutlineItem as OutlineItem, OutlineWordControlOptions } from '../../../shared/types';
 import type { BackgroundTaskState, BusinessFillReview, BusinessTemplateFillState, BusinessFillReviewSubmission, ContentGenerationOptions, ContentGenerationRuntimeState, ContentGenerationSectionStatus, ContentGenerationSections, DocumentAdjustmentRecord, DocumentAdjustmentTask, DocumentAdjustmentTurn, RulePageState, SectionAdjustmentTask } from '../types';
 import BusinessFillReviewDialog from '../components/BusinessFillReviewDialog';
 import ContentWordPreview from '../components/ContentWordPreview';
@@ -727,7 +728,7 @@ function ContentEditPage({
   }, [leaves, onSectionRepairOpened, sectionRepairRequest, selectOutlineItemById]);
 
   useEffect(() => {
-    window.yibiao?.config.load()
+    loadWorkspaceRuntime()
       .then((config) => {
         setDeveloperMode(Boolean(config.developer_mode));
         if (config.export_format) {
@@ -869,7 +870,7 @@ function ContentEditPage({
     contentGenerationAction,
   }: {
     savedGenerationOptions: ContentGenerationOptions;
-    config?: ClientConfig | null;
+    config?: Awaited<ReturnType<typeof loadWorkspaceRuntime>>;
     regenerate: boolean;
     contentGenerationAction: ContentGenerationAction;
   }) => {
@@ -931,7 +932,7 @@ function ContentEditPage({
     try {
       // 没有 AI 小节时只填写商务模版，不需要正文模板和并发提示。
       if (leaves.length && !await ensureValidContentTemplate()) return;
-      const config = await window.yibiao?.config.load();
+      const config = await loadWorkspaceRuntime();
       if (leaves.length && config && !confirmedConcurrency && (config.concurrency_limit < 50 || config.image_model.concurrency_limit < 50)) {
         setConcurrencyWarning(`当前设置的文本模型并发${config.concurrency_limit}，生图模型并发${config.image_model.concurrency_limit}，建议设置50或更高，否则生成速度会比较慢`);
         return;
@@ -975,7 +976,7 @@ function ContentEditPage({
 
     setSectionSubmitting(true);
     try {
-      const config = await window.yibiao?.config.load();
+      const config = await loadWorkspaceRuntime();
       const nextImageModelStatus = config?.image_model?.status || 'untested';
       const nextImageModelAvailable = nextImageModelStatus === 'available';
       const savedGenerationOptions = await resolveAiImageOptions(

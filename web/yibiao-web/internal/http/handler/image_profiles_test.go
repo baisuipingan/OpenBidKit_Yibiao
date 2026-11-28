@@ -80,6 +80,7 @@ func TestImageProfileHTTP(t *testing.T) {
 	group := server.Group("", func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			c.Set(middleware.CtxTenantID, tenant)
+			c.Set(middleware.CtxRole, "owner")
 			return next(c)
 		}
 	})

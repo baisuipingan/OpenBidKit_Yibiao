@@ -180,6 +180,9 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	if err := authorizeProviderOverride(c, req.Provider != nil); err != nil {
+		return err
+	}
 
 	// 模型配置：优先用请求里的，否则从租户配置读。
 	// 前端调用 tasks.startOutlineGeneration() 时不会传 provider
@@ -629,6 +632,9 @@ func (t *Task) StartBidAnalysis(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	if err := authorizeProviderOverride(c, req.Provider != nil); err != nil {
+		return err
+	}
 	ctx := c.Request().Context()
 	return t.startBidAnalysisForScope(c, ctx, bidScopeKey{tenantID, projectID}, userID, req)
 }
@@ -868,6 +874,23 @@ func (t *Task) StartContentGeneration(c echo.Context) error {
 		return err
 	}
 
+	var req struct {
+		TenderMarkdownPath string            `json:"tenderMarkdownPath"`
+		Sections           []content.Section `json:"sections"`
+		GlobalFacts        string            `json:"globalFacts"`
+		MinWords           int               `json:"minWords"`
+		Provider           *struct {
+			BaseURL string `json:"baseUrl"`
+			APIKey  string `json:"apiKey"`
+			Model   string `json:"model"`
+		} `json:"provider"`
+	}
+	if err := c.Bind(&req); err != nil {
+		return httpx.BadRequest("请求体格式错误")
+	}
+	if err := authorizeProviderOverride(c, req.Provider != nil); err != nil {
+		return err
+	}
 	release, err := t.reserveBidScope(bidScopeKey{tenantID, projectID})
 	if err != nil {
 		return err
@@ -881,17 +904,7 @@ func (t *Task) StartContentGeneration(c echo.Context) error {
 		return httpx.Conflict("DOCUMENT_ADJUSTMENT_ENABLED", "投标文件已启用 AI 调整，请先重置正文阶段再生成")
 	}
 
-	var req struct {
-		TenderMarkdownPath string            `json:"tenderMarkdownPath"`
-		Sections           []content.Section `json:"sections"`
-		GlobalFacts        string            `json:"globalFacts"`
-		MinWords           int               `json:"minWords"`
-	}
-	if err := c.Bind(&req); err != nil {
-		return httpx.BadRequest("请求体格式错误")
-	}
-
-	provider, modelCfg, err := t.resolveProvider(c, tenantID)
+	provider, modelCfg, err := t.resolveProvider(c, tenantID, req.Provider)
 	if err != nil {
 		return err
 	}
@@ -1009,21 +1022,16 @@ func (t *Task) StartContentGeneration(c echo.Context) error {
 }
 
 // resolveProvider 取模型配置：请求里带就用，否则从租户配置读。
-func (t *Task) resolveProvider(c echo.Context, tenantID string) (agent.Provider, agent.ModelConfig, error) {
-	var req struct {
-		Provider *struct {
-			BaseURL string `json:"baseUrl"`
-			APIKey  string `json:"apiKey"`
-			Model   string `json:"model"`
-		} `json:"provider"`
-	}
-	_ = c.Bind(&req) // 失败也无所谓，用租户配置
-
-	if req.Provider != nil && req.Provider.BaseURL != "" && req.Provider.APIKey != "" {
+func (t *Task) resolveProvider(c echo.Context, tenantID string, explicit *struct {
+	BaseURL string `json:"baseUrl"`
+	APIKey  string `json:"apiKey"`
+	Model   string `json:"model"`
+}) (agent.Provider, agent.ModelConfig, error) {
+	if explicit != nil && explicit.BaseURL != "" && explicit.APIKey != "" {
 		return agent.Provider{
-			BaseURL: req.Provider.BaseURL,
-			APIKey:  req.Provider.APIKey,
-			Model:   req.Provider.Model,
+			BaseURL: explicit.BaseURL,
+			APIKey:  explicit.APIKey,
+			Model:   explicit.Model,
 		}, agent.ModelConfig{ContextLengthLimit: 128000}, nil
 	}
 

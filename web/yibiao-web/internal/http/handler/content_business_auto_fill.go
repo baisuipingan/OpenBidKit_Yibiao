@@ -80,11 +80,11 @@ func (h *Content) runBusinessAutoFill(ctx context.Context, tenant, project, task
 	}
 	if provider.BaseURL == "" || provider.APIKey == "" {
 		if h.settings == nil {
-			return "请在设置中配置文本模型，再重试商务模版填写"
+			return "请联系工作区管理员配置文本模型，再重试商务模版填写"
 		}
 		provider, model, err = h.settings.Provider(ctx, tenant)
 		if err != nil {
-			return "请在设置中配置文本模型，再重试商务模版填写"
+			return "请联系工作区管理员配置文本模型，再重试商务模版填写"
 		}
 	}
 	spec := agent.TextTaskSpec{
@@ -96,7 +96,7 @@ func (h *Content) runBusinessAutoFill(ctx context.Context, tenant, project, task
 		if err != nil {
 			var upstream *agent.TextHTTPError
 			if errors.As(err, &upstream) {
-				return fmt.Sprintf("商务填写模型返回 HTTP %d，请检查文本模型设置后重试", upstream.Status)
+				return fmt.Sprintf("商务填写模型返回 HTTP %d，请联系工作区管理员检查文本模型设置后重试", upstream.Status)
 			}
 			return "商务填写模型请求失败，请重试商务模版填写"
 		}
