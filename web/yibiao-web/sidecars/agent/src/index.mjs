@@ -18,6 +18,7 @@ import path from 'node:path';
 
 import { createPiSession } from './session.mjs';
 import { runTask } from './runner.mjs';
+import { requestStageValidation } from './stage-validation.mjs';
 
 const PORT = Number(process.env.AGENT_PORT || 7070);
 const HOST = process.env.AGENT_HOST || '127.0.0.1';
@@ -342,23 +343,10 @@ async function handleRun(req, res, sessionId) {
     ...stage,
     prepare: stage.prepareUrl ? (emit) => prepareStage(stage, emit) : undefined,
     validate: stage.validateUrl
-      ? async (ctx) => {
-          const resp = await fetch(stage.validateUrl, {
-            method: 'POST',
-            signal: controller.signal,
-            headers: {
-              'Content-Type': 'application/json',
-              ...(INTERNAL_TOKEN ? { Authorization: `Bearer ${INTERNAL_TOKEN}` } : {}),
-            },
-            body: JSON.stringify({ ...ctx, taskId, sessionId }),
-          });
-          if (!resp.ok) {
-            throw new Error(`校验回调失败: HTTP ${resp.status}`);
-          }
-          const payload = await resp.json();
-          if (!payload.ok) throw new Error(payload.error?.message || '校验回调返回失败');
-          return payload.data;
-        }
+      ? (ctx) => requestStageValidation(stage.validateUrl, { ...ctx, taskId, sessionId }, {
+          signal: controller.signal,
+          internalToken: INTERNAL_TOKEN,
+        })
       : undefined,
     buildRepairPrompt: stage.buildRepairPromptUrl
       ? async (report, decision) => {

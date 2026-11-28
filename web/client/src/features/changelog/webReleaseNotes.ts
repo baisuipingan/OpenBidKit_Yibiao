@@ -6,6 +6,10 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.71-web',
+    changes: ['长时间的一致性审计可以继续等待处理结果，保留原有的任务取消与超时控制。'],
+  },
+  {
     version: '0.1.70-web',
     changes: ['一致性审计保存每批成功结果，继续时复用已完成的批次。遇到流式响应格式异常时，会用普通请求重试一次。'],
   },
