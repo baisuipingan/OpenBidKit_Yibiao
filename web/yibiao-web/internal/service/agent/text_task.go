@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -37,6 +38,8 @@ type TextTaskSpec struct {
 	Temperature *float64
 	// MaxTokens 输出上限
 	MaxTokens int
+	// RetryWithoutStreaming retries one malformed or incomplete stream as a normal response.
+	RetryWithoutStreaming bool
 }
 
 type TextMessage struct {
@@ -100,9 +103,18 @@ func (s *Service) RunTextTask(ctx context.Context, spec TextTaskSpec) (*TextTask
 		zero := 0.0
 		temperature = &zero
 	}
-	reply, err := RequestTextCompletion(reqCtx, &http.Client{Timeout: timeout}, spec.TenantID, spec.Provider, spec.Model, messages, TextCompletionOptions{
-		Temperature: temperature, MaxTokens: spec.MaxTokens,
-	})
+	client := &http.Client{Timeout: timeout}
+	options := TextCompletionOptions{Temperature: temperature, MaxTokens: spec.MaxTokens}
+	reply, err := RequestTextCompletion(reqCtx, client, spec.TenantID, spec.Provider, spec.Model, messages, options)
+	var streamErr textStreamError
+	if spec.RetryWithoutStreaming && reqCtx.Err() == nil && errors.As(err, &streamErr) {
+		model := spec.Model
+		model.RequestMode = "normal"
+		reply, err = RequestTextCompletion(reqCtx, client, spec.TenantID, spec.Provider, model, messages, options)
+		if err != nil {
+			return nil, fmt.Errorf("%v，已用普通请求重试一次：%w", streamErr, err)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

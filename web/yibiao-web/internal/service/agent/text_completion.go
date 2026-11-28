@@ -68,6 +68,10 @@ type chatReply struct {
 	Error *struct{ Message string }
 }
 
+type textStreamError string
+
+func (e textStreamError) Error() string { return string(e) }
+
 // RequestTextCompletion sends a direct OpenAI-compatible request and accumulates streamed text.
 func RequestTextCompletion(ctx context.Context, client *http.Client, tenantID string, provider Provider, cfg ModelConfig, messages any, opts TextCompletionOptions) (TextCompletion, error) {
 	if provider.BaseURL == "" || provider.APIKey == "" || provider.Model == "" {
@@ -171,32 +175,26 @@ func readTextCompletionStream(input io.Reader) (TextCompletion, error) {
 	handle := func() (bool, error) {
 		data := event.String()
 		event.Reset()
-		if data == "" {
+		if strings.TrimSpace(data) == "" {
 			return false, nil
 		}
-		if data == "[DONE]" {
-			finished = true
-			return true, nil
-		}
-		var reply chatReply
-		if err := json.Unmarshal([]byte(data), &reply); err != nil {
-			return false, errors.New("模型事件流格式异常")
-		}
-		if reply.Error != nil && reply.Error.Message != "" {
-			return false, fmt.Errorf("模型返回错误: %s", truncateStr(reply.Error.Message, 300))
-		}
-		if reply.Usage.PromptTokens != 0 || reply.Usage.CompletionTokens != 0 || reply.Usage.PromptDetails.CachedTokens != 0 {
-			result.PromptTokens, result.CompletionTokens = reply.Usage.PromptTokens, reply.Usage.CompletionTokens
-			result.CachedTokens = reply.Usage.PromptDetails.CachedTokens
-		}
-		for _, choice := range reply.Choices {
-			if choice.Index == 0 {
-				receivedChoice = true
-				combined.WriteString(choice.Delta.Content)
-				finished = finished || choice.FinishReason != ""
+		return consumeTextEvent(data, func(reply chatReply) error {
+			if reply.Error != nil && reply.Error.Message != "" {
+				return fmt.Errorf("模型返回错误: %s", truncateStr(reply.Error.Message, 300))
 			}
-		}
-		return false, nil
+			if reply.Usage.PromptTokens != 0 || reply.Usage.CompletionTokens != 0 || reply.Usage.PromptDetails.CachedTokens != 0 {
+				result.PromptTokens, result.CompletionTokens = reply.Usage.PromptTokens, reply.Usage.CompletionTokens
+				result.CachedTokens = reply.Usage.PromptDetails.CachedTokens
+			}
+			for _, choice := range reply.Choices {
+				if choice.Index == 0 {
+					receivedChoice = true
+					combined.WriteString(choice.Delta.Content)
+					finished = finished || choice.FinishReason != ""
+				}
+			}
+			return nil
+		})
 	}
 	scanner := bufio.NewScanner(io.LimitReader(input, 64<<20))
 	scanner.Buffer(make([]byte, 64<<10), 4<<20)
@@ -208,6 +206,7 @@ func readTextCompletionStream(input io.Reader) (TextCompletion, error) {
 				return TextCompletion{}, err
 			}
 			if done {
+				finished = true
 				break
 			}
 			continue
@@ -218,21 +217,54 @@ func readTextCompletionStream(input io.Reader) (TextCompletion, error) {
 			}
 			event.WriteString(strings.TrimPrefix(data, " "))
 			if event.Len() > 4<<20 {
-				return TextCompletion{}, errors.New("模型事件过大")
+				return TextCompletion{}, textStreamError("模型事件过大")
 			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return TextCompletion{}, errors.New("无法读取模型事件流")
+		return TextCompletion{}, textStreamError("无法读取模型事件流")
 	}
-	if _, err := handle(); err != nil {
+	done, err := handle()
+	if err != nil {
 		return TextCompletion{}, err
 	}
-	if !receivedChoice || !finished {
-		return TextCompletion{}, errors.New("模型未返回完整事件流")
+	if !receivedChoice || !(finished || done) {
+		return TextCompletion{}, textStreamError("模型未返回完整事件流")
 	}
 	result.Content = combined.String()
 	return result, nil
+}
+
+func consumeTextEvent(data string, consume func(chatReply) error) (bool, error) {
+	if strings.TrimSpace(data) == "[DONE]" {
+		return true, nil
+	}
+	var reply chatReply
+	err := json.Unmarshal([]byte(data), &reply)
+	if err == nil {
+		return false, consume(reply)
+	}
+	var syntax *json.SyntaxError
+	if !errors.As(err, &syntax) || !strings.Contains(data, "\n") {
+		return false, textStreamError("模型事件流格式异常")
+	}
+
+	// Some compatible gateways omit the blank line between complete data events.
+	lines := strings.Split(data, "\n")
+	done := strings.TrimSpace(lines[len(lines)-1]) == "[DONE]"
+	if done {
+		lines = lines[:len(lines)-1]
+	}
+	for _, line := range lines {
+		var reply chatReply
+		if err := json.Unmarshal([]byte(line), &reply); err != nil {
+			return false, textStreamError("模型事件流格式异常")
+		}
+		if err := consume(reply); err != nil {
+			return false, err
+		}
+	}
+	return done, nil
 }
 
 var directTextRequests textRequestLimiter

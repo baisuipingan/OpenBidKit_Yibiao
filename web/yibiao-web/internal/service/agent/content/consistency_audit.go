@@ -27,7 +27,7 @@ type ConsistencyAuditOptions struct {
 	Sections   []Section
 	References []consistency.Section
 	Completed  map[string]string
-	Check      func(context.Context, []consistency.Section, func(int, int) error) (*consistency.Report, error)
+	Check      func(context.Context, []consistency.Section, func(int, int) error, consistency.BatchCheckpoint) (*consistency.Report, error)
 	// Repair returns JSON edits limited to exact text replacements for the current section.
 	Repair   func(context.Context, string) (string, error)
 	Progress func(ConsistencyAuditProgress) error
@@ -36,6 +36,7 @@ type ConsistencyAuditOptions struct {
 type auditCheckpoint struct {
 	SectionIDs []string
 	Report     *consistency.Report
+	Batches    map[string]*consistency.Report `json:",omitempty"`
 	Repairs    map[string]auditRepair
 	Remaining  []string
 	Complete   bool
@@ -95,6 +96,20 @@ func RunConsistencyAudit(ctx context.Context, directory string, opts Consistency
 	if checkpoint.Complete {
 		return publish(checkpoint.progress())
 	}
+	if checkpoint.Batches == nil {
+		checkpoint.Batches = make(map[string]*consistency.Report)
+	}
+	checkpointBatch := func(key string, check func() (*consistency.Report, error)) (*consistency.Report, error) {
+		if saved := checkpoint.Batches[key]; saved != nil {
+			return saved, nil
+		}
+		report, err := check()
+		if err != nil {
+			return nil, err
+		}
+		checkpoint.Batches[key] = report
+		return report, save()
+	}
 
 	if checkpoint.Report == nil {
 		progress := ConsistencyAuditProgress{Status: "extracting"}
@@ -104,7 +119,7 @@ func RunConsistencyAudit(ctx context.Context, directory string, opts Consistency
 		checkpoint.Report, err = opts.Check(ctx, append(slices.Clone(sections), opts.References...), func(done, total int) error {
 			progress.Completed, progress.Total = done, total
 			return publish(progress)
-		})
+		}, checkpointBatch)
 		if err != nil {
 			return err
 		}
@@ -147,7 +162,7 @@ func RunConsistencyAudit(ctx context.Context, directory string, opts Consistency
 		if err := publish(ConsistencyAuditProgress{Status: "running", Summary: "正在复核修复后的正文"}); err != nil {
 			return err
 		}
-		report, err = opts.Check(ctx, append(slices.Clone(sections), opts.References...), nil)
+		report, err = opts.Check(ctx, append(slices.Clone(sections), opts.References...), nil, checkpointBatch)
 		if err != nil {
 			return err
 		}
@@ -156,6 +171,7 @@ func RunConsistencyAudit(ctx context.Context, directory string, opts Consistency
 		checkpoint.Remaining = append(checkpoint.Remaining, issue.Description)
 	}
 	checkpoint.Complete = true
+	checkpoint.Batches = nil
 	if err := save(); err != nil {
 		return err
 	}

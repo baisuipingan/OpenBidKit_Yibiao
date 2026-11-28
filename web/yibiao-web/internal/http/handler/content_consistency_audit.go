@@ -46,15 +46,16 @@ func (h *Content) contentAuditStage(enabled bool, tenant, project, owner, facts 
 		runner := consistency.NewRunner(h.layout.agent, h.logger)
 		err := content.RunConsistencyAudit(ctx, directory, content.ConsistencyAuditOptions{
 			Sections: sections, References: references, Completed: snapshot.Completed,
-			Check: func(ctx context.Context, source []consistency.Section, onBatch func(int, int) error) (*consistency.Report, error) {
+			Check: func(ctx context.Context, source []consistency.Section, onBatch func(int, int) error, checkpointBatch consistency.BatchCheckpoint) (*consistency.Report, error) {
 				return runner.Check(ctx, consistency.Options{
 					TenantID: tenant, ProjectID: project, Sections: source, GlobalFacts: facts,
-					Provider: provider, Model: model, RequireComplete: true, OnBatch: onBatch,
+					Provider: provider, Model: model, RequireComplete: true, OnBatch: onBatch, CheckpointBatch: checkpointBatch,
 				})
 			},
 			Repair: func(ctx context.Context, prompt string) (string, error) {
 				reply, err := h.layout.agent.RunTextTask(ctx, agent.TextTaskSpec{
 					TenantID: tenant, ProjectID: project, Provider: provider, Model: model, Prompt: prompt,
+					RetryWithoutStreaming: true,
 				})
 				if err != nil {
 					return "", err

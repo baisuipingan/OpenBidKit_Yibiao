@@ -6,6 +6,10 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.70-web',
+    changes: ['一致性审计保存每批成功结果，继续时复用已完成的批次。遇到流式响应格式异常时，会用普通请求重试一次。'],
+  },
+  {
     version: '0.1.69-web',
     changes: ['普通成员的使用说明精简为业务指引，开源许可可单独打开。'],
   },

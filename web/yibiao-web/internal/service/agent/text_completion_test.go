@@ -64,6 +64,77 @@ func TestTextCompletionKeepsSavedKeyOnEndpoint(t *testing.T) {
 	}
 }
 
+func TestTextCompletionStreamEventBoundaries(t *testing.T) {
+	const start = `{"choices":[{"index":0,"delta":{"content":"he"}}]}`
+	const finish = `{"choices":[{"index":0,"delta":{"content":"llo"},"finish_reason":"stop"}]}`
+	const usage = `{"usage":{"prompt_tokens":8,"completion_tokens":2}}`
+	tests := []struct {
+		name, stream string
+		wantError    bool
+	}{
+		{"adjacent events", "data: " + start + "\r\ndata: " + finish + "\r\ndata: " + usage + "\r\ndata: [DONE]", false},
+		{"multiline event", "data: {\ndata: " + start[1:] + "\n\ndata: " + finish + "\n\ndata: " + usage + "\n\n", false},
+		{"malformed event", "data: " + start + "\ndata: {bad}\ndata: " + finish + "\n\n", true},
+		{"truncated stream", "data: " + start + "\n\n", true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reply, err := readTextCompletionStream(strings.NewReader(test.stream))
+			if test.wantError {
+				var streamError textStreamError
+				if !errors.As(err, &streamError) || reply != (TextCompletion{}) {
+					t.Fatalf("reply = %+v, error = %v", reply, err)
+				}
+			} else if err != nil || reply != (TextCompletion{Content: "hello", PromptTokens: 8, CompletionTokens: 2}) {
+				t.Fatalf("reply = %+v, error = %v", reply, err)
+			}
+		})
+	}
+}
+
+func TestTextTaskRetriesOnlyStreamDecodeFailures(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		data  string
+		retry bool
+	}{
+		{"malformed", "{bad}", true},
+		{"upstream error", `{"error":{"message":"upstream error"}}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			modes := make(chan bool, 3)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Stream bool `json:"stream"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				modes <- request.Stream
+				if request.Stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "data: %s\n\n", test.data)
+					return
+				}
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"recovered"}}]}`)
+			}))
+			defer server.Close()
+			service := new(Service)
+			result, err := service.RunTextTask(t.Context(), TextTaskSpec{
+				Provider: Provider{BaseURL: server.URL, Model: "fixture", APIKey: "fixture-key"},
+				Model:    ModelConfig{RequestMode: "stream"}, Prompt: "fixture", RetryWithoutStreaming: true,
+			})
+			if test.retry {
+				if err != nil || result.Text != "recovered" || len(modes) != 2 || !<-modes || <-modes {
+					t.Fatalf("expected stream followed by normal retry, result = %+v, error = %v", result, err)
+				}
+			} else if err == nil || len(modes) != 1 || !<-modes {
+				t.Fatalf("expected surfaced provider error, got %v", err)
+			}
+		})
+	}
+}
+
 func TestTextHTTPErrorRedactsModelKey(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

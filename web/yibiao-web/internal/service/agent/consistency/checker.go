@@ -21,6 +21,7 @@ package consistency
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -117,6 +118,9 @@ type Section struct {
 	ReadOnly bool
 }
 
+// BatchCheckpoint reuses or records a report for the same model and batch input.
+type BatchCheckpoint func(key string, check func() (*Report, error)) (*Report, error)
+
 // Options 是检查参数。
 type Options struct {
 	TenantID  string
@@ -131,6 +135,7 @@ type Options struct {
 	MaxWordsPerBatch int
 	RequireComplete  bool
 	OnBatch          func(completed, total int) error
+	CheckpointBatch  BatchCheckpoint
 }
 
 // Runner 编排一致性检查。
@@ -255,22 +260,21 @@ func (r *Runner) Check(ctx context.Context, opts Options) (*Report, error) {
 func (r *Runner) checkBatch(ctx context.Context, opts Options, batch []Section, index, total int) (*Report, error) {
 	prompt := buildBatchPrompt(opts.GlobalFacts, batch, index, total)
 
-	// 用 Agent 的通用任务接口跑一次纯文本分析
-	// 注意：这里不需要工具，纯文本输入输出更稳定
-	result, err := r.agentSvc.RunTextTask(ctx, agent.TextTaskSpec{
-		TenantID:  opts.TenantID,
-		ProjectID: opts.ProjectID,
-		Provider:  opts.Provider,
-		Model:     opts.Model,
-		Prompt:    prompt,
-		// 一致性检查是分析任务，不需要工作区
-		Timeout: 10 * time.Minute,
-	})
-	if err != nil {
-		return nil, err
+	check := func() (*Report, error) {
+		result, err := r.agentSvc.RunTextTask(ctx, agent.TextTaskSpec{
+			TenantID: opts.TenantID, ProjectID: opts.ProjectID, Provider: opts.Provider, Model: opts.Model,
+			Prompt: prompt, Timeout: 10 * time.Minute, RetryWithoutStreaming: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return parseCheckResult(result.Text, batch)
 	}
-
-	return parseCheckResult(result.Text, batch)
+	if opts.CheckpointBatch == nil {
+		return check()
+	}
+	fingerprint := sha256.Sum256([]byte(opts.Provider.BaseURL + "\n" + opts.Provider.Model + "\n" + prompt))
+	return opts.CheckpointBatch(fmt.Sprintf("%x", fingerprint), check)
 }
 
 // splitBatches 按字数分批。
