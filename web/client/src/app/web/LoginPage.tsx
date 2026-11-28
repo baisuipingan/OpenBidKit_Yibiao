@@ -22,7 +22,7 @@ interface BootstrapInfo {
 }
 
 export default function LoginPage({ onSuccess }: LoginPageProps) {
-  const [email, setEmail] = useState('admin@local');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [tenantId, setTenantId] = useState(localStorage.getItem('yb_tenant_id') || '');
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);

@@ -6,7 +6,6 @@ import type { AppMenuItem, SectionId } from '../shared/types/navigation';
 import { isDemoAuthBypass, logoutWeb } from '../shared/bridge/web';
 import { useCanManageWorkspace } from '../shared/bridge/webSession';
 import { AppDialog, useNoticeToast, useToast } from '../shared/ui';
-import WebSourceLink from '../shared/ui/WebSourceLink';
 import ProjectSwitcher from './ProjectSwitcher';
 import logoUrl from '../../assets/icon_256.png';
 
@@ -179,9 +178,7 @@ function Sidebar({ activeSection, developerMode, onSectionChange }: SidebarProps
             <p>项目文件存放在部署服务器上。遇到问题请联系工作台管理员。</p>
           </section>
           {web && !canManageWorkspace && <section>
-            <h4>开源许可</h4>
-            <p>标书工作台按 AGPL-3.0 发布，源码包包含许可证与作者归属说明。</p>
-            <WebSourceLink />
+            <p><a href="?window=license" target="_blank" rel="noopener noreferrer">开源许可</a></p>
           </section>}
         </div>
       </AppDialog>

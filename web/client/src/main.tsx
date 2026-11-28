@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import AppProviders from './app/providers/AppProviders';
 import AuthGate from './app/web/AuthGate';
+import WebLicensePage from './app/web/WebLicensePage';
 import WorkspaceDatabaseGate from './app/WorkspaceDatabaseGate';
 import DeveloperTokenStatsWindow from './features/developer/pages/DeveloperTokenStatsWindow';
 import PiAgentMonitorWindow from './features/developer/pages/PiAgentMonitorWindow';
@@ -42,6 +43,10 @@ if (windowMode === 'dual-layer-pdf-worker') {
             <Workspace><WebAgentMonitorWindow /></Workspace>
           </AuthGate>
         ) : <PiAgentMonitorWindow />
+      ) : windowMode === 'license' && window.yibiao?.platform === 'web' ? (
+        <AuthGate>
+          <WebLicensePage />
+        </AuthGate>
       ) : (
         <AuthGate>
           <Workspace />

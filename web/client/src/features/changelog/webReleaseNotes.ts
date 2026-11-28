@@ -6,6 +6,14 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.69-web',
+    changes: ['普通成员的使用说明精简为业务指引，开源许可可单独打开。'],
+  },
+  {
+    version: '0.1.68-web',
+    changes: ['登录页的邮箱输入框默认留空。'],
+  },
+  {
     version: '0.1.67-web',
     changes: [
       '所有者和管理员可以查看并修改工作区设置，普通成员使用工作区配置的模型完成投标业务。',
