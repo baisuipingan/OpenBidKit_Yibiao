@@ -74,3 +74,16 @@ func (h *Content) contentPlanningObserver(tenant, project, owner string) func(co
 		return nil
 	}
 }
+
+func (h *Content) contentRestorationObserver(tenant, project, owner string) func(context.Context, string, bool) error {
+	return func(ctx context.Context, taskID string, complete bool) error {
+		task, err := h.planSvc.PersistContentRestorationProgress(ctx, tenant, project, taskID, complete)
+		if err != nil {
+			return err
+		}
+		h.publishContentTask(tenant, owner, project, map[string]any{
+			"task": task, "technicalPlanPatch": map[string]any{"contentGenerationTask": task},
+		})
+		return nil
+	}
+}

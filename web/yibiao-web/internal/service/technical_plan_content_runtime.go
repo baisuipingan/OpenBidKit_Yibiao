@@ -422,6 +422,14 @@ func (s *TechnicalPlanService) PersistContentGenerationFailed(
 	ctx context.Context,
 	tenantID, projectID, taskID, message string,
 ) error {
+	return s.persistContentGenerationFailed(ctx, tenantID, projectID, taskID, message, "")
+}
+
+func (s *TechnicalPlanService) PersistContentSaveFailed(ctx context.Context, tenantID, projectID, taskID, message string) error {
+	return s.persistContentGenerationFailed(ctx, tenantID, projectID, taskID, message, "saving")
+}
+
+func (s *TechnicalPlanService) persistContentGenerationFailed(ctx context.Context, tenantID, projectID, taskID, message, phase string) error {
 	tid, pid, err := s.resolve(tenantID, projectID)
 	if err != nil {
 		return err
@@ -451,14 +459,19 @@ func (s *TechnicalPlanService) PersistContentGenerationFailed(
 UPDATE technical_plan_meta
 SET extra = extra || $3::jsonb || jsonb_build_object('contentGenerationTask',
   CASE WHEN extra #>> '{contentGenerationTask,task_id}' = $3::jsonb #>> '{contentGenerationTask,task_id}'
-       AND (extra #>> '{contentGenerationTask,layout_enabled}' = 'true'
+       AND (extra #> '{contentGenerationTask,stats}' IS NOT NULL OR $4::text <> ''
+            OR extra #>> '{contentGenerationTask,layout_enabled}' = 'true'
             OR extra #> '{contentGenerationTask,target}' IS NOT NULL OR extra #> '{contentGenerationTask,image_plan}' IS NOT NULL
             OR extra #> '{contentGenerationTask,word_range}' IS NOT NULL
             OR extra #> '{contentGenerationTask,postprocessing}' IS NOT NULL)
     THEN ((extra->'contentGenerationTask') - ARRAY['error', 'progress_detail']::text[]) ||
         ($3::jsonb->'contentGenerationTask') ||
         jsonb_build_object('logs', COALESCE(extra #> '{contentGenerationTask,logs}', '[]'::jsonb) ||
-          ($3::jsonb #> '{contentGenerationTask,logs}'))
+          ($3::jsonb #> '{contentGenerationTask,logs}')) ||
+        CASE WHEN $4::text <> '' THEN jsonb_build_object('stats',
+          COALESCE(extra #> '{contentGenerationTask,stats}', '{}'::jsonb) ||
+          jsonb_build_object('content', COALESCE(extra #> '{contentGenerationTask,stats,content}', '{}'::jsonb) ||
+            jsonb_build_object('phase', $4::text))) ELSE '{}'::jsonb END
     ELSE $3::jsonb->'contentGenerationTask' END) ||
   CASE WHEN extra #>> '{contentGenerationTask,task_id}' = $3::jsonb #>> '{contentGenerationTask,task_id}'
              AND extra #> '{contentGenerationTask,target}' IS NOT NULL
@@ -474,7 +487,7 @@ SET extra = extra || $3::jsonb || jsonb_build_object('contentGenerationTask',
   updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2
   AND COALESCE(extra #>> '{contentGenerationTask,task_id}', extra #>> '{contentGenerationTask,taskId}',
-      $3::jsonb #>> '{contentGenerationTask,task_id}') = $3::jsonb #>> '{contentGenerationTask,task_id}'`, tid, pid, raw)
+      $3::jsonb #>> '{contentGenerationTask,task_id}') = $3::jsonb #>> '{contentGenerationTask,task_id}'`, tid, pid, raw, phase)
 	return err
 }
 

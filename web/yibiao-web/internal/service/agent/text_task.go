@@ -38,9 +38,14 @@ type TextTaskSpec struct {
 	Temperature *float64
 	// MaxTokens 输出上限
 	MaxTokens int
-	// RetryWithoutStreaming retries one malformed or incomplete stream as a normal response.
+	// RetryWithoutStreaming retries a recoverable stream failure or empty answer once as a normal response.
 	RetryWithoutStreaming bool
 }
+
+// ErrTextTaskRetryExhausted identifies a text request that can be retried with less input.
+var ErrTextTaskRetryExhausted = errors.New("模型响应重试未成功")
+
+var errEmptyTextCompletion = errors.New("模型没有返回正文")
 
 type TextMessage struct {
 	Role    string `json:"role"`
@@ -105,14 +110,38 @@ func (s *Service) RunTextTask(ctx context.Context, spec TextTaskSpec) (*TextTask
 	}
 	client := &http.Client{Timeout: timeout}
 	options := TextCompletionOptions{Temperature: temperature, MaxTokens: spec.MaxTokens}
-	reply, err := RequestTextCompletion(reqCtx, client, spec.TenantID, spec.Provider, spec.Model, messages, options)
-	var streamErr textStreamError
-	if spec.RetryWithoutStreaming && reqCtx.Err() == nil && errors.As(err, &streamErr) {
+	initialCtx := reqCtx
+	cancelInitial := func() {}
+	if spec.RetryWithoutStreaming && spec.Model.RequestMode == "stream" {
+		// A stalled stream must leave time for the ordinary request.
+		initialCtx, cancelInitial = context.WithTimeout(reqCtx, timeout/2)
+	}
+	reply, err := RequestTextCompletion(initialCtx, client, spec.TenantID, spec.Provider, spec.Model, messages, options)
+	initialTimedOut := err != nil && initialCtx.Err() == context.DeadlineExceeded
+	cancelInitial()
+	emptyReply := errors.Is(err, errEmptyTextCompletion) || (err == nil && strings.TrimSpace(reply.Content) == "")
+	failedStream := spec.Model.RequestMode == "stream" && (initialTimedOut || canRetryTextStream(err))
+	if spec.RetryWithoutStreaming && reqCtx.Err() == nil && (emptyReply || failedStream) {
+		firstErr := err
+		if initialTimedOut {
+			firstErr = errors.New("模型流式请求超时")
+		} else if firstErr == nil {
+			firstErr = errEmptyTextCompletion
+		}
 		model := spec.Model
 		model.RequestMode = "normal"
 		reply, err = RequestTextCompletion(reqCtx, client, spec.TenantID, spec.Provider, model, messages, options)
+		if err == nil && strings.TrimSpace(reply.Content) == "" {
+			err = errEmptyTextCompletion
+		}
 		if err != nil {
-			return nil, fmt.Errorf("%v，已用普通请求重试一次：%w", streamErr, err)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if reqCtx.Err() == context.DeadlineExceeded || errors.Is(err, errEmptyTextCompletion) || canRetryTextStream(err) {
+				err = fmt.Errorf("%w: %w", ErrTextTaskRetryExhausted, err)
+			}
+			return nil, fmt.Errorf("%v，已用普通请求重试一次：%w", firstErr, err)
 		}
 	}
 	if err != nil {

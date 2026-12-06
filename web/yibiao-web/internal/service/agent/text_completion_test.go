@@ -92,14 +92,26 @@ func TestTextCompletionStreamEventBoundaries(t *testing.T) {
 	}
 }
 
-func TestTextTaskRetriesOnlyStreamDecodeFailures(t *testing.T) {
+func TestTextTaskRetriesOnlyRecoverableStreamFailures(t *testing.T) {
 	for _, test := range []struct {
-		name  string
-		data  string
-		retry bool
+		name       string
+		data       string
+		httpStatus int
+		retry      bool
 	}{
-		{"malformed", "{bad}", true},
-		{"upstream error", `{"error":{"message":"upstream error"}}`, false},
+		{"malformed", "{bad}", 0, true},
+		{"HTTP/2 stream reset", `{"error":{"code":"upstream_http2_stream_error","message":"Upstream HTTP/2 stream failed"}}`, 0, true},
+		{"HTTP/2 stream error before response", `{"error":{"code":"upstream_http2_stream_error","message":"Upstream HTTP/2 stream failed"}}`, http.StatusBadGateway, true},
+		{"temporary upstream outage", `{"error":{"type":"upstream_error","message":"Upstream service temporarily unavailable"}}`, 0, true},
+		{"empty final answer", `{"choices":[{"index":0,"delta":{"reasoning_content":"analysis without final answer","content":" "},"finish_reason":"stop"}]}`, 0, true},
+		{"temporary outage before response", `{"error":{"type":"upstream_error","message":"Upstream service temporarily unavailable"}}`, http.StatusBadGateway, true},
+		{"upstream overloaded", `{"error":{"type":"upstream_error","message":"Upstream service overloaded, please retry later"}}`, http.StatusServiceUnavailable, true},
+		{"upstream authentication failure", `{"error":{"type":"upstream_error","message":"Upstream authentication failed, please contact administrator"}}`, http.StatusBadGateway, false},
+		{"upstream error", `{"error":{"message":"upstream error"}}`, 0, false},
+		{"numeric provider error", `{"error":{"code":429,"message":"limit exceeded"}}`, 0, false},
+		{"unauthenticated", `{"error":{"code":"invalid_api_key","message":"invalid key"}}`, http.StatusUnauthorized, false},
+		{"unclassified bad gateway", `{"error":{"message":"upstream error"}}`, http.StatusBadGateway, false},
+		{"oversized frame", strings.Repeat("x", 4<<20), 0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			modes := make(chan bool, 3)
@@ -112,6 +124,12 @@ func TestTextTaskRetriesOnlyStreamDecodeFailures(t *testing.T) {
 				}
 				modes <- request.Stream
 				if request.Stream {
+					if test.httpStatus != 0 {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(test.httpStatus)
+						fmt.Fprint(w, test.data)
+						return
+					}
 					w.Header().Set("Content-Type", "text/event-stream")
 					fmt.Fprintf(w, "data: %s\n\n", test.data)
 					return
@@ -132,6 +150,36 @@ func TestTextTaskRetriesOnlyStreamDecodeFailures(t *testing.T) {
 				t.Fatalf("expected surfaced provider error, got %v", err)
 			}
 		})
+	}
+}
+
+func TestTextTaskReservesTimeForFallbackAfterStalledStream(t *testing.T) {
+	modes := make(chan bool, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Stream bool }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode model request: %v", err)
+			return
+		}
+		modes <- request.Stream
+		if request.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, ": keep-alive\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"[]"}}]}`)
+	}))
+	defer server.Close()
+
+	result, err := new(Service).RunTextTask(t.Context(), TextTaskSpec{
+		Provider: Provider{BaseURL: server.URL, Model: "fixture", APIKey: "fixture-key"},
+		Model:    ModelConfig{RequestMode: "stream"}, Prompt: "proofreading fixture",
+		Timeout: 400 * time.Millisecond, RetryWithoutStreaming: true,
+	})
+	if err != nil || result.Text != "[]" || len(modes) != 2 || !<-modes || <-modes {
+		t.Fatalf("expected stream followed by normal retry, result = %+v, error = %v", result, err)
 	}
 }
 

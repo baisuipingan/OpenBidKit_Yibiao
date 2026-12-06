@@ -66,12 +66,12 @@ func TestConsistencyAuditResumesCompletedBatches(t *testing.T) {
 		firstFailure := len(calls) < 3 && id == "b"
 		calls = append(calls, fmt.Sprintf("%s:%t", id, request.Stream))
 		mu.Unlock()
+		if request.Stream && (firstFailure || id == "c") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"error\":{\"type\":\"upstream_error\",\"code\":\"upstream_http2_stream_error\",\"message\":\"Upstream HTTP/2 stream failed\"}}\n\n")
+			return
+		}
 		if firstFailure {
-			if request.Stream {
-				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, "data: {bad}\n\n")
-				return
-			}
 			http.Error(w, "fixture unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -111,7 +111,7 @@ func TestConsistencyAuditResumesCompletedBatches(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if want := []string{"a:true", "b:true", "b:false", "b:true", "c:true"}; !reflect.DeepEqual(calls, want) {
+	if want := []string{"a:true", "b:true", "b:false", "b:true", "c:true", "c:false"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("model calls = %v, want %v", calls, want)
 	}
 }

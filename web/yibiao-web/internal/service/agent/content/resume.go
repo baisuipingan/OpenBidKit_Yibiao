@@ -12,6 +12,8 @@ import (
 	"github.com/patrick/yibiao-web/internal/service/storage"
 )
 
+const finalizationReadyFile = ".content-finalization-ready"
+
 // ResumeScan 是从旧工作区扫描出的恢复信息。
 type ResumeScan struct {
 	// TaskID 旧任务 ID
@@ -20,6 +22,7 @@ type ResumeScan struct {
 	WorkspaceDir           string
 	BodyFormat             BodyFormat
 	OriginalPlanHash       string
+	FinalizationReady      bool
 	RestorationOutlineHash string
 	Restoration            *OriginalRestorationStats
 	originalRestoration    *validatedOriginalRestoration
@@ -79,7 +82,11 @@ func (r *Runner) ScanResumeState(workspaceDir string) (*ResumeScan, error) {
 		SectionFiles:     make(map[string]string),
 		Completed:        make(map[string]bool),
 		CompletedFiles:   make(map[string]string),
-		TotalWords:       manifest.TotalWords,
+	}
+	if _, err := root.Stat(finalizationReadyFile); err == nil {
+		scan.FinalizationReady = true
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("读取正文保存进度失败：%w", err)
 	}
 
 	if manifest.UpdatedAt != "" {
@@ -122,6 +129,7 @@ func (r *Runner) ScanResumeState(workspaceDir string) (*ResumeScan, error) {
 				(!scan.requireOriginalImages || verifyOriginalImagesInSection(item.NodeID, body.Content, scan.originalRestoration) == nil) {
 				scan.Completed[item.NodeID] = true
 				scan.CompletedFiles[item.NodeID] = item.File
+				scan.TotalWords += body.Words
 				continue
 			}
 		}

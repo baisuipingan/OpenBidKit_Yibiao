@@ -438,7 +438,8 @@ function ContentEditPage({
   const exportRepairCompleted = task?.status === 'success' && exportRepairing;
   const retryingWordConversion = taskFailed && ['sections-completed', 'word-converting'].includes(contentStats?.phase || '');
   const retryingConsistency = taskFailed && contentStats?.phase === 'auditing';
-  const retryingGeneration = taskFailed && (contentStats?.phase === 'generating' || (isWebRuntime && contentStats?.phase === 'planning')
+  const retryingSave = isWebRuntime && taskFailed && contentStats?.phase === 'saving';
+  const retryingGeneration = taskFailed && (contentStats?.phase === 'generating' || (isWebRuntime && (contentStats?.phase === 'planning' || contentStats?.phase === 'restoring'))
     || (isWebRuntime && task.type === 'content-generation' && !contentStats?.phase));
   const targetedGeneration = Boolean(task?.target?.nodeIds?.length || contentGenerationRuntime?.target_item_id);
   const retryingSectionModification = retryingGeneration && targetedGeneration;
@@ -676,6 +677,8 @@ function ContentEditPage({
       ? '暂停'
       : paused
         ? '继续'
+        : retryingSave
+          ? '重试保存正文'
         : retryingExportRepair
           ? '重试导出修复'
         : retryingSectionModification
@@ -821,9 +824,9 @@ function ContentEditPage({
 
   // 失败重试续接原正文会话及后处理阶段，转换失败则只续转 Word。
   const retryFailedSections = async () => {
-    if (taskBlocksGeneration || (!retryingWordConversion && !retryingConsistency && !retryingSectionModification && !retryingBodyGeneration && !retryingTableCleanup && !retryingLayoutCheck && !retryingWordRepair && !retryingBusinessFill && !retryingExportRepair)) return;
+    if (taskBlocksGeneration || (!retryingSave && !retryingWordConversion && !retryingConsistency && !retryingSectionModification && !retryingBodyGeneration && !retryingTableCleanup && !retryingLayoutCheck && !retryingWordRepair && !retryingBusinessFill && !retryingExportRepair)) return;
     try {
-      if (isWebRuntime && (retryingGeneration || retryingConsistency || retryingTableCleanup || retryingLayoutCheck || retryingWordRepair || retryingBusinessFill)) {
+      if (isWebRuntime && (retryingSave || retryingGeneration || retryingConsistency || retryingTableCleanup || retryingLayoutCheck || retryingWordRepair || retryingBusinessFill)) {
         if (!task?.task_id) throw new Error('找不到需要重试的正文任务');
         const result = await window.yibiao.tasks.resumeContentGeneration({ taskId: task.task_id });
         if (result.resumed === false) {
@@ -834,7 +837,9 @@ function ContentEditPage({
         await window.yibiao?.tasks.startContentGeneration({ retryFailedSections: true });
       }
       trackConfigUsage({ content_generation_action: 'retry_failed_sections' });
-      showToast(retryingExportRepair
+      showToast(retryingSave
+        ? '正文保存重试已启动'
+        : retryingExportRepair
         ? '导出修复已从原会话继续'
         : retryingWordRepair
         ? '字数校正已从原进度继续'
@@ -856,7 +861,7 @@ function ContentEditPage({
       void resumeGeneration();
       return;
     }
-    if (retryingWordConversion || retryingConsistency || retryingSectionModification || retryingBodyGeneration || retryingTableCleanup || retryingLayoutCheck || retryingWordRepair || retryingBusinessFill || retryingExportRepair) {
+    if (retryingSave || retryingWordConversion || retryingConsistency || retryingSectionModification || retryingBodyGeneration || retryingTableCleanup || retryingLayoutCheck || retryingWordRepair || retryingBusinessFill || retryingExportRepair) {
       void retryFailedSections();
       return;
     }

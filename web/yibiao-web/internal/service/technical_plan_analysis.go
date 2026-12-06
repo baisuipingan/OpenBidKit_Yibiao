@@ -621,8 +621,8 @@ func (s *TechnicalPlanService) syncContentFromArtifacts(ctx context.Context, ten
 	}
 	// 同步更新 contentGenerationTask / sections，否则 load-state 会一直卡在 running + 空正文。
 	sections, n, buildErr := s.BuildContentSectionsFromNodes(ctx, tenantID, projectID)
-	if buildErr != nil && log != nil {
-		log.Warn("构造正文小节状态失败", slog.String("error", buildErr.Error()))
+	if buildErr != nil {
+		return written, fmt.Errorf("构造正文小节状态失败：%w", buildErr)
 	}
 	for id, result := range results {
 		if section, _ := sections[id].(map[string]any); section["status"] == "pending" && result.(map[string]any)["status"] == "error" {
@@ -630,13 +630,9 @@ func (s *TechnicalPlanService) syncContentFromArtifacts(ctx context.Context, ten
 		}
 	}
 	if written > 0 {
-		if persistErr := s.PersistContentGenerationSuccess(ctx, tenantID, projectID, taskID, sections, written); persistErr != nil && log != nil {
-			log.Warn("写入正文成功状态失败", slog.String("error", persistErr.Error()))
-		}
+		return written, s.PersistContentGenerationSuccess(ctx, tenantID, projectID, taskID, sections, written)
 	} else if n == 0 {
-		if persistErr := s.PersistContentGenerationFailed(ctx, tenantID, projectID, taskID, "正文生成失败：未得到有效章节"); persistErr != nil && log != nil {
-			log.Warn("写入正文失败状态失败", slog.String("error", persistErr.Error()))
-		}
+		return written, s.PersistContentGenerationFailed(ctx, tenantID, projectID, taskID, "正文生成失败：未得到有效章节")
 	}
 
 	return written, nil

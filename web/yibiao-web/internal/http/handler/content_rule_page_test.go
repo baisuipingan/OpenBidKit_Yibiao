@@ -282,14 +282,16 @@ WHERE tenant_id=$1 AND project_id=$2`, tenant, project, scoringJSON); err != nil
 	body.SetBusinessWord(client)
 	body.SetActiveTracker(tasks)
 	body.SetTaskRunLister(runSvc)
-	runner.SetOnContentDone(func(ctx context.Context, tenant, project, contentID string, ok bool, _ *contentrun.OriginalRestorationStats) {
+	runner.SetOnContentDone(func(ctx context.Context, tenant, project, contentID string, agentErr, saveErr error, _ *contentrun.OriginalRestorationStats) (func(), error) {
 		written, err := plan.SyncContentFromArtifacts(ctx, tenant, project, contentID, assets, logger)
-		if !ok || err != nil || written != 1 {
-			t.Errorf("technical generation output: %d %v %v", written, ok, err)
+		if agentErr != nil || saveErr != nil || err != nil || written != 1 {
+			t.Errorf("technical generation output: %d %v %v %v", written, agentErr, saveErr, err)
 		}
-		if state, err := plan.LoadState(ctx, tenant, project); err == nil {
-			body.publishRulePageParentState(bidScopeKey{tenant, project}, "", state)
-		}
+		return func() {
+			if state, err := plan.LoadState(t.Context(), tenant, project); err == nil {
+				body.publishRulePageParentState(bidScopeKey{tenant, project}, "", state)
+			}
+		}, err
 	})
 	e := echo.New()
 	e.HTTPErrorHandler = httpx.ErrorHandler

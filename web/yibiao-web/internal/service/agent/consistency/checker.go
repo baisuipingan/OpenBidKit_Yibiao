@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -107,6 +108,8 @@ type Report struct {
 	DurationMs int64 `json:"durationMs"`
 	// Note 补充说明（如正文过长被截断）
 	Note string `json:"note,omitempty"`
+	// RetryBatchWords records a split decision in a batch checkpoint.
+	RetryBatchWords int `json:"retryBatchWords,omitempty"`
 }
 
 // Section 是待检查的正文小节。
@@ -174,43 +177,76 @@ func (r *Runner) Check(ctx context.Context, opts Options) (*Report, error) {
 		slog.Int("max_words_per_batch", maxWords),
 	)
 
+	type pendingBatch struct {
+		sections  []Section
+		number    int
+		wordLimit int
+	}
+	queue := make([]pendingBatch, 0, len(batches))
+	for i, batch := range batches {
+		queue = append(queue, pendingBatch{sections: batch, number: i + 1, wordLimit: maxWords})
+	}
 	var (
 		allFacts   []Fact
 		allIssues  []Issue
 		totalWords int
 		notes      []string
+		completed  int
+		total      = len(batches)
 	)
 
-	for i, batch := range batches {
+	for len(queue) > 0 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result, err := r.checkBatch(ctx, opts, batch, i+1, len(batches))
+		batch := queue[0]
+		queue = queue[1:]
+		result, err := r.checkBatch(ctx, opts, batch.sections, batch.number, len(batches), batch.wordLimit)
 		if err != nil {
 			if opts.RequireComplete {
-				return nil, fmt.Errorf("一致性审计第 %d/%d 批失败：%w", i+1, len(batches), err)
+				return nil, fmt.Errorf("一致性审计第 %d/%d 批失败：%w", completed+1, total, err)
 			}
 			r.log.Warn("批次检查失败，跳过",
-				slog.Int("batch", i+1),
+				slog.Int("batch", batch.number),
 				slog.String("error", err.Error()),
 			)
-			notes = append(notes, fmt.Sprintf("第 %d 批检查失败：%s", i+1, err.Error()))
+			notes = append(notes, fmt.Sprintf("第 %d 批检查失败：%s", batch.number, err.Error()))
+			completed++
+			continue
+		}
+		if result.RetryBatchWords > 0 {
+			if len(batch.sections) < 2 || result.RetryBatchWords >= batch.wordLimit {
+				return nil, fmt.Errorf("一致性审计第 %d/%d 批的拆分断点无效", completed+1, total)
+			}
+			children := smallerAuditBatches(batch.sections, result.RetryBatchWords)
+			retry := make([]pendingBatch, 0, len(children)+len(queue))
+			for _, child := range children {
+				retry = append(retry, pendingBatch{sections: child, number: batch.number, wordLimit: result.RetryBatchWords})
+			}
+			queue = append(retry, queue...)
+			total += len(children) - 1
+			if opts.OnBatch != nil {
+				if err := opts.OnBatch(completed, total); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		allFacts = append(allFacts, result.Facts...)
 		allIssues = append(allIssues, result.Issues...)
-		for _, s := range batch {
-			totalWords += countWords(s.Content)
+		for _, section := range batch.sections {
+			totalWords += countWords(section.Content)
 		}
+		completed++
 		if opts.OnBatch != nil {
-			if err := opts.OnBatch(i+1, len(batches)); err != nil {
+			if err := opts.OnBatch(completed, total); err != nil {
 				return nil, err
 			}
 		}
 	}
 
 	// 跨批矛盾：同一主体不同批取值不同
-	if len(batches) > 1 {
+	if total > 1 {
 		readOnly := make(map[string]bool)
 		for _, section := range opts.Sections {
 			if section.ReadOnly {
@@ -257,7 +293,7 @@ func (r *Runner) Check(ctx context.Context, opts Options) (*Report, error) {
 }
 
 // checkBatch 检查一批小节。
-func (r *Runner) checkBatch(ctx context.Context, opts Options, batch []Section, index, total int) (*Report, error) {
+func (r *Runner) checkBatch(ctx context.Context, opts Options, batch []Section, index, total, wordLimit int) (*Report, error) {
 	prompt := buildBatchPrompt(opts.GlobalFacts, batch, index, total)
 
 	check := func() (*Report, error) {
@@ -265,16 +301,36 @@ func (r *Runner) checkBatch(ctx context.Context, opts Options, batch []Section, 
 			TenantID: opts.TenantID, ProjectID: opts.ProjectID, Provider: opts.Provider, Model: opts.Model,
 			Prompt: prompt, Timeout: 10 * time.Minute, RetryWithoutStreaming: true,
 		})
-		if err != nil {
-			return nil, err
+		if err == nil {
+			return parseCheckResult(result.Text, batch)
 		}
-		return parseCheckResult(result.Text, batch)
+		const minimum = 3000
+		const maximum = 12000
+		if opts.RequireComplete && len(batch) > 1 && wordLimit > minimum && ctx.Err() == nil &&
+			errors.Is(err, agent.ErrTextTaskRetryExhausted) {
+			childLimit := max(minimum, min(maximum, wordLimit/2))
+			r.log.Warn("一致性审计批次响应失败，缩小批次重试",
+				"batch", index, "sections", len(batch), "word_limit", childLimit, "error", err)
+			return &Report{RetryBatchWords: childLimit}, nil
+		}
+		return nil, err
 	}
 	if opts.CheckpointBatch == nil {
 		return check()
 	}
 	fingerprint := sha256.Sum256([]byte(opts.Provider.BaseURL + "\n" + opts.Provider.Model + "\n" + prompt))
-	return opts.CheckpointBatch(fmt.Sprintf("%x", fingerprint), check)
+	key := fmt.Sprintf("%x", fingerprint)
+	// Successful reports and retry plans use the same content fingerprint.
+	return opts.CheckpointBatch(key, check)
+}
+
+func smallerAuditBatches(batch []Section, wordLimit int) [][]Section {
+	child := splitBatches(batch, wordLimit)
+	if len(child) == 1 {
+		middle := len(batch) / 2
+		child = [][]Section{batch[:middle], batch[middle:]}
+	}
+	return child
 }
 
 // splitBatches 按字数分批。

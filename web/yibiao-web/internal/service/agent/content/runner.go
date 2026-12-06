@@ -5,6 +5,7 @@ package content
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -94,7 +95,7 @@ type SectionState struct {
 // Runner 编排正文生成。
 type Runner struct {
 	// onContentDone 正文产物入库后的回调（用于写进节点正文）。
-	onContentDone func(ctx context.Context, tenantID, projectID, taskID string, succeeded bool, restoration *OriginalRestorationStats)
+	onContentDone func(ctx context.Context, tenantID, projectID, taskID string, agentFailure, saveFailure error, restoration *OriginalRestorationStats) (publish func(), err error)
 
 	agentSvc  *agent.Service
 	artifacts *artifact.Service
@@ -139,8 +140,9 @@ type StartOptions struct {
 	// 不依赖 sidecar 会话（重启后已失效），只看磁盘上的 manifest。
 	Resume *ResumeState
 
-	Planning   *PlanningOptions
-	OnPlanning func(context.Context, string, int, map[string]SectionPlanState, *imageplan.Plan, string) error
+	Planning    *PlanningOptions
+	OnPlanning  func(context.Context, string, int, map[string]SectionPlanState, *imageplan.Plan, string) error
+	OnRestoring func(context.Context, string, bool) error
 
 	OnEvent func(agent.TaskEvent)
 	// OnProgress 工作区小节进度回调（增量，可在整任务完成前多次触发）。
@@ -177,6 +179,7 @@ type ResumeState struct {
 	Completed map[string]bool
 	// CompletedCount 已完成数量（用于日志与进度显示）
 	CompletedCount int
+	FinalizeOnly   bool
 }
 
 // Start 启动正文生成任务。
@@ -270,7 +273,9 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 	}
 	stages := make([]agent.Stage, 0, 2)
 	validators := map[string]agent.StageValidator{}
+	preparers := make(map[string]agent.StagePreparer)
 	var restoration atomic.Pointer[validatedOriginalRestoration]
+	var restoring atomic.Bool
 	var filterProgress func([]SectionProgress) int
 	if hasOriginalImages {
 		filterProgress = func(items []SectionProgress) int {
@@ -308,20 +313,41 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			}
 		}
 		if restoration.Load() == nil && len(pending) > 0 {
+			restoring.Store(true)
+			prepareOriginalRestorationViews(prepareContent, opts.OriginalPlan)
 			stages = append(stages, agent.Stage{
 				ID: originalRestorationStage, Prompt: originalRestorationPrompt,
 				Tools:      []string{"read", "write", "edit", "grep", "ls", "find"},
 				OutputFile: originalRestorationResult, MaxRetries: 1,
 			})
+			if opts.OnRestoring != nil {
+				preparers[originalRestorationStage] = func(ctx context.Context, directory, _ string, _ *agent.StageAnswer) (agent.StagePreparation, error) {
+					if opts.Ready != nil {
+						select {
+						case <-opts.Ready:
+						case <-ctx.Done():
+							return agent.StagePreparation{}, ctx.Err()
+						}
+					}
+					return agent.StagePreparation{}, opts.OnRestoring(ctx, filepath.Base(directory), false)
+				}
+			}
 			validators[originalRestorationStage] = func(ctx context.Context, workspace string) error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 				saved, err := saveOriginalRestoration(workspace, opts.OriginalPlan, restorationSections, outlineHash)
-				if err == nil {
-					restoration.Store(saved)
+				if err != nil {
+					return err
 				}
-				return err
+				restoration.Store(saved)
+				if opts.OnRestoring != nil {
+					if err := opts.OnRestoring(ctx, filepath.Base(workspace), true); err != nil {
+						return err
+					}
+				}
+				restoring.Store(false)
+				return nil
 			}
 		}
 	}
@@ -350,17 +376,41 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			return opts.OnPaused(ctx, snapshot)
 		}
 	}
-	onComplete := func(cctx context.Context, workspaceDir, taskID string, succeeded bool) error {
+	finalize := func(cctx context.Context, workspaceDir, taskID string, agentFailure error) (func(), error) {
 		waitReady()
 		stopProgress()
+		succeeded := agentFailure == nil
 		var stats *OriginalRestorationStats
-		var materialFiles []string
+		finish := func(saveFailure error) (func(), error) {
+			var publish func()
+			if r.onContentDone != nil {
+				var err error
+				publish, err = r.onContentDone(cctx, opts.TenantID, opts.ProjectID, taskID, agentFailure, saveFailure, stats)
+				saveFailure = errors.Join(saveFailure, err)
+			}
+			if saveFailure != nil && succeeded {
+				saveFailure = fmt.Errorf("%w: %w", agent.ErrCommitDeferred, saveFailure)
+			}
+			return publish, saveFailure
+		}
 		include := []string{ManifestFile}
+		saved := restoration.Load()
+		if succeeded {
+			if err := os.WriteFile(filepath.Join(workspaceDir, finalizationReadyFile), nil, 0o600); err != nil {
+				return finish(fmt.Errorf("记录正文保存断点失败：%w", err))
+			}
+			files, err := contentFilesForSave(workspaceDir, opts.Sections, format, hasOriginalImages, saved)
+			if err != nil {
+				return finish(err)
+			}
+			include = append(include, files...)
+		}
+		var materialFiles []string
 		var assetNames map[string]string
 		scope := storage.Scope{TenantID: opts.TenantID, ProjectID: opts.ProjectID}
-		if !hasOriginalImages || succeeded {
+		if !succeeded && !hasOriginalImages {
 			include = append(include, SectionsDir+"/**")
-		} else if saved := restoration.Load(); saved != nil {
+		} else if !succeeded && saved != nil {
 			if err := VerifyOriginalImageAssets(cctx, r.artifacts, scope, opts.OriginalPlan); err == nil {
 				files, err := retainPartialOriginalImageSections(workspaceDir, opts.Sections, format, saved)
 				if err == nil {
@@ -373,15 +423,15 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 				r.log.Warn("生成失败后的原方案图片校验未通过", "task_id", taskID, "error", err)
 			}
 		}
-		if saved := restoration.Load(); saved != nil {
+		if saved != nil {
 			root, err := os.OpenRoot(workspaceDir)
 			if err != nil {
-				return err
+				return finish(err)
 			}
 			err = writeOriginalRestoration(root, saved)
 			root.Close()
 			if err != nil {
-				return fmt.Errorf("保存原方案还原产物失败：%w", err)
+				return finish(fmt.Errorf("保存原方案还原产物失败：%w", err))
 			}
 			materialFiles = append(materialFiles, restoredOriginalIndex)
 			if saved.OutlineHash != "" {
@@ -402,13 +452,24 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			Source:        "agent",
 		})
 		if err != nil {
-			return fmt.Errorf("提交正文产物失败: %w", err)
+			return finish(fmt.Errorf("提交正文产物失败：%w", err))
 		}
-		if stats != nil {
-			savedNames := make(map[string]bool, len(result.Assets))
-			for _, asset := range result.Assets {
-				savedNames[asset.Name] = true
+		savedNames := make(map[string]bool, len(result.Assets))
+		for _, asset := range result.Assets {
+			savedNames[asset.Name] = true
+		}
+		if succeeded {
+			for _, file := range include {
+				if !savedNames[file] {
+					for _, skip := range result.Skipped {
+						if skip.Path == file {
+							return finish(fmt.Errorf("保存正文文件 %s 失败：%s", file, skip.Reason))
+						}
+					}
+					return finish(fmt.Errorf("正文产物未完整保存，缺少 %s", file))
+				}
 			}
+		} else if stats != nil {
 			for _, name := range materialFiles {
 				if !savedNames[name] {
 					r.log.Warn("原方案还原产物未完整入库", "task_id", taskID, "file", name)
@@ -423,16 +484,10 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			slog.Int64("bytes", result.TotalBytes),
 		)
 
-		// 产物入库后写进节点正文，否则前端看不到生成的内容。
-		if r.onContentDone != nil {
-			r.onContentDone(cctx, opts.TenantID, opts.ProjectID, taskID, succeeded, stats)
-		}
-
-		return nil
+		return finish(nil)
 	}
 
 	const generateStageID = "generate-content"
-	preparers := make(map[string]agent.StagePreparer)
 	var planned atomic.Bool
 	planned.Store(true)
 	stages, prepareWriting, err := addContentPlanning(opts, pending, prepareContent, stages, validators, preparers, &planned)
@@ -517,6 +572,14 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			return phase.run(ctx, workspace, snapshot)
 		}
 	}
+	if opts.Resume != nil && opts.Resume.FinalizeOnly && len(pending) == 0 {
+		const saveStage = "save-content"
+		stages = []agent.Stage{{ID: saveStage, SkipPrompt: true}}
+		validators[saveStage] = func(ctx context.Context, directory string) error {
+			_, err := snapshotForPostprocess(ctx, directory)
+			return err
+		}
+	}
 	handle, err := r.agentSvc.StartTask(ctx, agent.TaskSpec{
 		TenantID:              opts.TenantID,
 		ProjectID:             opts.ProjectID,
@@ -536,7 +599,8 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		PrepareFiles:          map[string]string{"tender.md": opts.TenderMarkdownPath},
 		PrepareContent:        prepareContent,
 		ResumeFrom:            resumeSpec(opts.Resume),
-		OnComplete:            onComplete,
+		Finalize:              finalize,
+		FinishAfterCommit:     true,
 		OnPause:               onPause,
 	}, opts.OnEvent)
 	if err != nil {
@@ -548,7 +612,7 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 			waitReady()
 			progressMu.Lock()
 			defer progressMu.Unlock()
-			if !finished && planned.Load() {
+			if !finished && planned.Load() && !restoring.Load() {
 				opts.OnProgress(snapshot)
 			}
 		})
@@ -697,6 +761,43 @@ func readSectionFile(root *os.Root, st SectionState, format BodyFormat) (Normali
 	return body, err
 }
 
+func contentFilesForSave(workspaceDir string, sections []Section, format BodyFormat, hasOriginalImages bool, restoration *validatedOriginalRestoration) ([]string, error) {
+	root, err := os.OpenRoot(workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	manifest, err := readOriginalImageManifest(root, sections)
+	if err != nil {
+		return nil, err
+	}
+	format = manifest.sectionBodyFormat(format)
+	files := make([]string, 0, len(sections))
+	used := make(map[string]string, len(sections))
+	for _, item := range manifest.Generated {
+		status := normalizeSectionStatus(item.Status)
+		body, location, err := readSectionFileLocation(root, item, format)
+		if err != nil || strings.TrimSpace(body.Content) == "" || (status != "success" && status != "pending") {
+			return nil, fmt.Errorf("小节「%s」没有通过保存前的正文校验", item.Title)
+		}
+		file := filepath.ToSlash(filepath.Clean(location))
+		if !strings.HasPrefix(file, SectionsDir+"/") && (format != BodyFormatMarkdown || strings.Contains(file, "/") || !strings.EqualFold(filepath.Ext(file), ".md")) {
+			return nil, fmt.Errorf("小节「%s」的正文文件不在章节目录中", item.Title)
+		}
+		if other, exists := used[file]; exists {
+			return nil, fmt.Errorf("小节「%s」与「%s」使用了同一个正文文件", item.Title, other)
+		}
+		if hasOriginalImages {
+			if err := verifyOriginalImagesInSection(item.NodeID, body.Content, restoration); err != nil {
+				return nil, err
+			}
+		}
+		used[file] = item.Title
+		files = append(files, file)
+	}
+	return files, nil
+}
+
 func readSectionFileLocation(root *os.Root, st SectionState, format BodyFormat) (NormalizedSectionBody, string, error) {
 	candidates := []string{st.Path, filepath.Join(SectionsDir, st.File), st.File,
 		filepath.Join(SectionsDir, st.NodeID+format.extension())}
@@ -795,6 +896,6 @@ func completedSectionList(state *ResumeState) []string {
 }
 
 // SetOnContentDone 注入正文产物入库后的回调。
-func (r *Runner) SetOnContentDone(fn func(ctx context.Context, tenantID, projectID, taskID string, succeeded bool, restoration *OriginalRestorationStats)) {
+func (r *Runner) SetOnContentDone(fn func(ctx context.Context, tenantID, projectID, taskID string, agentFailure, saveFailure error, restoration *OriginalRestorationStats) (publish func(), err error)) {
 	r.onContentDone = fn
 }

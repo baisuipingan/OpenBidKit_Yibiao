@@ -49,6 +49,52 @@ func TestContentPauseAndResume(t *testing.T) {
 	t.Run("replace completed chapter", func(t *testing.T) { testContentPauseAndResume(t, false, true, true) })
 }
 
+func TestContentSaveFailureKeepsRestorationAndRetryPhase(t *testing.T) {
+	dsn := os.Getenv("YIBIAO_CONTENT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set YIBIAO_CONTENT_TEST_DATABASE_URL to a disposable PostgreSQL database")
+	}
+	ctx := t.Context()
+	if err := db.Migrate(ctx, config.DBConfig{URL: dsn}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tenant, project, taskID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	if _, err := pool.Exec(ctx, "INSERT INTO tenants (id, slug, name) VALUES ($1,$2,'save fixture')", tenant, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO projects (id, tenant_id, name) VALUES ($1,$2,'save fixture')", project, tenant); err != nil {
+		t.Fatal(err)
+	}
+	plan := service.NewTechnicalPlanService(pool, nil, slog.Default())
+	if _, err := plan.PersistContentGenerationStartWithLayout(ctx, tenant, project, taskID, nil, false, service.TargetedContentGeneration{}, nil, service.ContentWordRange{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.PersistContentRestorationProgress(ctx, tenant, project, taskID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.PersistContentGenerationFailed(ctx, tenant, project, taskID, "原方案还原失败"); err != nil {
+		t.Fatal(err)
+	}
+	assertPhase := func(expected string) {
+		t.Helper()
+		var phase string
+		err := pool.QueryRow(ctx, "SELECT extra #>> '{contentGenerationTask,stats,content,phase}' FROM technical_plan_meta WHERE project_id=$1", project).Scan(&phase)
+		if err != nil || phase != expected {
+			t.Fatalf("failure phase = %q, want %q, error = %v", phase, expected, err)
+		}
+	}
+	assertPhase("restoring")
+	if err := plan.PersistContentSaveFailed(ctx, tenant, project, taskID, "正文保存失败"); err != nil {
+		t.Fatal(err)
+	}
+	assertPhase("saving")
+}
+
 func testContentPauseAndResume(t *testing.T, legacy, targeted, replaceExisting bool) {
 	dsn := os.Getenv("YIBIAO_CONTENT_TEST_DATABASE_URL")
 	if dsn == "" {

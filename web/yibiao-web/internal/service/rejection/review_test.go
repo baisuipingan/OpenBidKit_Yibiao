@@ -1,10 +1,14 @@
 package rejection
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -81,5 +85,100 @@ func TestReviewTyposRequiresSourceAndLocatesRepeatedText(t *testing.T) {
 	}
 	if replay := verifyTypos(rows, []BidDocument{doc}, seen, &part); len(replay) != 0 {
 		t.Fatalf("overlap duplicated the typo: %+v", replay)
+	}
+}
+
+func TestReviewTyposBoundsLongDocumentPrompts(t *testing.T) {
+	const line = "按规定检查设备，并提交巡查记录。\n"
+	doc := BidDocument{FileName: "投标.docx", Content: "负责维扩设备。\n" + strings.Repeat(line, 3000) + "完成设倍核验。"}
+	input := CheckInput{BidDocuments: []BidDocument{doc}}
+	var requests, active, peak atomic.Int32
+	started := make(chan struct{})
+	model := func(ctx context.Context, prompt string) (string, error) {
+		request := requests.Add(1)
+		count := active.Add(1)
+		defer active.Add(-1)
+		for previous := peak.Load(); count > previous && !peak.CompareAndSwap(previous, count); previous = peak.Load() {
+		}
+		if request == 1 {
+			select {
+			case <-started:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		} else if request == 2 {
+			close(started)
+		}
+		if reviewSize(prompt) > 8000 || !utf8.ValidString(prompt) {
+			return "", fmt.Errorf("invalid or oversized proofreading prompt")
+		}
+		switch {
+		case strings.Contains(prompt, "负责维扩设备。"):
+			return `[{"wrongText":"维扩","correctText":"维护"}]`, nil
+		case strings.Contains(prompt, "完成设倍核验。"):
+			return `[{"wrongText":"设倍","correctText":"设备"}]`, nil
+		default:
+			return "[]", nil
+		}
+	}
+	findings, err := checkTypos(t.Context(), input, model, 120000, 2, func(int, string) {})
+	if err != nil || requests.Load() < 4 || peak.Load() != 2 || len(findings) != 2 {
+		t.Fatalf("requests = %d, peak = %d, findings = %+v, error = %v", requests.Load(), peak.Load(), findings, err)
+	}
+	if findings[0].LocationHint != "原文第 1 行附近" || findings[1].LocationHint != "原文第 3002 行附近" {
+		t.Fatalf("incorrect original document locations: %+v", findings)
+	}
+}
+
+func TestReviewTyposRecoversFromInterruptedModelStream(t *testing.T) {
+	type completionRequest struct {
+		Stream   bool            `json:"stream"`
+		Messages json.RawMessage `json:"messages"`
+	}
+	requests := make(chan completionRequest, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request completionRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode model request: %v", err)
+			return
+		}
+		select {
+		case requests <- request:
+		default:
+			t.Error("unexpected extra model request")
+		}
+		if request.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Content-Length", "1048576")
+			fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"[\"}}]}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		const result = `[{"bidFileName":"投标.docx","wrongText":"维扩","correctText":"维护"},{"bidFileName":"投标.docx","wrongText":"幻觉","correctText":"检查"}]`
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": result}}},
+		}); err != nil {
+			t.Errorf("write model reply: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	service := &Service{complete: new(agent.Service).RunTextTask}
+	opts := RunOptions{
+		Provider: agent.Provider{BaseURL: server.URL, APIKey: "fixture-key", Model: "fixture"},
+		Model:    agent.ModelConfig{RequestMode: "stream"},
+	}
+	input := CheckInput{BidDocuments: []BidDocument{{FileName: "投标.docx", Content: "巡检要求\n维扩设备。"}}}
+	findings, err := service.checkDocuments(t.Context(), opts, input, KindTypo, func(int, string) {})
+	if err != nil || len(findings) != 1 || findings[0].WrongText != "维扩" ||
+		findings[0].CorrectText != "维护" || findings[0].LocationHint != "原文第 2 行附近" {
+		t.Fatalf("findings = %+v, error = %v", findings, err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("expected stream and one normal request, got %d", len(requests))
+	}
+	stream, fallback := <-requests, <-requests
+	if !stream.Stream || fallback.Stream || !bytes.Equal(stream.Messages, fallback.Messages) {
+		t.Fatal("fallback should repeat the current check with an unchanged prompt")
 	}
 }

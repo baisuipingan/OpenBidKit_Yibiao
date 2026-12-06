@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/patrick/yibiao-web/internal/service/storage"
 	"github.com/patrick/yibiao-web/internal/service/textutil"
@@ -72,6 +73,8 @@ func TestSemanticOriginalRestorationRejectsBrokenCoverage(t *testing.T) {
 		{"missing material", `{"assignments":[{"node_id":"n-1","source_ranges":[{"start_line":1,"end_line":4}],"heading_lines":[]}],"unassigned":[]}`, "缺少去向"},
 		{"removed body", `{"assignments":[{"node_id":"n-1","source_ranges":[{"start_line":1,"end_line":4}],"heading_lines":[2]}],"unassigned":[{"start_line":6,"end_line":6,"reason":"旧项目"}]}`, "标题行"},
 		{"unknown node", `{"assignments":[{"node_id":"错","source_ranges":[{"start_line":1,"end_line":4}],"heading_lines":[]}],"unassigned":[{"start_line":6,"end_line":6,"reason":"旧项目"}]}`, "ID 无效"},
+		{"missing source ranges field", `{"assignments":[{"node_id":"n-1","heading_lines":[]}],"unassigned":[{"start_line":1,"end_line":6,"reason":"未采用"}]}`, "source_ranges"},
+		{"heading outside empty source ranges", `{"assignments":[{"node_id":"n-1","source_ranges":[],"heading_lines":[1]}],"unassigned":[]}`, "source_ranges"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,6 +82,53 @@ func TestSemanticOriginalRestorationRejectsBrokenCoverage(t *testing.T) {
 				t.Fatalf("expected %q, received %v", tc.expected, err)
 			}
 		})
+	}
+}
+
+func TestSemanticOriginalRestorationSkipsEmptyAssignmentsWithoutLosingCoverage(t *testing.T) {
+	source := []byte("# 工程说明\n现场巡检。\n")
+	sections := []Section{{NodeID: "n-1", Title: "工程说明"}, {NodeID: "n-2", Title: "培训计划"}}
+	const assignment = `{"node_id":"n-1","source_ranges":[{"start_line":1,"end_line":2}]}`
+	const empty = `{"node_id":"n-2","source_ranges":[],"heading_lines":[]} `
+	response := []byte(`{"assignments":[` + assignment + "," + empty + `],"unassigned":[]}`)
+	saved, err := validateOriginalRestoration(source, response, sections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Sections) != 1 || saved.Sections[0].Body != strings.TrimSpace(string(source)) || saved.Sections[0].HeadingLines == nil {
+		t.Fatalf("unexpected restored sections: %+v", saved.Sections)
+	}
+	response = []byte(`{"assignments":[` + empty + `],"unassigned":[]}`)
+	if _, err := validateOriginalRestoration(source, response, sections); err == nil || !strings.Contains(err.Error(), "缺少去向") {
+		t.Fatalf("empty source assignment cannot cover original text: %v", err)
+	}
+}
+
+func TestOriginalRestorationLineViewsKeepPhysicalLineNumbers(t *testing.T) {
+	line := strings.Repeat("施工🙂", 6000)
+	files := make(map[string][]byte)
+	prepareOriginalRestorationViews(files, []byte(line+"\r\n下一行"))
+	var rebuilt strings.Builder
+	var nextLine bool
+	for _, name := range []string{"original-plan-numbered-part-001.md", "original-plan-numbered-part-002.md"} {
+		raw := files[name]
+		if !utf8.Valid(raw) || len(raw) > 40*1024 || !strings.Contains(string(files[originalRestorationIndex]), name) {
+			t.Fatalf("invalid numbered shard %s", name)
+		}
+		for _, row := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+			label, fragment, found := strings.Cut(row, " | ")
+			switch {
+			case found && strings.HasPrefix(label, "L000001["):
+				rebuilt.WriteString(fragment)
+			case label == "L000002" && fragment == "下一行":
+				nextLine = true
+			default:
+				t.Fatalf("unexpected original line label %q", label)
+			}
+		}
+	}
+	if rebuilt.String() != line || !nextLine {
+		t.Fatal("the view changed source text or line numbers")
 	}
 }
 

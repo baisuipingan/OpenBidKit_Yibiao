@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const typoExcerptRadius = 8
@@ -17,33 +20,58 @@ type typoPosition struct {
 	Correct  string
 }
 
-func checkTypos(ctx context.Context, input CheckInput, model checkModel, budget int, progress checkProgress) ([]Finding, error) {
+func checkTypos(ctx context.Context, input CheckInput, model checkModel, budget, concurrency int, progress checkProgress) ([]Finding, error) {
+	// Keep proofreading requests short even when the model has a large context window.
+	const maxPromptSize = 8000
+	promptLimit := min(budget*3/4, maxPromptSize)
 	prompt := buildTypoPrompt(input)
 	seen := make(map[typoPosition]bool)
-	if reviewSize(prompt) <= budget*3/4 {
+	if reviewSize(prompt) <= promptLimit {
 		progress(35, "正在识别错别字并核对原文位置")
 		findings, err := requestFindings(ctx, model, prompt)
 		return verifyTypos(findings, input.BidDocuments, seen, nil), err
 	}
 
-	size := budget*3/4 - reviewSize(buildTypoPrompt(CheckInput{})) - 320
+	size := promptLimit - reviewSize(buildTypoPrompt(CheckInput{})) - 320
 	if size < 128 {
 		return nil, errors.New("当前模型的上下文长度不足以进行错别字检查")
 	}
 	parts := splitReviewParts(input.BidDocuments, size)
+	g, checkCtx := errgroup.WithContext(ctx)
+	g.SetLimit(max(1, min(3, concurrency)))
+	var completed atomic.Int32
+	partFindings := make([][]Finding, len(parts))
+	for i := range parts {
+		// A short overlap lets the model see a word divided by a hard split.
+		part := &parts[i]
+		part.Start = moveReviewRunes(part.Document.Content, part.Start, -24)
+		part.End = moveReviewRunes(part.Document.Content, part.End, 24)
+		g.Go(func() error {
+			if err := checkCtx.Err(); err != nil {
+				return err
+			}
+			fragment := BidDocument{FileName: part.Document.FileName, Content: part.Document.Content[part.Start:part.End]}
+			findings, err := requestFindings(checkCtx, model, buildTypoPrompt(CheckInput{BidDocuments: []BidDocument{fragment}}))
+			if err != nil {
+				return fmt.Errorf("第 %d/%d 段错别字检查失败：%w", i+1, len(parts), err)
+			}
+			partFindings[i] = findings
+			completed.Add(1)
+			return nil
+		})
+		if checkCtx.Err() != nil {
+			break
+		}
+		done := int(completed.Load())
+		progress(12+78*done/len(parts), fmt.Sprintf("已核对 %d/%d 段错别字", done, len(parts)))
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	progress(90, fmt.Sprintf("已核对 %d/%d 段错别字", len(parts), len(parts)))
 	var results []Finding
 	for i, part := range parts {
-		progress(12+78*i/len(parts), fmt.Sprintf("正在识别第 %d/%d 段错别字 · %s", i+1, len(parts), part.Document.FileName))
-		// A short overlap lets the model see a word divided by a hard split.
-		start := moveReviewRunes(part.Document.Content, part.Start, -24)
-		end := moveReviewRunes(part.Document.Content, part.End, 24)
-		part.Start, part.End = start, end
-		fragment := BidDocument{FileName: part.Document.FileName, Content: part.Document.Content[start:end]}
-		findings, err := requestFindings(ctx, model, buildTypoPrompt(CheckInput{BidDocuments: []BidDocument{fragment}}))
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, verifyTypos(findings, []BidDocument{part.Document}, seen, &part)...)
+		results = append(results, verifyTypos(partFindings[i], []BidDocument{part.Document}, seen, &part)...)
 	}
 	return results, nil
 }

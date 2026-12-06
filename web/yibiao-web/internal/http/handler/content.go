@@ -432,6 +432,7 @@ func (h *Content) Generate(c echo.Context) error {
 		TableRequirement:      req.TableRequirement,
 		Planning:              planning,
 		OnPlanning:            h.contentPlanningObserver(tenantID, projectID, userID),
+		OnRestoring:           h.contentRestorationObserver(tenantID, projectID, userID),
 		OnEvent:               onEvent,
 		OnWordRepair:          h.contentWordRepairStage(wordRange, tenantID, projectID, userID, planState, globalFacts, provider, modelCfg, sections),
 		OnAudit:               h.contentAuditStage(postprocessing.Audit, tenantID, projectID, userID, globalFacts, provider, modelCfg, planState, sections),
@@ -1260,7 +1261,8 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 		generation.TableRequirement = postprocessing.TableRequirement
 		savedPostprocessing = &postprocessing
 	}
-	if len(pending) == 0 && !layoutEnabled && !wordRange.Enabled() && !postprocessing.Audit && !postprocessing.CleanTables() {
+	finalizeOnly := scan.FinalizationReady && len(pending) == 0
+	if !finalizeOnly && len(pending) == 0 && !layoutEnabled && !wordRange.Enabled() && !postprocessing.Audit && !postprocessing.CleanTables() {
 		items, _ := scan.WorkspaceProgress(sections)
 		progressSections := content.ProgressMap(items)
 		completed := make(map[string]string, len(items))
@@ -1394,8 +1396,10 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 			SectionFiles:   scan.SectionFiles,
 			Completed:      scan.Completed,
 			CompletedCount: len(scan.Completed),
+			FinalizeOnly:   finalizeOnly,
 		},
 		OnPlanning:     h.contentPlanningObserver(tenantID, projectID, userID),
+		OnRestoring:    h.contentRestorationObserver(tenantID, projectID, userID),
 		OnEvent:        onEvent,
 		OnWordRepair:   h.contentWordRepairStage(wordRange, tenantID, projectID, userID, planState, globalFacts, provider, modelCfg, sections),
 		OnAudit:        h.contentAuditStage(postprocessing.Audit, tenantID, projectID, userID, globalFacts, provider, modelCfg, planState, sections),

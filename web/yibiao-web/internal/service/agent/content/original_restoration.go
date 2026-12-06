@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -22,6 +23,7 @@ import (
 const (
 	originalRestorationStage  = "restore-original-plan"
 	originalNumberedFile      = "original-plan-numbered.md"
+	originalRestorationIndex  = "original-plan-index.md"
 	originalTargetsFile       = "original-plan-targets.json"
 	originalRestorationResult = "original-restore-result.json"
 	RestoredOriginalDirectory = "restored-original"
@@ -30,7 +32,9 @@ const (
 
 const originalRestorationPrompt = `将用户上传的原方案还原到本次技术目录，供后续扩写。
 
-读 original-plan-targets.json 里的小节 ID、路径和要求。读 original-plan-numbered.md 查原文和行号，original-plan.md 是原始 Markdown。若有原方案标题导航，可以用它定位初始匹配。以本次招标文件和已确认的项目事实为准，排除旧项目专属信息、目录页和重复内容。结合语义选择小节，即使原方案和本次章节标题不同。
+读 original-plan-targets.json 里的小节 ID、路径和要求。先读 original-plan-index.md，再按顺序读取索引中的行号分片。需要复核时，可查完整行号视图 original-plan-numbered.md 或原始 Markdown original-plan.md。以本次招标文件和已确认的项目事实为准，排除旧项目专属信息、目录页和重复内容。结合语义选择小节，即使原方案和本次章节标题不同。
+
+目标清单列出可接收原文的小节。仅为找到对应原文的小节建立 assignment；没有对应原文时省略这条记录，后续正常撰写小节。每条 assignment 的 source_ranges 至少含一个范围。可以分次更新结果文件，每次保持 JSON 完整。续跑时先读已有结果，保留有效分配后继续核对。长行的多个 [分片/总数] 共享同一个真实行号，结果只填写真实行号。
 
 只把以下结构写到 original-restore-result.json：
 {"assignments":[{"node_id":"目标小节ID","source_ranges":[{"start_line":1,"end_line":10}],"heading_lines":[1]}],"unassigned":[{"start_line":11,"end_line":12,"reason":"此处是旧项目封面"}]}
@@ -92,6 +96,63 @@ func numberedOriginalPlan(source []byte) []byte {
 	return []byte(numbered.String())
 }
 
+func prepareOriginalRestorationViews(files map[string][]byte, source []byte) {
+	const partLimit = 40 * 1024
+	const lineLimit = 6 * 1024
+	lines := originalPlanLines(source)
+	var part, index strings.Builder
+	index.WriteString("## 原文行号视图\n\n分片文件按原文顺序排列。相同 L 编号属于同一真实行。\n")
+	first, last, count := 0, 0, 0
+	flush := func() {
+		count++
+		name := fmt.Sprintf("original-plan-numbered-part-%03d.md", count)
+		files[name] = []byte(part.String())
+		fmt.Fprintf(&index, "- %s：L%06d–L%06d\n", name, first, last)
+		part.Reset()
+	}
+	for i, line := range lines {
+		var fragments []string
+		for len(line) > lineLimit {
+			cut := lineLimit
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			if cut == 0 {
+				cut = lineLimit
+			}
+			fragments = append(fragments, line[:cut])
+			line = line[cut:]
+		}
+		fragments = append(fragments, line)
+		for j, fragment := range fragments {
+			label := fmt.Sprintf("L%06d", i+1)
+			if len(fragments) > 1 {
+				label += fmt.Sprintf("[%d/%d]", j+1, len(fragments))
+			}
+			row := label + " | " + fragment + "\n"
+			if part.Len()+len(row) > partLimit {
+				flush()
+			}
+			if part.Len() == 0 {
+				first = i + 1
+			}
+			last = i + 1
+			part.WriteString(row)
+		}
+	}
+	flush()
+	index.WriteString("\n## 原文表格与图片位置\n\n")
+	for _, table := range originalTables(lines) {
+		fmt.Fprintf(&index, "- 表格 L%06d–L%06d\n", table.StartLine, table.EndLine)
+	}
+	for i, line := range lines {
+		if count := len(originalImageReferences(line)); count > 0 {
+			fmt.Fprintf(&index, "- 图片 L%06d（%d 张）\n", i+1, count)
+		}
+	}
+	files[originalRestorationIndex] = []byte(index.String())
+}
+
 func validateOriginalRestoration(source, data []byte, sections []Section) (*validatedOriginalRestoration, error) {
 	decoder := json.NewDecoder(bytes.NewBufferString(textutil.StripCodeFence(string(data))))
 	decoder.DisallowUnknownFields()
@@ -137,23 +198,39 @@ func validateOriginalRestoration(source, data []byte, sections []Section) (*vali
 	}
 	totalImages := len(originalImageReferences(string(source)))
 	restoredImages := 0
-	targets := make(map[string]string, len(sections))
+	targets := make(map[string]Section, len(sections))
 	for _, section := range sections {
-		targets[section.NodeID] = originalHeadingKey(section.Title)
+		targets[section.NodeID] = section
 	}
 	seen := make(map[string]bool, len(response.Assignments))
 	output := &validatedOriginalRestoration{
 		Sections:   make([]restoredOriginalSection, 0, len(response.Assignments)),
 		Unassigned: response.Unassigned,
 	}
+	var invalidAssignments []error
 	for _, assignment := range response.Assignments {
-		title, exists := targets[assignment.NodeID]
+		target, exists := targets[assignment.NodeID]
 		if !exists || seen[assignment.NodeID] {
-			return nil, fmt.Errorf("小节 ID 无效或重复：%q", assignment.NodeID)
+			invalidAssignments = append(invalidAssignments, fmt.Errorf("小节 ID 无效或重复：%q", assignment.NodeID))
+			continue
 		}
 		seen[assignment.NodeID] = true
-		if len(assignment.SourceRanges) == 0 || assignment.HeadingLines == nil {
-			return nil, fmt.Errorf("小节 %q 缺少原文范围或标题行清单", assignment.NodeID)
+		if assignment.SourceRanges == nil || (len(assignment.SourceRanges) == 0 && len(assignment.HeadingLines) != 0) {
+			invalidAssignments = append(invalidAssignments, fmt.Errorf("「%s」（%s）的原文范围不完整，请补齐 source_ranges；没有对应原文时请省略整条分配", target.Title, target.NodeID))
+		}
+	}
+	if err := errors.Join(invalidAssignments...); err != nil {
+		return nil, err
+	}
+	for _, assignment := range response.Assignments {
+		// Empty assignments claim nothing. Coverage checks still apply to
+		// every original line, image, and table.
+		if len(assignment.SourceRanges) == 0 {
+			continue
+		}
+		title := originalHeadingKey(targets[assignment.NodeID].Title)
+		if assignment.HeadingLines == nil {
+			assignment.HeadingLines = []int{}
 		}
 
 		dropped := make(map[int]bool, len(assignment.HeadingLines))

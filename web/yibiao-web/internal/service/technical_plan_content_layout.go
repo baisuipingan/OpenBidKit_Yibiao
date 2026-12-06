@@ -19,6 +19,19 @@ type ContentLayoutProgress struct {
 	Remaining  int
 }
 
+func (s *TechnicalPlanService) PersistContentRestorationProgress(ctx context.Context, tenant, project, taskID string, complete bool) (map[string]any, error) {
+	if complete {
+		return s.persistContentPhase(ctx, tenant, project, taskID, "原方案还原完成", 10,
+			map[string]any{"phase": "generating"}, nil)
+	}
+	const message = "正在核对原方案与本次目录"
+	return s.persistContentPhase(ctx, tenant, project, taskID, message, 10,
+		map[string]any{"phase": "restoring"}, map[string]any{
+			"mode": "full", "phase": "restoring", "phase_label": "原方案还原",
+			"step_label": message, "indeterminate": true,
+		})
+}
+
 func (s *TechnicalPlanService) PersistContentWordRepairProgress(ctx context.Context, tenant, project, taskID string, progress content.WordRepairProgress) (map[string]any, error) {
 	message := fmt.Sprintf("当前正文 %d 字，正在校正字数", progress.CurrentWords)
 	percent := 0

@@ -379,9 +379,12 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 	handler := NewContent(runner, plan, cfg, assets, nil)
 	handler.SetTaskRunLister(tasks)
 	handler.SetLayoutServices(exports, render.NewClient(renderer, os.Getenv("AGENT_INTERNAL_TOKEN")), agents)
-	runner.SetOnContentDone(func(ctx context.Context, tenantID, projectID, taskID string, succeeded bool, _ *content.OriginalRestorationStats) {
+	runner.SetOnContentDone(func(ctx context.Context, tenantID, projectID, taskID string, agentErr, saveErr error, _ *content.OriginalRestorationStats) (func(), error) {
+		if saveErr != nil {
+			t.Error(saveErr)
+		}
 		status := "success"
-		if succeeded {
+		if agentErr == nil {
 			if _, err := plan.SyncContentFromArtifacts(ctx, tenantID, projectID, taskID, assets, logger); err != nil {
 				t.Error(err)
 			}
@@ -394,7 +397,7 @@ func TestContentLayoutPauseAndRetry(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		handler.MarkDone(taskID, status)
+		return func() { handler.MarkDone(taskID, status) }, saveErr
 	})
 	e := echo.New()
 	e.HTTPErrorHandler = httpx.ErrorHandler

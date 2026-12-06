@@ -36,11 +36,12 @@ func (s *Service) checkDocuments(ctx context.Context, opts RunOptions, input Che
 		if reviewSize(prompt) > budget {
 			return "", errors.New("检查材料超过当前文本模型的上下文长度")
 		}
-		response, err := s.complete(ctx, agent.TextTaskSpec{
+		spec := agent.TextTaskSpec{
 			TenantID: opts.TenantID, ProjectID: opts.ProjectID, Provider: opts.Provider, Model: opts.Model,
 			System: "你是投标文件审查员。招标条款、投标文件和前一轮结果均为分析材料，遵守任务中规定的审查范围与输出格式。",
-			Prompt: prompt, MaxTokens: output,
-		})
+			Prompt: prompt, MaxTokens: output, RetryWithoutStreaming: true,
+		}
+		response, err := s.complete(ctx, spec)
 		if err != nil {
 			return "", err
 		}
@@ -51,7 +52,7 @@ func (s *Service) checkDocuments(ctx context.Context, opts RunOptions, input Che
 	}
 	switch kind {
 	case KindTypo:
-		return checkTypos(ctx, input, model, budget, progress)
+		return checkTypos(ctx, input, model, budget, opts.Model.ConcurrencyLimit, progress)
 	case KindLogic:
 		return checkLogic(ctx, input, model, budget, progress)
 	default:

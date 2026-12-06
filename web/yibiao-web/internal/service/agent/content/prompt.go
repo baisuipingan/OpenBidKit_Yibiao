@@ -89,6 +89,7 @@ func BuildPrompt(opts PromptOptions) string {
 		sb.WriteString("写每节前读取原方案中与本节相关的段落，保留适用于本次项目的原有实质内容、技术数据、表格和流程，再补充本次招标要求。")
 		sb.WriteString("以本次招标文件和确认的全局事实为准，排除旧项目的专属信息及冲突内容。")
 		sb.WriteString("先读 restored-original/index.json，按 node_id 读取程序还原的 Markdown；以其正文、表格和已确定的口径为基础补充当前招标要求。")
+		sb.WriteString("当前小节没有对应还原文件时，直接根据招标文件、全局事实和本节编排撰写。")
 		sb.WriteString("保持原方案、还原文件和导航文件不变，正文小节标题由当前目录提供。\n\n")
 		if opts.HasOriginalImages {
 			sb.WriteString("还原资料中的原图引用包括 ![说明](original-images/…) 和嵌套表格中 <img src=\"original-images/…\">，均属于既有正文，不计入本次新增图片数量。每个原图记号都要在相应段落或表格单元格位置按原有顺序输出，重复出现的同一图片仍按出现次数保留。")

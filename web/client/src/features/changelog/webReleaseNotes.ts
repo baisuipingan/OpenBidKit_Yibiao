@@ -6,6 +6,30 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.78-web',
+    changes: [
+      '原方案还原按行号分段读取，未匹配到原文的小节可以继续撰写。',
+      '正文保存失败时保留已完成章节，可直接重试保存。',
+      '一致性审计遇到可恢复的模型响应故障时缩小批次，并保存已核对的结果。',
+    ],
+  },
+  {
+    version: '0.1.77-web',
+    changes: ['流式模型请求超时后仍可重试当前批次。长标书使用更短的校对分段，失败时显示所在段。'],
+  },
+  {
+    version: '0.1.76-web',
+    changes: ['一致性审计和标书检查遇到模型空回复时，会自动重试该批次。'],
+  },
+  {
+    version: '0.1.75-web',
+    changes: ['长标书分段检查错别字。模型网关报告上游暂时不可用时，审计和标书检查可自动重试当前批次。'],
+  },
+  {
+    version: '0.1.74-web',
+    changes: ['一致性审计和标书检查遇到可恢复的模型流中断时，自动用普通请求重试当前批次。'],
+  },
+  {
     version: '0.1.73-web',
     changes: ['长篇正文分批撰写并逐批核对实际产物。模型提前结束时继续补写缺失小节，已完成小节可用于续跑。'],
   },

@@ -150,6 +150,9 @@ func (h *Rejection) LoadState(c echo.Context) error {
 
 	ctx := c.Request().Context()
 
+	// Sample activity before reading status. A worker can save the final
+	// result and release its slot while this request is building the response.
+	_, extracting := h.active.Load(projectID)
 	workspace, err := h.loadRejectionTenderWorkspace(ctx, tenantID, projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.OK(c, emptyRejectionWorkspace())
@@ -186,7 +189,7 @@ func (h *Rejection) LoadState(c echo.Context) error {
 			Source:          extra.ExtractionSource,
 			TenderSignature: check.ExtractionSignature,
 		}
-		if check.ExtractionStatus == rejection.StatusRunning {
+		if check.ExtractionStatus == rejection.StatusRunning && !extracting {
 			if _, active := h.active.Load(projectID); !active {
 				state.InvalidBidAndRejectionItems.Status = rejection.StatusError
 				state.InvalidBidAndRejectionItems.Error = "解析任务已中断，请重新解析"
@@ -198,6 +201,7 @@ func (h *Rejection) LoadState(c echo.Context) error {
 	}
 
 	// 三类检查结果
+	_, checking := h.active.Load(projectID)
 	runs, err := h.q.ListRejectionRuns(ctx, check.ID)
 	if err == nil {
 		revisions, err := h.runRevisions(ctx, check.ID)
@@ -227,7 +231,7 @@ func (h *Rejection) LoadState(c echo.Context) error {
 				ProgressMessage: r.Message,
 				UpdatedAt:       r.UpdatedAt.Format(time.RFC3339),
 			}
-			if r.Status == rejection.StatusRunning {
+			if r.Status == rejection.StatusRunning && !checking {
 				if _, active := h.active.Load(projectID); !active {
 					rs.Status = rejection.StatusError
 					rs.Error = "检查任务已中断，请重新开始"

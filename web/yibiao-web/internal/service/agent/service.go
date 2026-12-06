@@ -62,6 +62,8 @@ type TaskSpec struct {
 	// 这是「沙箱 → 资产库」的唯一出口。调研结论：
 	// Agent 写文件 ≠ 用户能拿到文件，必须有显式的登记步骤。
 	OnComplete func(ctx context.Context, workspaceDir string, taskID string, succeeded bool) error
+	// Finalize replaces OnComplete and can publish the result after the task record is saved.
+	Finalize func(ctx context.Context, workspaceDir, taskID string, agentFailure error) (publish func(), err error)
 	// FinishAfterCommit keeps the task recoverable until its business state is saved.
 	FinishAfterCommit bool
 	OnPause           func(ctx context.Context, workspaceDir string, taskID string) error
@@ -748,18 +750,32 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 		}
 
 		commitDeferred := false
+		var publish func()
 		// 关键：先把产物提交到资产库，再清理。
 		// 顺序不能反，否则产物就丢了。
-		if !paused && spec.OnComplete != nil {
+		if !paused && (spec.OnComplete != nil || spec.Finalize != nil) {
 			commitCtx, commitCancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			if err := spec.OnComplete(commitCtx, workspaceDir, taskID, succeeded); err != nil {
+			var err error
+			if spec.Finalize != nil {
+				var agentFailure error
+				if !succeeded {
+					if failureReason == "" {
+						failureReason = "任务未成功完成（原因未知）"
+					}
+					agentFailure = errors.New(failureReason)
+				}
+				publish, err = spec.Finalize(commitCtx, workspaceDir, taskID, agentFailure)
+			} else {
+				err = spec.OnComplete(commitCtx, workspaceDir, taskID, succeeded)
+			}
+			if err != nil {
 				s.log.Error("提交产物失败",
 					slog.String("task_id", taskID),
 					slog.String("error", err.Error()),
 				)
 				if spec.FinishAfterCommit {
 					commitDeferred = errors.Is(err, ErrCommitDeferred)
-					if succeeded || failureReason == "" {
+					if succeeded || failureReason == "" || commitDeferred {
 						failureReason = truncateErr(err.Error())
 					}
 					succeeded = false
@@ -770,7 +786,6 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 		if spec.FinishAfterCommit {
 			finish()
 		}
-
 		// 清理 sidecar 会话
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
@@ -801,6 +816,9 @@ func (s *Service) StartTask(ctx context.Context, spec TaskSpec, onEvent func(Tas
 			}
 		}
 
+		if publish != nil {
+			publish()
+		}
 		s.notifyMonitor(spec)
 		s.log.Info("Agent 任务已清理", slog.String("task_id", taskID))
 	}()

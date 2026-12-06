@@ -313,35 +313,17 @@ func New(d Deps) (*echo.Echo, func()) {
 	})
 	contentRunner := content.NewRunner(agentSvc, artifactSvc, d.Logger)
 	// 正文产物入库后写进节点表，否则前端看不到生成内容。
-	contentRunner.SetOnContentDone(func(ctx context.Context, tenantID, projectID, taskID string, succeeded bool, restoration *content.OriginalRestorationStats) {
-		syncContent := tpSvc.SyncPartialContentFromArtifacts
-		if succeeded {
-			syncContent = tpSvc.SyncContentFromArtifacts
-		}
-		n, err := syncContent(ctx, tenantID, projectID, taskID, artifactSvc, d.Logger)
-		if err != nil {
-			d.Logger.Warn("正文回写失败", slog.String("task_id", taskID), slog.String("error", err.Error()))
-		}
-		status := "success"
-		if !succeeded || err != nil || n == 0 {
-			status = "error"
-			msg := "正文生成失败"
+	contentRunner.SetOnContentDone(func(ctx context.Context, tenantID, projectID, taskID string, agentFailure, saveFailure error, restoration *content.OriginalRestorationStats) (func(), error) {
+		if saveFailure == nil {
+			syncContent := tpSvc.SyncPartialContentFromArtifacts
+			if agentFailure == nil {
+				syncContent = tpSvc.SyncContentFromArtifacts
+			}
+			n, err := syncContent(ctx, tenantID, projectID, taskID, artifactSvc, d.Logger)
 			if err != nil {
-				msg = "正文生成失败：" + err.Error()
-			} else if !succeeded {
-				reason := "Agent 未成功完成"
-				if run, loadErr := taskRunSvc.Get(ctx, taskID); loadErr == nil && run.Error != "" {
-					reason = run.Error
-				}
-				msg = "正文生成失败：" + reason
-			} else if n == 0 {
-				msg = "正文生成失败：未得到有效章节"
-			}
-			if markErr := tpSvc.PersistContentGenerationFailed(ctx, tenantID, projectID, taskID, msg); markErr != nil {
-				d.Logger.Warn("写入正文失败状态失败", slog.String("error", markErr.Error()))
-			}
-			if contentH != nil {
-				contentH.StopContentRule(ctx, tenantID, projectID, taskID)
+				saveFailure = fmt.Errorf("正文回写失败：%w", err)
+			} else if agentFailure == nil && n == 0 {
+				saveFailure = errors.New("未得到有效章节")
 			}
 		}
 		if restoration != nil {
@@ -349,36 +331,58 @@ func New(d Deps) (*echo.Echo, func()) {
 				d.Logger.Warn("写入原方案还原统计失败", "task_id", taskID, "error", err)
 			}
 		}
-		state, loadErr := tpSvc.LoadState(ctx, tenantID, projectID)
-		if loadErr == nil && status == "success" && state.ContentGenerationTask["task_id"] == taskID {
-			if current, ok := state.ContentGenerationTask["status"].(string); ok {
-				status = current
+
+		publish := func() {
+			publishCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			status := "success"
+			if reason := errors.Join(agentFailure, saveFailure); reason != nil {
+				status = "error"
+				msg := "正文生成失败：" + reason.Error()
+				persistFailure := tpSvc.PersistContentGenerationFailed
+				if agentFailure == nil {
+					msg = "正文已生成，保存失败，请重试保存：" + saveFailure.Error()
+					persistFailure = tpSvc.PersistContentSaveFailed
+				}
+				if err := persistFailure(publishCtx, tenantID, projectID, taskID, msg); err != nil {
+					d.Logger.Warn("写入正文失败状态失败", "task_id", taskID, "error", err)
+				}
+				if agentFailure != nil && contentH != nil {
+					contentH.StopContentRule(publishCtx, tenantID, projectID, taskID)
+				}
 			}
-		}
-		if status != "running" {
-			if contentH != nil {
-				contentH.MarkDone(taskID, status)
+			state, loadErr := tpSvc.LoadState(publishCtx, tenantID, projectID)
+			if loadErr == nil && status == "success" && state.ContentGenerationTask["task_id"] == taskID {
+				if current, ok := state.ContentGenerationTask["status"].(string); ok {
+					status = current
+				}
 			}
-			if taskH != nil {
-				taskH.MarkDone(taskID, status)
+			if status != "running" {
+				if contentH != nil {
+					contentH.MarkDone(taskID, status)
+				}
+				if taskH != nil {
+					taskH.MarkDone(taskID, status)
+				}
 			}
+			if loadErr != nil {
+				return
+			}
+			taskPayload := state.ContentGenerationTask
+			if taskPayload == nil {
+				taskPayload = map[string]any{"task_id": taskID, "type": "content-generation", "status": status, "progress": 100}
+			}
+			d.Bus.Publish("task", events.Scope{TenantID: tenantID, ProjectID: projectID}, map[string]any{
+				"task": taskPayload,
+				"technicalPlanPatch": map[string]any{
+					"contentGenerationTask":     taskPayload,
+					"contentGenerationSections": state.ContentGenerationSections,
+					"contentGenerationRuntime":  state.ContentGenerationRuntime,
+					"outlineData":               state.OutlineData,
+				},
+			})
 		}
-		if loadErr != nil {
-			return
-		}
-		taskPayload := state.ContentGenerationTask
-		if taskPayload == nil {
-			taskPayload = map[string]any{"task_id": taskID, "type": "content-generation", "status": status, "progress": 100}
-		}
-		d.Bus.Publish("task", events.Scope{TenantID: tenantID, ProjectID: projectID}, map[string]any{
-			"task": taskPayload,
-			"technicalPlanPatch": map[string]any{
-				"contentGenerationTask":     taskPayload,
-				"contentGenerationSections": state.ContentGenerationSections,
-				"contentGenerationRuntime":  state.ContentGenerationRuntime,
-				"outlineData":               state.OutlineData,
-			},
-		})
+		return publish, saveFailure
 	})
 	globalFactsRunner := globalfacts.NewRunner(agentSvc, artifactSvc, d.Logger)
 	globalFactsRunner.SetOnDone(func(ctx context.Context, tenantID, projectID, taskID string, succeeded bool) {

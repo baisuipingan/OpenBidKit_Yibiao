@@ -65,12 +65,71 @@ type chatReply struct {
 			CachedTokens int `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
 	}
-	Error *struct{ Message string }
+	Error *textModelError
+}
+
+type textModelError struct {
+	Message string          `json:"message"`
+	Code    json.RawMessage `json:"code"`
+	Type    string          `json:"type"`
+}
+
+func (e *textModelError) Error() string {
+	if e.Message != "" {
+		return "模型返回错误: " + truncateStr(e.Message, 300)
+	}
+	return "模型返回错误"
 }
 
 type textStreamError string
 
 func (e textStreamError) Error() string { return string(e) }
+
+func canRetryTextStream(err error) bool {
+	var streamErr textStreamError
+	if errors.As(err, &streamErr) {
+		return true
+	}
+	var modelErr *textModelError
+	var httpErr *TextHTTPError
+	switch {
+	case errors.As(err, &modelErr):
+	case errors.As(err, &httpErr) && isTextGatewayError(httpErr.Status):
+		var response chatReply
+		if json.Unmarshal([]byte(httpErr.Body), &response) != nil {
+			return false
+		}
+		modelErr = response.Error
+	}
+	if modelErr == nil {
+		return false
+	}
+	if modelErr.Type == "upstream_error" {
+		switch strings.TrimSpace(modelErr.Message) {
+		case "Upstream service temporarily unavailable", "Upstream service overloaded, please retry later":
+			return true
+		}
+	}
+	var code string
+	if json.Unmarshal(modelErr.Code, &code) != nil {
+		return false
+	}
+	switch code {
+	case "upstream_http2_stream_error", "upstream_stream_read_error", "upstream_stream_truncated":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTextGatewayError(status int) bool {
+	switch status {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
 
 // RequestTextCompletion sends a direct OpenAI-compatible request and accumulates streamed text.
 func RequestTextCompletion(ctx context.Context, client *http.Client, tenantID string, provider Provider, cfg ModelConfig, messages any, opts TextCompletionOptions) (TextCompletion, error) {
@@ -154,13 +213,16 @@ func RequestTextCompletion(ctx context.Context, client *http.Client, tenantID st
 	// Some OpenAI-compatible endpoints return JSON even when stream is set.
 	var reply chatReply
 	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<20)).Decode(&reply); err != nil {
+		if errors.Is(err, io.EOF) {
+			return TextCompletion{}, errEmptyTextCompletion
+		}
 		return TextCompletion{}, errors.New("模型响应格式异常")
 	}
-	if reply.Error != nil && reply.Error.Message != "" {
-		return TextCompletion{}, fmt.Errorf("模型返回错误: %s", truncateStr(reply.Error.Message, 300))
+	if reply.Error != nil && (reply.Error.Message != "" || len(reply.Error.Code) > 0) {
+		return TextCompletion{}, reply.Error
 	}
 	if len(reply.Choices) == 0 {
-		return TextCompletion{}, errors.New("模型未返回内容")
+		return TextCompletion{}, errEmptyTextCompletion
 	}
 	return TextCompletion{
 		Content: reply.Choices[0].Message.Content, PromptTokens: reply.Usage.PromptTokens,
@@ -179,8 +241,8 @@ func readTextCompletionStream(input io.Reader) (TextCompletion, error) {
 			return false, nil
 		}
 		return consumeTextEvent(data, func(reply chatReply) error {
-			if reply.Error != nil && reply.Error.Message != "" {
-				return fmt.Errorf("模型返回错误: %s", truncateStr(reply.Error.Message, 300))
+			if reply.Error != nil && (reply.Error.Message != "" || len(reply.Error.Code) > 0) {
+				return reply.Error
 			}
 			if reply.Usage.PromptTokens != 0 || reply.Usage.CompletionTokens != 0 || reply.Usage.PromptDetails.CachedTokens != 0 {
 				result.PromptTokens, result.CompletionTokens = reply.Usage.PromptTokens, reply.Usage.CompletionTokens
@@ -217,11 +279,14 @@ func readTextCompletionStream(input io.Reader) (TextCompletion, error) {
 			}
 			event.WriteString(strings.TrimPrefix(data, " "))
 			if event.Len() > 4<<20 {
-				return TextCompletion{}, textStreamError("模型事件过大")
+				return TextCompletion{}, errors.New("模型事件过大")
 			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return TextCompletion{}, errors.New("模型事件过大")
+		}
 		return TextCompletion{}, textStreamError("无法读取模型事件流")
 	}
 	done, err := handle()
