@@ -143,6 +143,7 @@ type StartOptions struct {
 	Planning    *PlanningOptions
 	OnPlanning  func(context.Context, string, int, map[string]SectionPlanState, *imageplan.Plan, string) error
 	OnRestoring func(context.Context, string, bool) error
+	OnSaving    func(context.Context, string)
 
 	OnEvent func(agent.TaskEvent)
 	// OnProgress 工作区小节进度回调（增量，可在整任务完成前多次触发）。
@@ -398,6 +399,9 @@ func (r *Runner) Start(ctx context.Context, opts StartOptions) (*Result, error) 
 		if succeeded {
 			if err := os.WriteFile(filepath.Join(workspaceDir, finalizationReadyFile), nil, 0o600); err != nil {
 				return finish(fmt.Errorf("记录正文保存断点失败：%w", err))
+			}
+			if opts.OnSaving != nil {
+				opts.OnSaving(cctx, taskID)
 			}
 			files, err := contentFilesForSave(workspaceDir, opts.Sections, format, hasOriginalImages, saved)
 			if err != nil {

@@ -1708,6 +1708,123 @@
   gap: 10px;
 }
 
+.content-generation-status {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  border-top: 1px solid var(--yb-border-soft);
+  padding-top: 12px;
+}
+
+.content-generation-status-text {
+  display: flex;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--yb-text-soft);
+}
+
+.content-generation-status-text > span:first-child {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--yb-text);
+}
+
+.content-generation-status-text > span.is-error {
+  color: var(--yb-danger);
+}
+
+.content-generation-status-text > span.is-ready {
+  color: var(--yb-success-deep);
+}
+
+.content-generation-status-text > p {
+  flex: 0 0 100%;
+  overflow-wrap: anywhere;
+}
+
+.content-generation-status > .yb-progress-track {
+  flex-basis: 100%;
+}
+
+.content-audit-review {
+  width: min(660px, calc(100% - 24px));
+}
+
+.content-audit-issues {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.content-audit-issues > li {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--yb-border-soft);
+  border-radius: var(--yb-radius-md);
+  overflow-wrap: anywhere;
+}
+
+.content-audit-issue-title,
+.content-audit-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.content-audit-risk {
+  padding: 2px 8px;
+  border-radius: var(--yb-radius-pill);
+  background: var(--yb-success-soft);
+  color: var(--yb-success-deep);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.content-audit-risk.is-medium {
+  background: var(--yb-warning-soft);
+  color: var(--yb-warning-deep);
+}
+
+.content-audit-risk.is-high {
+  background: var(--yb-danger-soft);
+  color: var(--yb-danger);
+}
+
+.content-audit-issues p,
+.content-audit-evidence blockquote {
+  margin: 0;
+}
+
+.content-audit-suggestion,
+.content-audit-evidence {
+  color: var(--yb-text-soft);
+  font-size: 13px;
+}
+
+.content-audit-evidence {
+  border-left: 2px solid var(--yb-border-soft);
+  padding-left: 10px;
+}
+
+.content-audit-evidence blockquote {
+  flex: 0 0 100%;
+  white-space: pre-wrap;
+}
+
 /* 进度条已迁移到共享 .yb-progress-track（shared/ui/ProgressBar.tsx） */
 .content-generation-progress-card {
   overflow: hidden;

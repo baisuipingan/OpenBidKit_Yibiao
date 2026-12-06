@@ -136,6 +136,13 @@ RETURNING extra->'contentGenerationTask'`, tid, pid, taskID, message, step, stat
 	return task, err
 }
 
+func (s *TechnicalPlanService) PersistContentSaving(ctx context.Context, tenant, project, taskID string) (map[string]any, error) {
+	const message = "正在保存正文"
+	return s.persistContentPhase(ctx, tenant, project, taskID, message, 99,
+		map[string]any{"phase": "saving"},
+		map[string]any{"mode": "full", "phase": "saving", "phase_label": "保存正文", "step_label": message, "indeterminate": true})
+}
+
 func (s *TechnicalPlanService) PersistContentAuditProgress(ctx context.Context, tenant, project, taskID string, progress content.ConsistencyAuditProgress, failure string) (map[string]any, error) {
 	message := progress.Summary
 	if message == "" {
@@ -147,6 +154,7 @@ func (s *TechnicalPlanService) PersistContentAuditProgress(ctx context.Context, 
 	fields := map[string]any{
 		"phase": "auditing", "consistency_status": progress.Status,
 		"consistency_summary": progress.Summary, "consistency_remaining_issues": progress.Remaining,
+		"consistency_issue_details":     progress.IssueDetails,
 		"consistency_extract_completed": progress.Completed, "consistency_extract_total": progress.Total,
 		"consistency_error": failure,
 	}

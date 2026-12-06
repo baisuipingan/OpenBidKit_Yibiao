@@ -1106,6 +1106,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         warnings: result?.warnings || prev.warnings,
         filePath: result?.path,
         assetId: result?.assetId,
+        fileName: result?.fileName,
       }));
       showToast(result?.message || 'Word 已导出', result?.warnings?.length ? 'info' : 'success');
     } catch (error) {
@@ -1140,7 +1141,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   };
 
   const handleOpenExportedFile = async () => {
-    if (exportProgress.assetId && !exportProgress.filePath) {
+    if (isWebRuntime && exportProgress.assetId) {
       await downloadWordAsset(exportProgress.assetId, exportProgress.fileName);
       return;
     }
@@ -1446,7 +1447,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         tooltip: documentTaskRunning ? '查看调整对话' : canAdjustDocument ? '提交整本投标文件的调整要求' : '完成正文生成后可启用整本 AI 调整',
         onClick: () => setDocumentAdjustmentDialog({ requirement: '' }),
       }] : []),
-      {
+      ...(!isWebRuntime ? [{
         id: 'export-word',
         label: isExporting ? '导出中...' : '导出 Word',
         icon: <ToolbarDocumentIcon />,
@@ -1454,7 +1455,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         disabled: Boolean(exportBlockingTask) || isExporting || !state.outlineData,
         tooltip: contentTaskStatus === 'paused' ? '正文任务已暂停，请继续完成后导出' : exportBlockingTask ? `${exportBlockingTask[0]}进行中，完成后再导出` : isExporting ? 'Word 正在导出，请稍候' : '导出整本 Word，未完成的 AI 小节只保留标题',
         onClick: () => { void exportWordWithConfiguredTemplate(); },
-      },
+      }] : []),
     ]
     : [
       previousGenerationSettingsTab ? {
@@ -1489,7 +1490,11 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         onClick: () => setGenerationSettingsTab(nextGenerationSettingsTab.id),
       } : {
         id: 'next-step',
-        label: '下一步',
+        label: isWebRuntime && state.step === 'outline-generation' && steps[activeIndex + 1] === 'global-facts'
+          ? '继续：核对全局事实'
+          : isWebRuntime && (state.step === 'outline-generation' || state.step === 'global-facts') && steps[activeIndex + 1] === 'content-edit'
+            ? '继续：生成正文'
+            : '下一步',
         icon: <ToolbarArrowRightIcon />,
         variant: 'primary' as const,
         disabled: isNextDisabled,
@@ -1722,6 +1727,9 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           }}
           onContentGenerationOptionsChange={saveContentGenerationOptions}
           onContentGenerationReset={resetContentGeneration}
+          onExportWord={() => void exportWordWithConfiguredTemplate()}
+          exportDisabled={Boolean(exportBlockingTask)}
+          exporting={isExporting}
           onBusinessFillReviewConfirmed={isWebRuntime ? () => {
             void window.yibiao.technicalPlan.loadState()
               .then(latest => setState(latest))
@@ -1934,7 +1942,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           <Dialog.Content className={`export-progress-card${exportProgress.showPreview ? ' is-previewing' : ''}`} aria-describedby={undefined}>
             <div className="content-regenerate-card-head">
               <span className="section-kicker">Word 导出</span>
-              <Dialog.Title>{exportProgress.showPreview ? '整本排版预览' : exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : exportProgress.filePath ? '导出完成' : '本次未导出'}</Dialog.Title>
+              <Dialog.Title>{exportProgress.showPreview ? '整本排版预览' : exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : (exportProgress.filePath || exportProgress.assetId) ? '导出完成' : '本次未导出'}</Dialog.Title>
             </div>
             {exportProgress.showPreview && exportProgress.assetId ? <WordExportPreview assetId={exportProgress.assetId} /> : <div className="export-progress-body">
               {!exportProgress.sectionIssues?.length && <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />}
@@ -1967,10 +1975,10 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
             </div>}
             {!exportProgress.running && (
               <div className="content-regenerate-actions">
-                {!exportProgress.error && (exportProgress.filePath || exportProgress.assetId) && <button className={isWebRuntime && exportProgress.assetId ? 'secondary-action' : 'primary-action'} type="button" onClick={() => { void handleOpenExportedFile(); }}>{isWebRuntime ? '下载 Word' : '打开文件'}</button>}
                 {isWebRuntime && !exportProgress.error && exportProgress.assetId && !exportProgress.showPreview && (
-                  <button className="primary-action" type="button" onClick={() => setExportProgress(prev => ({ ...prev, showPreview: true }))}>预览整本排版</button>
+                  <button className="secondary-action" type="button" onClick={() => setExportProgress(prev => ({ ...prev, showPreview: true }))}>预览整本排版</button>
                 )}
+                {!exportProgress.error && (exportProgress.filePath || exportProgress.assetId) && <button className="primary-action" type="button" onClick={() => { void handleOpenExportedFile(); }}>{isWebRuntime ? '下载 Word' : '打开文件'}</button>}
                 {exportProgress.adjustmentFailureId && canAdjustDocument && (
                   <button className="primary-action" type="button" onClick={() => {
                     setDocumentAdjustmentDialog({ failureId: exportProgress.adjustmentFailureId });

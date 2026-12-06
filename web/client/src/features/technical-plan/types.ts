@@ -22,6 +22,15 @@ export type BackgroundTaskType = 'bid-section-extraction' | 'bid-analysis' | 'ou
 export type BackgroundTaskStatus = 'running' | 'pausing' | 'paused' | 'success' | 'error' | 'interrupted';
 export type ContentGenerationSectionStatus = 'idle' | 'pending' | 'running' | 'success' | 'error';
 export type ContentGenerationPhase = 'planning' | 'restoring' | 'generating' | 'sections-completed' | 'word-converting' | 'word-completed' | 'auditing' | 'table-cleaning' | 'word-adjusting' | 'layout-checking' | 'business-filling' | 'export-repair' | 'saving' | 'done';
+
+export interface ContentConsistencyIssue {
+  type: string;
+  severity: 'high' | 'medium' | 'low';
+  subject: string;
+  description: string;
+  evidence: Array<{ sectionId: string; sectionTitle: string; quote?: string }> | null;
+  suggestion?: string;
+}
 export type ContentTableRequirement = 'none' | 'light' | 'moderate' | 'heavy';
 export type SaveOutlineReason = 'sort' | 'edit' | 'delete' | 'add-root' | 'add-child' | 'replace';
 export type OutlineAttribute = '通用' | '商务/资信' | '技术' | '其他' | '目录' | '报价' | '业绩';
@@ -238,6 +247,7 @@ export interface BackgroundTaskState {
       consistency_error?: string;
       table_cleanup_error?: string;
       consistency_remaining_issues?: string[];
+      consistency_issue_details?: ContentConsistencyIssue[] | null;
       table_cleanup_total?: number;
       table_cleanup_completed?: number;
       layout_status?: 'checking' | 'supplementing' | 'rechecking' | 'completed';

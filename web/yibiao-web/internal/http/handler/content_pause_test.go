@@ -25,6 +25,7 @@ import (
 	"github.com/patrick/yibiao-web/internal/http/middleware"
 	"github.com/patrick/yibiao-web/internal/service"
 	"github.com/patrick/yibiao-web/internal/service/agent"
+	"github.com/patrick/yibiao-web/internal/service/agent/consistency"
 	"github.com/patrick/yibiao-web/internal/service/agent/content"
 	"github.com/patrick/yibiao-web/internal/service/artifact"
 	"github.com/patrick/yibiao-web/internal/service/imageplan"
@@ -93,6 +94,31 @@ func TestContentSaveFailureKeepsRestorationAndRetryPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPhase("saving")
+
+	if _, err := plan.PersistContentGenerationStartWithLayout(ctx, tenant, project, taskID, nil, false, service.TargetedContentGeneration{}, nil, service.ContentWordRange{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	progress := content.ConsistencyAuditProgress{
+		Status: "completed", Remaining: []string{"工期不一致"},
+		IssueDetails: []consistency.Issue{{Severity: consistency.SeverityHigh, Description: "工期不一致"}},
+	}
+	if _, err := plan.PersistContentAuditProgress(ctx, tenant, project, taskID, progress, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.PersistContentSaving(ctx, tenant, project, taskID); err != nil {
+		t.Fatal(err)
+	}
+	assertPhase("saving")
+	if err := plan.PersistContentGenerationSuccess(ctx, tenant, project, taskID, map[string]any{}, 1); err != nil {
+		t.Fatal(err)
+	}
+	var status, severity string
+	err = pool.QueryRow(ctx, `SELECT extra #>> '{contentGenerationTask,status}',
+		extra #>> '{contentGenerationTask,stats,content,consistency_issue_details,0,severity}'
+		FROM technical_plan_meta WHERE project_id=$1`, project).Scan(&status, &severity)
+	if err != nil || status != "success" || severity != consistency.SeverityHigh {
+		t.Fatalf("completed audit status = %q, severity = %q, error = %v", status, severity, err)
+	}
 }
 
 func testContentPauseAndResume(t *testing.T, legacy, targeted, replaceExisting bool) {

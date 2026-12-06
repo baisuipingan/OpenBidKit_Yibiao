@@ -359,6 +359,7 @@ UPDATE technical_plan_meta
 SET extra = extra || $3::jsonb || jsonb_build_object('contentGenerationTask',
   CASE WHEN extra #>> '{contentGenerationTask,task_id}' = $3::jsonb #>> '{contentGenerationTask,task_id}'
        AND (extra #>> '{contentGenerationTask,layout_enabled}' = 'true'
+            OR extra #> '{contentGenerationTask,stats,content,consistency_issue_details}' IS NOT NULL
             OR extra #> '{contentGenerationTask,target}' IS NOT NULL OR extra #> '{contentGenerationTask,image_plan}' IS NOT NULL
             OR extra #> '{contentGenerationTask,word_range}' IS NOT NULL
             OR extra #> '{contentGenerationTask,postprocessing}' IS NOT NULL)

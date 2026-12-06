@@ -6,7 +6,7 @@ import { trackConfigUsage } from '../../../shared/analytics/analytics';
 import { AppDialog, ProgressBar, ResumeBanner, useToast } from '../../../shared/ui';
 import { OUTLINE_CONTENT_MODE_LABELS } from '../../../shared/types';
 import type { OutlineContentMode, TechnicalPlanOutlineData as OutlineData, TechnicalPlanOutlineItem as OutlineItem, OutlineWordControlOptions } from '../../../shared/types';
-import type { BackgroundTaskState, BusinessFillReview, BusinessTemplateFillState, BusinessFillReviewSubmission, ContentGenerationOptions, ContentGenerationRuntimeState, ContentGenerationSectionStatus, ContentGenerationSections, DocumentAdjustmentRecord, DocumentAdjustmentTask, DocumentAdjustmentTurn, RulePageState, SectionAdjustmentTask } from '../types';
+import type { BackgroundTaskState, BusinessFillReview, BusinessTemplateFillState, BusinessFillReviewSubmission, ContentGenerationOptions, ContentGenerationPhase, ContentGenerationRuntimeState, ContentGenerationSectionStatus, ContentGenerationSections, DocumentAdjustmentRecord, DocumentAdjustmentTask, DocumentAdjustmentTurn, RulePageState, SectionAdjustmentTask } from '../types';
 import BusinessFillReviewDialog from '../components/BusinessFillReviewDialog';
 import ContentWordPreview from '../components/ContentWordPreview';
 import { normalizeContentGenerationOptions } from '../contentGenerationOptions';
@@ -44,6 +44,9 @@ interface ContentEditPageProps {
   onOpenGenerationSettingsAppearance: () => void;
   onContentGenerationOptionsChange: (options: ContentGenerationOptions) => Promise<void>;
   onContentGenerationReset: () => Promise<void>;
+  onExportWord: () => void;
+  exportDisabled: boolean;
+  exporting: boolean;
   onBusinessFillReviewConfirmed?: () => void;
   onBusinessFillReviewSave: (submission: BusinessFillReviewSubmission) => Promise<void>;
 }
@@ -59,6 +62,20 @@ interface OutlineNodeMeta {
 type ContentGenerationAction = 'start' | 'continue' | 'regenerate' | 'regenerate_section';
 
 const OUTLINE_SPLITTER_WIDTH = 8;
+const webContentPhaseLabels: Partial<Record<ContentGenerationPhase, string>> = {
+  planning: '编排正文',
+  restoring: '还原原方案',
+  generating: '撰写正文',
+  auditing: '核对正文一致性',
+  saving: '保存正文',
+  'word-adjusting': '调整字数',
+  'layout-checking': '检查排版',
+  'table-cleaning': '整理正文表格',
+  'business-filling': '填写商务模版',
+  'word-converting': '转换 Word',
+  'export-repair': '修复导出格式',
+};
+const auditSeverityLabels = { high: '高风险', medium: '中风险', low: '低风险' };
 
 // 布局开关只上报当前配图比例档位可用的布局，档位份额为 0 的布局不计入统计。
 function buildImageLayoutUsage(options: ContentGenerationOptions) {
@@ -247,6 +264,9 @@ function ContentEditPage({
   onOpenGenerationSettingsAppearance,
   onContentGenerationOptionsChange,
   onContentGenerationReset,
+  onExportWord,
+  exportDisabled,
+  exporting,
   onBusinessFillReviewConfirmed,
   onBusinessFillReviewSave,
 }: ContentEditPageProps) {
@@ -288,6 +308,7 @@ function ContentEditPage({
   const [submittingAdjustment, setSubmittingAdjustment] = useState(false);
   const [submittedAdjustment, setSubmittedAdjustment] = useState<SectionAdjustmentTask>();
   const [statsCollapsed, setStatsCollapsed] = useState(false);
+  const [auditReviewOpen, setAuditReviewOpen] = useState(false);
   const [progressNow, setProgressNow] = useState(Date.now);
   const [pausePending, setPausePending] = useState(false);
   const [developerStageActionPending, setDeveloperStageActionPending] = useState<'continue' | 'restart' | null>(null);
@@ -577,7 +598,9 @@ function ContentEditPage({
         : `${progressDetail?.step_label || '正在还原原方案内容'}，已完成 ${progressDetail?.completed || 0}/${progressDetail?.total || 0} 个小节。`
     : auditing
       ? `${paused ? '已暂停：' : ''}${consistencyStatus === 'extracting'
-        ? `一致性审计：正在并发核对小节事实，已完成 ${consistencyExtractCompleted}/${consistencyExtractTotal} 个小节。`
+        ? isWebRuntime
+          ? consistencyExtractTotal ? `已核对 ${consistencyExtractCompleted}/${consistencyExtractTotal} 批正文。` : '正在核对正文事实。'
+          : `一致性审计：正在并发核对小节事实，已完成 ${consistencyExtractCompleted}/${consistencyExtractTotal} 个小节。`
         : `正在跨节比对并修复一致性问题。${contentStats?.consistency_summary || ''}`}`
       : tableCleaning
         ? `${paused ? '已暂停：' : ''}将数据表格转换为普通文字，保留图片表格。${tableCleanupTotal ? `已处理 ${tableCleanupCompleted}/${tableCleanupTotal} 个小节。` : '正在检查本次正文。'}`
@@ -609,6 +632,29 @@ function ContentEditPage({
               : '当前目录没有 AI 生成小节，点击“填写商务模版”后将结合资信库和招标文件填写商务模版。',
     ...(ruleChapterIds.size ? { rulePage: `规则和页码：${rulePage?.phase === 'completed' ? `已编制 ${rulePage.table_count} 张表，${rulePage.row_count} 行` : rulePageLabel}` } : {}),
   } : null;
+  const auditIssueDetails = contentStats?.consistency_issue_details;
+  const auditIssueDescriptions = contentStats?.consistency_remaining_issues;
+  const auditIssueCount = auditIssueDetails?.length || auditIssueDescriptions?.length || 0;
+  const phaseLabel = businessOnly || businessFill?.status === 'error' || awaitingBusinessReview
+    ? '填写商务模版'
+    : (contentStats?.phase && webContentPhaseLabels[contentStats.phase]) || '生成正文';
+  const wordReady = task?.status === 'success' && (businessOnly ? businessCompleted : leaves.length > 0 && completedCount === leaves.length);
+  const webStatusLabel = exporting ? '正在导出 Word'
+    : pausing ? '正在暂停'
+    : paused ? '已暂停'
+    : taskFailed ? (retryingSave ? '正文保存失败' : task?.status === 'interrupted' ? '任务已中断' : `${phaseLabel}失败`)
+    : awaitingBusinessReview ? '等待确认商务模版'
+    : running ? `正在${phaseLabel}`
+    : wordReady && !exportDisabled ? '可以导出 Word'
+    : '';
+  const webStatusDescription = paused ? `暂停在「${phaseLabel}」，点击“继续”从原进度恢复。`
+    : retryingSave ? '已生成的正文保留在任务中，点击“重试保存正文”即可继续保存。'
+    : taskFailed ? taskErrorMessage
+    : awaitingBusinessReview ? '请先确认商务模版字段，系统会继续处理。'
+    : running && auditing ? progressDescription : '';
+  const webTaskProgress = Math.min(99, Math.max(0, task?.progress || 0));
+  const showContentCount = leaves.length > 0 && (!retryingSave || completedCount > 0);
+  const saving = isWebRuntime && running && phaseLabel === '保存正文';
   const selectedStatus = selectedItem ? outlineMeta.get(selectedItem.id)?.status || 'idle' : 'idle';
   const retryableSection = isWebRuntime && !documentAdjustmentEnabled && selectedItem && selectedIsWord
     && selectedStatus === 'error' && !selectedWebBody.trim() ? selectedItem : null;
@@ -673,6 +719,8 @@ function ContentEditPage({
 
   const generationButtonLabel = pausing
     ? '正在暂停中...'
+    : saving
+      ? '正在保存'
     : running
       ? '暂停'
       : paused
@@ -1183,7 +1231,7 @@ function ContentEditPage({
         <div>
           <span className="section-kicker">STEP {stepNumber}</span>
           <strong>正文生成</strong>
-          <p>对标记为“AI生成”的叶子小节生成正文；存在商务模版时同步填写模版字段，其他模式保留为待处理。</p>
+          {!isWebRuntime && <p>对标记为“AI生成”的叶子小节生成正文；存在商务模版时同步填写模版字段，其他模式保留为待处理。</p>}
         </div>
         <div className="content-generation-stats" aria-label="正文生成统计">
           <span><strong>{leaves.length}</strong> 个 AI 小节</span>
@@ -1252,11 +1300,34 @@ function ContentEditPage({
               </button>
             </>
           ) : (
-            <button type="button" className="primary-action" onClick={handleGenerationButtonClick} disabled={generationSubmitting || sectionSubmitting || adjustmentInFlight || pausing || (!leaves.length && !bidTemplateExists)}>
+            <button type="button" className={isWebRuntime && wordReady ? 'secondary-action' : 'primary-action'} onClick={handleGenerationButtonClick} disabled={generationSubmitting || sectionSubmitting || adjustmentInFlight || pausing || saving || (isWebRuntime && exporting) || (!leaves.length && !bidTemplateExists)}>
               {generationButtonLabel}
             </button>
           )}
+          {isWebRuntime && !exportDisabled && !exporting && (
+            <button type="button" className={wordReady ? 'primary-action' : 'secondary-action'} onClick={onExportWord}>
+              {wordReady ? '导出 Word' : '导出当前草稿'}
+            </button>
+          )}
         </div>
+        {isWebRuntime && (webStatusLabel || auditIssueCount > 0) && (
+          <div className="content-generation-status">
+            <div className="content-generation-status-text" role="status">
+              {webStatusLabel && <span className={taskFailed ? 'is-error' : wordReady ? 'is-ready' : undefined}>{webStatusLabel}</span>}
+              {showContentCount && <span>正文已完成 {completedCount}/{leaves.length} 节</span>}
+              {taskInFlight && !exporting && webTaskProgress > 0 && <span>任务进度 {webTaskProgress}%</span>}
+              {webStatusDescription && <p>{webStatusDescription}</p>}
+            </div>
+            {auditIssueCount > 0 && (
+              <button type="button" className="secondary-action" onClick={() => setAuditReviewOpen(true)}>
+                查看审计问题（{auditIssueCount}）
+              </button>
+            )}
+            {taskInFlight && !exporting && (
+              <ProgressBar value={webTaskProgress} label={webTaskProgress ? `正文任务进度 ${webTaskProgress}%` : '正文任务正在处理'} active />
+            )}
+          </div>
+        )}
       </section>
 
       <section
@@ -1308,7 +1379,7 @@ function ContentEditPage({
                 {businessPanel?.rulePage && <p>{businessPanel.rulePage}</p>}
                 {contentStats?.layout_summary && !layoutChecking && <p>{contentStats.layout_summary}</p>}
                 {contentStats?.consistency_status === 'completed' && !contentCorrecting && <p>{contentStats.consistency_summary}</p>}
-                {Boolean(contentStats?.consistency_remaining_issues?.length) && (
+                {!isWebRuntime && Boolean(contentStats?.consistency_remaining_issues?.length) && (
                   <details>
                     <summary>待人工复核的一致性问题</summary>
                     <ul>{contentStats?.consistency_remaining_issues?.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
@@ -1431,6 +1502,45 @@ function ContentEditPage({
           )}
         </article>
       </section>
+      {isWebRuntime && auditIssueCount > 0 && (
+        <AppDialog
+          open={auditReviewOpen}
+          onOpenChange={setAuditReviewOpen}
+          title="一致性审计待复核"
+          description={contentStats?.consistency_summary}
+          cardClassName="content-audit-review"
+          actions={<button type="button" className="secondary-action" onClick={() => setAuditReviewOpen(false)}>关闭</button>}
+        >
+          <ul className="content-audit-issues">
+            {auditIssueDetails?.length ? auditIssueDetails.map((issue, index) => (
+              <li key={index}>
+                <div className="content-audit-issue-title">
+                  <strong>{issue.subject || issue.type}</strong>
+                  {auditSeverityLabels[issue.severity] && (
+                    <span className={`content-audit-risk is-${issue.severity}`}>{auditSeverityLabels[issue.severity]}</span>
+                  )}
+                </div>
+                <p>{issue.description}</p>
+                {issue.suggestion && <p className="content-audit-suggestion">{issue.suggestion}</p>}
+                {issue.evidence?.map((evidence, evidenceIndex) => {
+                  const linked = findItemPath(outlineData.outline, evidence.sectionId)?.at(-1);
+                  const title = [linked?.number, linked?.title || evidence.sectionTitle].filter(Boolean).join(' ') || '原文证据';
+                  return (
+                    <div className="content-audit-evidence" key={evidenceIndex}>
+                      <strong>{title}</strong>
+                      {linked && <button type="button" className="text-button" aria-label={`查看小节 ${title}`} onClick={() => {
+                        selectOutlineItem(linked);
+                        setAuditReviewOpen(false);
+                      }}>查看小节</button>}
+                      {evidence.quote && <blockquote>{evidence.quote}</blockquote>}
+                    </div>
+                  );
+                })}
+              </li>
+            )) : auditIssueDescriptions?.map((issue, index) => <li key={index}>{issue}</li>)}
+          </ul>
+        </AppDialog>
+      )}
 
       <AppDialog
         open={adjustmentItem !== null}

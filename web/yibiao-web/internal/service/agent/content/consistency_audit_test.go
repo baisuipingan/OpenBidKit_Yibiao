@@ -3,6 +3,7 @@ package content
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -113,5 +114,87 @@ func TestConsistencyAuditResumesCompletedBatches(t *testing.T) {
 	defer mu.Unlock()
 	if want := []string{"a:true", "b:true", "b:false", "b:true", "c:true", "c:false"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("model calls = %v, want %v", calls, want)
+	}
+}
+
+func TestConsistencyAuditPersistsFinalIssueDetailsAcrossResume(t *testing.T) {
+	directory := t.TempDir()
+	sectionDir := filepath.Join(directory, SectionsDir)
+	if err := os.Mkdir(sectionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sectionFile := filepath.Join(sectionDir, "a.html")
+	original := "<p>施工工期为 60 天。人员仍待核对。</p>"
+	if err := os.WriteFile(sectionFile, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(Manifest{BodyFormat: BodyFormatHTML, Generated: []SectionState{
+		{NodeID: "a", Title: "施工安排", File: "a.html", Status: "done"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, ManifestFile), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initial := consistency.Issue{
+		Description: "施工工期有矛盾", Severity: consistency.SeverityHigh, Suggestion: "统一为 90 天",
+		Evidence: []consistency.Evidence{{SectionID: "a", SectionTitle: "施工安排", Quote: "施工工期为 60 天。"}},
+	}
+	final := consistency.Issue{
+		Type: consistency.TypeInternalContradiction, Description: "人员数量需人工核对", Severity: consistency.SeverityMedium,
+		Subject: "人员数量", Suggestion: "核对人员表",
+		Evidence: []consistency.Evidence{{SectionID: "a", SectionTitle: "施工安排", Quote: "人员仍待核对。"}},
+	}
+	publishError := errors.New("progress subscriber unavailable")
+	options := ConsistencyAuditOptions{
+		Sections:  []Section{{NodeID: "a", Title: "施工安排"}},
+		Completed: map[string]string{"a": mustTableCleanupBody(t, original)},
+		Check: func(_ context.Context, sections []consistency.Section, onBatch func(int, int) error, _ consistency.BatchCheckpoint) (*consistency.Report, error) {
+			if onBatch != nil {
+				return &consistency.Report{Issues: []consistency.Issue{initial}}, nil
+			}
+			if !strings.Contains(sections[0].Content, "施工工期为 90 天。") {
+				t.Fatalf("recheck did not use repaired content: %q", sections[0].Content)
+			}
+			return &consistency.Report{Issues: []consistency.Issue{final}}, nil
+		},
+		Repair: func(context.Context, string) (string, error) {
+			return `{"edits":[{"issue":1,"before":"施工工期为 60 天。","after":"施工工期为 90 天。"}]}`, nil
+		},
+		Progress: func(progress ConsistencyAuditProgress) error {
+			if progress.Status == "completed" {
+				return publishError
+			}
+			return nil
+		},
+	}
+	if err := RunConsistencyAudit(t.Context(), directory, options); !errors.Is(err, publishError) {
+		t.Fatalf("expected completion publish failure, got %v", err)
+	}
+	savedSection, err := os.ReadFile(sectionFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.Completed["a"] = mustTableCleanupBody(t, string(savedSection))
+	options.Check = func(context.Context, []consistency.Section, func(int, int) error, consistency.BatchCheckpoint) (*consistency.Report, error) {
+		t.Fatal("completed checkpoint unexpectedly ran the audit again")
+		return nil, nil
+	}
+	options.Repair = func(context.Context, string) (string, error) {
+		t.Fatal("completed checkpoint unexpectedly ran the repair again")
+		return "", nil
+	}
+	var progress ConsistencyAuditProgress
+	options.Progress = func(current ConsistencyAuditProgress) error {
+		progress = current
+		return nil
+	}
+	if err := RunConsistencyAudit(t.Context(), directory, options); err != nil {
+		t.Fatal(err)
+	}
+	if progress.Status != "completed" || !reflect.DeepEqual(progress.Remaining, []string{final.Description}) ||
+		!reflect.DeepEqual(progress.IssueDetails, []consistency.Issue{final}) {
+		t.Fatalf("unexpected completed audit progress: %+v", progress)
 	}
 }

@@ -108,8 +108,17 @@ func TestContentResumeSavesCompletedWorkspaceAfterArtifactFailure(t *testing.T) 
 	agents.SetTaskRunRecorder(runs)
 
 	runner := NewRunner(agents, assets, log)
+	saving := make(chan string, 1)
 	published := make(chan string, 1)
 	runner.SetOnContentDone(func(_ context.Context, _, _, _ string, agentFailure, saveFailure error, _ *OriginalRestorationStats) (func(), error) {
+		select {
+		case taskID := <-saving:
+			if taskID == "" {
+				t.Error("saving phase missing task ID")
+			}
+		default:
+			t.Error("saving phase was not announced before finalization")
+		}
 		if agentFailure != nil {
 			t.Errorf("unexpected Agent error: %v", agentFailure)
 		}
@@ -132,6 +141,7 @@ func TestContentResumeSavesCompletedWorkspaceAfterArtifactFailure(t *testing.T) 
 	options := StartOptions{
 		TenantID: tenant, ProjectID: project, TenderMarkdownPath: source, Sections: []Section{section},
 		Provider: agent.Provider{BaseURL: fake.URL, Model: "fixture", APIKey: "fixture"},
+		OnSaving: func(_ context.Context, taskID string) { saving <- taskID },
 	}
 	waitForStatus := func(expected string) {
 		t.Helper()

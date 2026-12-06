@@ -21,6 +21,7 @@ type ConsistencyAuditProgress struct {
 	Completed, Total int
 	Summary          string
 	Remaining        []string
+	IssueDetails     []consistency.Issue
 }
 
 type ConsistencyAuditOptions struct {
@@ -34,12 +35,13 @@ type ConsistencyAuditOptions struct {
 }
 
 type auditCheckpoint struct {
-	SectionIDs []string
-	Report     *consistency.Report
-	Batches    map[string]*consistency.Report `json:",omitempty"`
-	Repairs    map[string]auditRepair
-	Remaining  []string
-	Complete   bool
+	SectionIDs   []string
+	Report       *consistency.Report
+	Batches      map[string]*consistency.Report `json:",omitempty"`
+	Repairs      map[string]auditRepair
+	Remaining    []string
+	IssueDetails []consistency.Issue `json:",omitempty"`
+	Complete     bool
 }
 
 type auditRepair struct {
@@ -167,7 +169,9 @@ func RunConsistencyAudit(ctx context.Context, directory string, opts Consistency
 			return err
 		}
 	}
-	for _, issue := range report.Issues {
+	checkpoint.IssueDetails = report.Issues
+	checkpoint.Remaining = nil
+	for _, issue := range checkpoint.IssueDetails {
 		checkpoint.Remaining = append(checkpoint.Remaining, issue.Description)
 	}
 	checkpoint.Complete = true
@@ -185,8 +189,10 @@ func (c auditCheckpoint) progress() ConsistencyAuditProgress {
 			fixed++
 		}
 	}
-	return ConsistencyAuditProgress{Status: "completed", Remaining: c.Remaining,
-		Summary: fmt.Sprintf("修复 %d 个小节，仍有 %d 项待人工复核", fixed, len(c.Remaining))}
+	return ConsistencyAuditProgress{
+		Status: "completed", Remaining: c.Remaining, IssueDetails: c.IssueDetails,
+		Summary: fmt.Sprintf("修复 %d 个小节，仍有 %d 项待人工复核", fixed, len(c.Remaining)),
+	}
 }
 
 func auditSectionRepair(ctx context.Context, opts ConsistencyAuditOptions, section consistency.Section, issues []consistency.Issue) (string, error) {

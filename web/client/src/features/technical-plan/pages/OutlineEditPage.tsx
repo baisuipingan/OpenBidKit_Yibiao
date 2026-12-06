@@ -234,6 +234,7 @@ function OutlineEditPage({
   onOutlineSelectionSaved,
   onSortGuardChange,
 }: OutlineEditPageProps) {
+  const isWebRuntime = window.yibiao?.platform === 'web';
   const [expandedItems, setExpandedItems] = useState<Set<string>>(new Set());
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
@@ -284,6 +285,10 @@ function OutlineEditPage({
   const rulePageCompiling = ['running', 'pausing', 'paused'].includes(rulePageCompileTask?.status || '');
   const outlineSortLocked = generating || templateExtracting || contentMutationLocked || rulePageCompiling || savingSort || aiAdjustmentRunning;
   const outlineMutationLocked = outlineSortLocked || documentAdjustmentEnabled;
+  const outlineStopped = taskFailed || task?.status === 'interrupted';
+  const canGenerateOutline = Boolean(projectOverview && bidAnalysisReady)
+    && !generating && !templateExtracting && !sorting && !contentMutationLocked && !rulePageCompiling;
+  const hasCurrentWebOutline = isWebRuntime && Boolean(outlineData) && !outlineModeRequiresRegeneration && !outlineStopped;
   const progressLogs = progressTask?.logs || [];
   const latestLog = progressLogs[progressLogs.length - 1];
   const progress = panelBusy
@@ -304,7 +309,6 @@ function OutlineEditPage({
         : hasOutlineSelection
           ? outlineSelection?.confirmed ? '已确认' : '待确认'
           : '未开始';
-  const aiStatusTitle = awaitingOutlineSelection ? '等待确认一级目录' : generating ? 'AI 正在工作' : taskFailed ? '生成失败' : outlineData ? '目录已生成' : '等待生成';
   const statusMessage = templateExtracting
     ? latestLog || '正在重新提取投标模版'
     : taskFailed ? task?.error || latestLog || '目录生成失败，请查看开发者日志。' : latestLog || '点击生成目录后，这里会显示目录生成、审核和修正过程。';
@@ -313,6 +317,32 @@ function OutlineEditPage({
   const effectiveStartedAt = Number.isFinite(startedAt) ? startedAt : localStartAt;
   const elapsedText = panelBusy && effectiveStartedAt ? `已运行 ${formatDuration(nowTick - effectiveStartedAt)}` : '';
   const staleText = panelBusy && Number.isFinite(updatedAt) ? `最近更新 ${Math.floor(Math.max(0, nowTick - updatedAt) / 1000)} 秒前` : '';
+  const showWebProgress = isWebRuntime && panelBusy && !awaitingOutlineSelection;
+  const webProgress = startingOutline && !taskRunning ? 5 : progress;
+  const generateLabel = generating
+    ? 'AI 正在生成目录'
+    : isWebRuntime && outlineStopped
+      ? '重试生成目录'
+      : outlineData
+        ? '重新生成目录'
+        : isWebRuntime ? '生成标书目录' : '生成目录';
+
+  let webOutlineMessage = '';
+  if (awaitingOutlineSelection) {
+    webOutlineMessage = '一级目录已就绪，确认选用哪些章节后继续生成。';
+  } else if (startingOutline && !taskRunning) {
+    webOutlineMessage = '正在启动目录生成。';
+  } else if (panelBusy) {
+    webOutlineMessage = progressTask?.message || latestLog || (templateExtracting ? '正在重新提取投标模版。' : '正在生成标书目录。');
+  } else if (outlineStopped) {
+    webOutlineMessage = task?.error || (taskFailed ? '目录生成失败，可以重试。' : '目录生成中断，可以重试。');
+  } else if (outlineModeRequiresRegeneration) {
+    webOutlineMessage = '生成范围已改变，请重新生成目录。';
+  } else if (outlineData && !outlineMutationLocked && !sorting) {
+    webOutlineMessage = '目录已生成。选择章节可编辑标题和描述，核对后进入下一步。';
+  } else if (!projectOverview || !bidAnalysisReady) {
+    webOutlineMessage = '请先返回上一步，完成必填的招标文件解析项。';
+  }
   useEffect(() => {
     let cancelled = false;
     loadWorkspaceRuntime().then((cfg) => {
@@ -811,20 +841,36 @@ function OutlineEditPage({
     <div className="plan-step-body outline-generation-page">
       <section className="outline-command-bar">
         <div>
-          <span className="section-kicker">STEP {stepNumber}</span>
-          <strong>目录生成</strong>
-          <p>{`生成范围：${outlineModeLabels[outlineMode]}；${hasOriginalPlan ? `当前原方案目录使用方式：${outlineExpansionModeLabels[outlineExpansionMode]}；` : ''}参考知识库：${referenceKnowledgeDocumentIds.length ? `已选择 ${referenceKnowledgeDocumentIds.length} 个文档` : '未选择'}。`}</p>
-          {outlineModeRequiresRegeneration && <p>生成范围已改变，当前目录仍为原生成结果，请重新生成目录使新范围生效。</p>}
+          {!isWebRuntime && <span className="section-kicker">STEP {stepNumber}</span>}
+          <strong>{isWebRuntime ? '标书目录' : '目录生成'}</strong>
+          {(!isWebRuntime || !panelBusy) && (
+            <p>{`生成范围：${outlineModeLabels[outlineMode]}；${hasOriginalPlan ? `当前原方案目录使用方式：${outlineExpansionModeLabels[outlineExpansionMode]}；` : ''}参考知识库：${referenceKnowledgeDocumentIds.length ? `已选择 ${referenceKnowledgeDocumentIds.length} 个文档` : '未选择'}。`}</p>
+          )}
+          {isWebRuntime ? (
+            <>
+              <p role="status">
+                {webOutlineMessage}
+                {showWebProgress && ` ${webProgress}%`}
+              </p>
+              {showWebProgress && (
+                <div role="progressbar" aria-label="目录生成进度" aria-valuenow={webProgress}>
+                  <ProgressBar value={webProgress} active />
+                </div>
+              )}
+            </>
+          ) : outlineModeRequiresRegeneration && <p>生成范围已改变，当前目录仍为原生成结果，请重新生成目录使新范围生效。</p>}
         </div>
         <div className="outline-command-actions">
           {awaitingOutlineSelection && (
-            <button type="button" className="secondary-action" onClick={() => setSelectionDialogOpen(true)}>
-              确认一级目录
+            <button type="button" className={isWebRuntime ? 'primary-action' : 'secondary-action'} onClick={() => setSelectionDialogOpen(true)}>
+              {isWebRuntime ? '确认一级目录并继续' : '确认一级目录'}
             </button>
           )}
-          <button type="button" className="primary-action" onClick={() => void generateOutline()} disabled={generating || templateExtracting || sorting || contentMutationLocked || rulePageCompiling || !projectOverview || !bidAnalysisReady}>
-            {generating ? 'AI 正在生成目录' : outlineData ? '重新生成目录' : '生成目录'}
-          </button>
+          {(!isWebRuntime || !panelBusy) && (
+            <button type="button" className={hasCurrentWebOutline ? 'secondary-action' : 'primary-action'} onClick={() => void generateOutline()} disabled={!canGenerateOutline}>
+              {generateLabel}
+            </button>
+          )}
         </div>
       </section>
 
@@ -928,10 +974,14 @@ function OutlineEditPage({
             </div>
           ) : (
             <div className="markdown-empty-state outline-empty-state">
-              <strong>{awaitingOutlineSelection ? '一级目录已生成' : '尚未生成目录'}</strong>
-              <p>{awaitingOutlineSelection
-                ? '请查看并确认需要继续使用的一级目录。'
-                : taskFailed ? '上次目录生成未完成，请重新生成目录。' : '先完成招标文件解析，再生成技术方案目录。'}</p>
+              <strong>{awaitingOutlineSelection ? (isWebRuntime ? '一级目录待确认' : '一级目录已生成') : isWebRuntime && generating ? '正在编制目录' : '尚未生成目录'}</strong>
+              {isWebRuntime ? (
+                !generating && !outlineStopped && canGenerateOutline && <p>根据招标要求和已解析的评分项生成目录，生成后可编辑。</p>
+              ) : (
+                <p>{awaitingOutlineSelection
+                  ? '请查看并确认需要继续使用的一级目录。'
+                  : taskFailed ? '上次目录生成未完成，请重新生成目录。' : '先完成招标文件解析，再生成技术方案目录。'}</p>
+              )}
             </div>
           )}
         </section>
@@ -1002,7 +1052,7 @@ function OutlineEditPage({
                 </>
               )}
             </div>
-          ) : (
+          ) : (!isWebRuntime || Boolean(activeOutlineData?.outline?.length)) && (
             <div className="markdown-empty-state outline-empty-state">
               <strong>选择一个目录项</strong>
               <p>在左侧目录树中选择章节后，可查看并编辑标题和描述。</p>

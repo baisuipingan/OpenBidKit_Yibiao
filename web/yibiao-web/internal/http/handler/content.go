@@ -433,6 +433,7 @@ func (h *Content) Generate(c echo.Context) error {
 		Planning:              planning,
 		OnPlanning:            h.contentPlanningObserver(tenantID, projectID, userID),
 		OnRestoring:           h.contentRestorationObserver(tenantID, projectID, userID),
+		OnSaving:              h.contentSavingObserver(tenantID, projectID, userID),
 		OnEvent:               onEvent,
 		OnWordRepair:          h.contentWordRepairStage(wordRange, tenantID, projectID, userID, planState, globalFacts, provider, modelCfg, sections),
 		OnAudit:               h.contentAuditStage(postprocessing.Audit, tenantID, projectID, userID, globalFacts, provider, modelCfg, planState, sections),
@@ -529,6 +530,21 @@ func (h *Content) Generate(c echo.Context) error {
 	}
 
 	return httpx.OK(c, resp)
+}
+
+func (h *Content) contentSavingObserver(tenant, project, owner string) func(context.Context, string) {
+	return func(ctx context.Context, taskID string) {
+		statusCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		task, err := h.planSvc.PersistContentSaving(statusCtx, tenant, project, taskID)
+		if err != nil {
+			h.logger.Warn("写入正文保存阶段失败", "task_id", taskID, "error", err)
+			return
+		}
+		h.publishContentTask(tenant, owner, project, map[string]any{
+			"task": task, "technicalPlanPatch": map[string]any{"contentGenerationTask": task},
+		})
+	}
 }
 
 func (h *Content) contentProgressObserver(tenantID, projectID, userID string, target service.TargetedContentGeneration) func(content.ProgressSnapshot) {
@@ -1400,6 +1416,7 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 		},
 		OnPlanning:     h.contentPlanningObserver(tenantID, projectID, userID),
 		OnRestoring:    h.contentRestorationObserver(tenantID, projectID, userID),
+		OnSaving:       h.contentSavingObserver(tenantID, projectID, userID),
 		OnEvent:        onEvent,
 		OnWordRepair:   h.contentWordRepairStage(wordRange, tenantID, projectID, userID, planState, globalFacts, provider, modelCfg, sections),
 		OnAudit:        h.contentAuditStage(postprocessing.Audit, tenantID, projectID, userID, globalFacts, provider, modelCfg, planState, sections),
