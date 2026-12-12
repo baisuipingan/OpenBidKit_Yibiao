@@ -217,6 +217,18 @@ func (s *TechnicalPlanService) ApplySectionAdjustment(ctx context.Context, tenan
 			"id": before.ID, "title": before.Title, "status": "success",
 			"content": content.SectionPreview(body.Content, body.Text), "words": body.Words,
 		})
+		if task["consistencyFix"] != nil {
+			next := append([]OutlineNode(nil), state.Outline...)
+			for i := range next {
+				if next[i].NodeID == before.ID {
+					next[i].Content = body.Content
+				}
+			}
+			records, _ := json.Marshal(reviewFix(state, next, task))
+			if _, err := tx.Exec(ctx, `UPDATE technical_plan_meta SET extra=jsonb_set(extra,'{resolvedConsistencyIssues}',$3::jsonb) WHERE tenant_id=$1 AND project_id=$2`, tid, pid, records); err != nil {
+				return err
+			}
+		}
 		taskJSON, err := json.Marshal(task)
 		if err != nil {
 			return err

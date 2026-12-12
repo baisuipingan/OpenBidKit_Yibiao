@@ -857,11 +857,13 @@ export interface MiloBidBridge {
     readTenderSourceMarkdown: (sourceId: string) => Promise<string>;
     updateTenderDocRole: (sourceId: string, docRole: 'tender' | 'boq' | 'drawing' | 'addendum') => Promise<TechnicalPlanState>;
     updateStep: (step: TechnicalPlanStep) => Promise<void>;
+    deliveryField: (request: { documentId: string; lot: string; fieldId: string; rank?: boolean }) => Promise<import('../../features/technical-plan/types').FieldSuggestions>;
+    fillDeliveryField: (request: { documentId: string; lot: string; fieldId: string; value: string }) => Promise<TechnicalPlanState>;
     reviewDelivery: (request: { documentId: string; confirmAsset?: string; verified?: string[] }) => Promise<import('../../features/technical-plan/types').DeliveryCheck>;
     saveProjectFoundation: (request: { revision: string; facts?: string; confirm?: boolean; confirmAnalysis?: boolean; rules?: import("../../features/technical-plan/types").CompilationRules }) => Promise<TechnicalPlanState>;
     reviewProjectFoundation: (request: { revision: string }) => Promise<TechnicalPlanState>;
     saveBidAnalysisConfig: (payload: { mode?: BidAnalysisMode; selectedTaskIds?: string[]; bidSectionMode?: BidSectionMode; bidSectionAutoEnabled?: boolean; scoringPoints?: ScoringPointItem[]; scoringRevision?: string }) => Promise<TechnicalPlanState>;
-    saveResolvedConsistencyIssues?: (resolved: Record<string, unknown>) => Promise<TechnicalPlanState>;
+    saveResolvedConsistencyIssues?: (resolved: Record<string, unknown>, documentId?: string) => Promise<TechnicalPlanState>;
     saveOutlineSelection: (payload: SaveOutlineSelectionRequest) => Promise<{ success: boolean }>;
     saveOutline: (payload: SaveOutlineRequest) => Promise<Partial<TechnicalPlanState>>;
     saveGlobalFacts: (globalFacts: GlobalFactGroupState[]) => Promise<Partial<TechnicalPlanState>>;
@@ -900,6 +902,7 @@ export interface MiloBidBridge {
   rejectionCheck: {
     loadState: () => Promise<RejectionCheckWorkspaceState>;
     importDocument: (role: RejectionDocumentRole, filePaths?: string[]) => Promise<{ success: boolean; message?: string }>;
+    importProjectBids: (assetIds: string[], replaceBids?: boolean) => Promise<{success: boolean; message?: string}>;
     importTenderFromTechnicalPlan: () => Promise<{ success: boolean; message?: string }>;
     removeDocument: (role: RejectionDocumentRole, documentId?: string) => Promise<void>;
     saveUiState: (payload: Partial<Pick<RejectionCheckWorkspaceState, 'step' | 'activeDocumentTab' | 'activeResultTab' | 'activeCheckResultTab' | 'customCheckItems' | 'checkOptions'>>) => Promise<void>;
@@ -911,6 +914,7 @@ export interface MiloBidBridge {
     loadState: () => Promise<BlindCheckWorkspaceState>;
     /** 复制到工作区后作为待检文档；会取消正在运行的检查。 */
     importFile: (filePath: string) => Promise<BlindCheckWorkspaceState>;
+    importProjectBid: (assetId: string) => Promise<BlindCheckWorkspaceState>;
     removeFile: () => Promise<BlindCheckWorkspaceState>;
     saveUiState: (payload: Partial<Pick<BlindCheckWorkspaceState, 'step' | 'presetTab' | 'resultTab'>>) => Promise<void>;
     listPresets: () => Promise<BlindCheckPreset[]>;
@@ -968,14 +972,15 @@ export interface MiloBidBridge {
     startGlobalFactsGeneration: (payload: unknown) => Promise<unknown>;
     startGlobalFactsAdjustment?: StartTechnicalPlanAdjustment;
     startContentGeneration: (payload: unknown) => Promise<unknown>;
-    startBidDocumentAdjustment?: (payload: { requirement: string; sectionIds?: string[] } | { resume: true }) => Promise<{
+    stopAdjustment: (payload: { taskId: string }) => Promise<{ success: boolean }>;
+    startBidDocumentAdjustment?: (payload: { requirement: string; sectionIds?: string[]; consistencyFix?: import('../../features/technical-plan/types').ConsistencyFix } | { resume: true; retryTaskId?: string }) => Promise<{
       success: boolean;
       taskId: string;
       task: DocumentAdjustmentTask;
       documentAdjustmentHistory: DocumentAdjustmentRecord[];
       documentAdjustmentConversation: DocumentAdjustmentTurn[];
     }>;
-    startSectionAdjustment?: (payload: { sectionId: string; requirement: string }) => Promise<{
+    startSectionAdjustment?: (payload: { sectionId: string; requirement: string; consistencyFix?: import('../../features/technical-plan/types').ConsistencyFix }) => Promise<{
       success: boolean;
       taskId: string;
       status: 'running';
@@ -986,10 +991,10 @@ export interface MiloBidBridge {
     startRejectionCheck: (payload: unknown) => Promise<unknown>;
     startDuplicateAnalysis: (payload: unknown) => Promise<unknown>;
     /** aiReview：仅程序检查（false）或程序检查 + AI 复核（true）。 */
-    startBlindCheck: (payload: { aiReview: boolean }) => Promise<unknown>;
+    startBlindCheck: (payload: { aiReview: boolean; expectedAsset?: string }) => Promise<unknown>;
     /** ai：仅程序修复（false）或程序修复 + AI 修复（true）。 */
     startBlindCheckFix: (payload: { ai: boolean }) => Promise<unknown>;
-    startBlindCheckPresetExtraction: (payload: { source: 'technical-plan' | 'file'; filePath?: string }) => Promise<unknown>;
+    startBlindCheckPresetExtraction: (payload: { source: 'technical-plan' | 'file'; filePath?: string; checkAsset?: string }) => Promise<unknown>;
     startFeasibilityAnalysis: (payload?: unknown) => Promise<{ task?: FeasibilityBackgroundTaskState } | void>;
     startFeasibilityOutline: (payload?: unknown) => Promise<{ task?: FeasibilityBackgroundTaskState } | void>;
     startFeasibilityOutlineAdjustment: (payload: { requirement: string; confirmInvalidateContent: boolean }) => Promise<{ task: FeasibilityBackgroundTaskState }>;
@@ -1305,6 +1310,7 @@ export interface AvailablePlugin {
 
 /** 产物列表查询。 */
 export interface AssetListQuery {
+  limit?: number;
   /** 按类型过滤：docx / image / markdown / other；空表示全部 */
   kind?: string;
 }
@@ -1740,6 +1746,7 @@ export interface EmailDeliveryLogView {
 }
 
 export interface DeliverEmailRequest {
+  documentId?: string;
   projectId?: string;
   assetId?: string;
   recipientEmail: string;

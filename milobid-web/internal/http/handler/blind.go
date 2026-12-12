@@ -29,9 +29,10 @@ import (
 
 // Blind 处理暗标检查接口。
 type Blind struct {
-	q       *store.Queries
-	svc     *blind.Service
-	uploads *upload.Service
+	checkAssets *Asset
+	q           *store.Queries
+	svc         *blind.Service
+	uploads     *upload.Service
 	// workDir 存放待检 docx 和修复产物
 	workDir     string
 	busy        sync.Map
@@ -74,6 +75,7 @@ func (h *Blind) Register(g *echo.Group) {
 
 // fileView 待检文件视图。
 type blindFileView struct {
+	AssetID    string `json:"assetId,omitempty"`
 	ID         string `json:"id"`
 	FileName   string `json:"fileName"`
 	Size       int64  `json:"size"`
@@ -228,6 +230,7 @@ func (h *Blind) LoadState(c echo.Context) error {
 		}
 		view.File = &blindFileView{
 			ID:         firstNonEmptyStr(key, check.ID.String()),
+			AssetID:    blindSourceAsset(key),
 			FileName:   check.FileName,
 			Size:       check.FileSize,
 			ModifiedAt: check.UpdatedAt.Format(time.RFC3339),
@@ -458,7 +461,8 @@ func buildIssues(groups []blindFindingView) []blindIssueView {
 
 // importFileRequest 导入文件请求。
 type importFileRequest struct {
-	Path string `json:"path"`
+	AssetID string `json:"assetId"`
+	Path    string `json:"path"`
 }
 
 // ImportFile 导入待检 docx。
@@ -476,15 +480,27 @@ func (h *Blind) ImportFile(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
-	if req.Path == "" {
-		return httpx.BadRequest("没有指定文件")
-	}
+	var real, projectName string
+	if req.AssetID != "" {
+		var cleanup func()
+		real, projectName, cleanup, err = h.checkAssets.checkCopy(c, tenantID, projectID, req.AssetID)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		req.Path = ""
+	} else {
+		if req.Path == "" {
+			return httpx.BadRequest("没有指定文件")
+		}
 
-	real, resolveErr := h.uploads.Resolve(requestUploadOwner(c), req.Path)
-	if resolveErr != nil {
-		return httpx.BadRequest("文件不存在或已过期")
-	}
+		var resolveErr error
+		real, resolveErr = h.uploads.Resolve(requestUploadOwner(c), req.Path)
+		if resolveErr != nil {
+			return httpx.BadRequest("文件不存在或已过期")
+		}
 
+	}
 	// 只接受 docx
 	if !strings.HasSuffix(strings.ToLower(real), ".docx") {
 		return httpx.Fail(c, "INVALID_FORMAT", "暗标检查只支持 .docx 文件")
@@ -511,6 +527,10 @@ func (h *Blind) ImportFile(c echo.Context) error {
 		}
 	}
 	key := "source-" + uuid.NewString() + ".docx"
+	if projectName != "" {
+		fileName = textutil.SafeFileName(projectName)
+		key = "export-" + req.AssetID + "-" + uuid.NewString() + ".docx"
+	}
 	dst := filepath.Join(dir, key)
 	if copyErr := copyFile(real, dst); copyErr != nil {
 		return httpx.Internal(fmt.Errorf("保存文件失败: %w", copyErr))
@@ -877,7 +897,8 @@ func (h *Blind) Clear(c echo.Context) error {
 // StartCheck 执行检查。
 func (h *Blind) StartCheck(c echo.Context) error {
 	var req struct {
-		AIReview bool `json:"aiReview"`
+		ExpectedAsset string `json:"expectedAsset"`
+		AIReview      bool   `json:"aiReview"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
@@ -910,6 +931,24 @@ func (h *Blind) StartCheck(c echo.Context) error {
 		return httpx.BadRequest("请先导入待检文件")
 	}
 
+	if err := h.launchInspection(ctx, check, tenantStr, userID, req.AIReview, req.ExpectedAsset, release); err != nil {
+		return err
+	}
+	started = true
+	return httpx.OK(c, map[string]any{
+		"success": true,
+		"message": "已开始检查",
+	})
+}
+
+func (h *Blind) launchInspection(ctx context.Context, check store.BlindCheck, tenantStr, userID string, aiReview bool, expected string, release func()) error {
+	projectID := check.ProjectID
+	if expected != "" {
+		key, err := h.q.BlindInputFileKey(ctx, check.ID)
+		if err != nil || blindSourceAsset(key) != expected {
+			return httpx.BadRequest("待检文件已更换，请重新选择")
+		}
+	}
 	docxPath, sig, customProfile, presetName, credWords, err := h.input(ctx, check)
 	if err != nil {
 		return httpx.Internal(err)
@@ -932,7 +971,6 @@ func (h *Blind) StartCheck(c echo.Context) error {
 		return httpx.Internal(err)
 	}
 
-	started = true
 	go func() {
 		defer release()
 		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -963,7 +1001,7 @@ func (h *Blind) StartCheck(c echo.Context) error {
 			return
 		}
 
-		if req.AIReview {
+		if aiReview {
 			_ = h.saveReview(saveCtx, result.ID, blindReviewView{Status: blind.StatusRunning, InputSignature: sig})
 		}
 		if saveErr := h.svc.SaveReport(saveCtx, result.ID, report); saveErr != nil {
@@ -976,7 +1014,7 @@ func (h *Blind) StartCheck(c echo.Context) error {
 			})
 			return
 		}
-		if req.AIReview {
+		if aiReview {
 			reviewCtx, cancelReview := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancelReview()
 			view, reviewErr := h.runReview(reviewCtx, userID, check, result, options)
@@ -991,10 +1029,7 @@ func (h *Blind) StartCheck(c echo.Context) error {
 		}
 	}()
 
-	return httpx.OK(c, map[string]any{
-		"success": true,
-		"message": "已开始检查",
-	})
+	return nil
 }
 
 // startFixRequest 是修复请求。
@@ -1354,4 +1389,11 @@ func ruleMessage(ruleID string) string {
 		return label
 	}
 	return ruleID
+}
+
+func blindSourceAsset(key string) string {
+	if s, ok := strings.CutPrefix(key, "export-"); ok && len(s) > 36 && s[36] == '-' && uuid.Validate(s[:36]) == nil {
+		return s[:36]
+	}
+	return ""
 }

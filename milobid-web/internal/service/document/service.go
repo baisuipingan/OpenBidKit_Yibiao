@@ -217,7 +217,9 @@ func (s *Service) Create(ctx context.Context, tenantID, projectID, userID string
 		if len(srcDoc.OutlineSnapshot) > 0 {
 			_ = json.Unmarshal(srcDoc.OutlineSnapshot, &srcSnap)
 		}
+		srcSnap.Reviewed = nil
 		if !copyContent {
+			srcSnap.Audit = nil
 			// 仅复制目录骨架，清空正文以便按新策略重新生成
 			for i := range srcSnap.Nodes {
 				srcSnap.Nodes[i].Content = ""
@@ -585,6 +587,12 @@ ON CONFLICT (node_id) DO UPDATE SET document_id = EXCLUDED.document_id, status =
 			}
 		} else {
 			delete(extra, "contentGenerationTask")
+		}
+		if hasContent && len(snap.Audit) > 0 {
+			extra["contentGenerationTask"].(map[string]any)["stats"] = map[string]any{"content": snap.Audit}
+		}
+		if hasContent && snap.Reviewed != nil {
+			extra["resolvedConsistencyIssues"] = snap.Reviewed
 		}
 		// 写入当前激活文档元信息，供前端与 Agent 感知当前方案策略
 		targetDoc.BidSectionID, targetDoc.BidSectionTitle = documentLot(targetDoc)
@@ -1126,7 +1134,7 @@ func (s *Service) readLiveTechnicalPlanStats(ctx context.Context, tid, pid uuid.
 							subj, _ := im["subject"].(string)
 							key := fmt.Sprintf("%s-%s-%d", sev, subj, idx)
 							if resolvedMap != nil {
-								if _, resolved := resolvedMap[key]; resolved {
+								if service.ClosedConsistencyRecord(resolvedMap[key]) {
 									continue
 								}
 							}
@@ -1335,6 +1343,7 @@ func buildSnapshotFromLive(
 			appliedOutline = extra["appliedOutline"]
 		}
 	}
+	var audit, reviewed map[string]any
 	var sections map[string]any
 	var wordControl map[string]any
 	var tree *service.OutlineData
@@ -1350,6 +1359,15 @@ func buildSnapshotFromLive(
 			reference = &state.DocumentFoundation
 		}
 		sections = state.ContentGenerationSections
+		reviewed = state.ResolvedConsistencyIssues
+		stats, _ := state.ContentGenerationTask["stats"].(map[string]any)
+		details, _ := stats["content"].(map[string]any)
+		audit = map[string]any{}
+		for key, value := range details {
+			if strings.HasPrefix(key, "consistency_") {
+				audit[key] = value
+			}
+		}
 		review = state.SchemeReview
 		options = state.ContentGenerationOptions
 		wordControl = state.OutlineWordControlSnapshot
@@ -1364,11 +1382,11 @@ func buildSnapshotFromLive(
 		WordControl:            wordControl,
 		Nodes:                  snapNodes,
 		Tree:                   tree,
-		ContentSections:        sections,
-		AppliedOutline:         appliedOutline,
-		SchemeFacts:            schemeFacts,
-		SchemeFactsMode:        schemeFactsMode,
-		FoundationReference:    reference,
+		ContentSections:        sections, Audit: audit, Reviewed: reviewed,
+		AppliedOutline:      appliedOutline,
+		SchemeFacts:         schemeFacts,
+		SchemeFactsMode:     schemeFactsMode,
+		FoundationReference: reference,
 	}, totalWords
 }
 
@@ -1417,9 +1435,12 @@ func extractConsistencySummary(state *service.PlanState) ConsistencySummary {
 	stats, _ := state.ContentGenerationTask["stats"].(map[string]any)
 	cStats, _ := stats["content"].(map[string]any)
 	details, _ := cStats["consistency_issue_details"].([]any)
-	for _, raw := range details {
+	for idx, raw := range details {
 		im, ok := raw.(map[string]any)
 		if !ok {
+			continue
+		}
+		if service.ClosedConsistencyRecord(state.ResolvedConsistencyIssues[fmt.Sprintf("%s-%s-%d", im["severity"], im["subject"], idx)]) {
 			continue
 		}
 		out.Total++

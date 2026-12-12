@@ -48,10 +48,33 @@ func (t *Task) prepareAdjustmentFigures(files map[string][]byte, options map[str
 
 const documentExportRepairRequirement = service.DocumentAdjustmentExportPrompt
 
+type consistencyFix struct {
+	Keys     []string `json:"issueKeys"`
+	Subjects []string `json:"subjects"`
+	Batch    bool     `json:"batch"`
+}
+
+func (f *consistencyFix) valid() bool {
+	if f == nil {
+		return true
+	}
+	if len(f.Keys) == 0 || len(f.Keys) > 200 || len(f.Keys) != len(f.Subjects) {
+		return false
+	}
+	for i, key := range f.Keys {
+		if key == "" || len(key) > 4096 || len(f.Subjects[i]) > 4096 {
+			return false
+		}
+	}
+	return true
+}
+
 type documentAdjustmentRequest struct {
-	Requirement   string   `json:"requirement"`
-	SectionIDs    []string `json:"sectionIds"`
-	Resume        bool     `json:"resume"`
+	RetryTaskID   string          `json:"retryTaskId"`
+	Fix           *consistencyFix `json:"consistencyFix,omitempty"`
+	Requirement   string          `json:"requirement"`
+	SectionIDs    []string        `json:"sectionIds"`
+	Resume        bool            `json:"resume"`
 	retryOfTaskID string
 }
 
@@ -148,6 +171,9 @@ func (t *Task) StartBidDocumentAdjustment(c echo.Context) error {
 	var failure *service.DocumentExportFailure
 	if req.Resume {
 		last := state.BidDocumentAdjustmentTask
+		if req.RetryTaskID != "" && last["task_id"] != req.RetryTaskID {
+			return httpx.BadRequest("方案或任务已变化，请刷新后重试")
+		}
 		if last["status"] != "error" && last["status"] != "interrupted" {
 			return httpx.Fail(c, "DOCUMENT_ADJUSTMENT_UNAVAILABLE", "没有可继续的调整任务")
 		}
@@ -155,6 +181,13 @@ func (t *Task) StartBidDocumentAdjustment(c echo.Context) error {
 		stats, _ := last["stats"].(map[string]any)
 		details, _ := stats["adjustment"].(map[string]any)
 		req.Requirement, _ = details["requirement"].(string)
+		req.Fix = nil
+		if raw, ok := last["consistencyFix"]; ok {
+			data, _ := json.Marshal(raw)
+			if json.Unmarshal(data, &req.Fix) != nil {
+				req.Fix = nil
+			}
+		}
 		if ids, ok := details["section_ids"].([]any); ok {
 			req.SectionIDs = nil
 			for _, id := range ids {
@@ -173,13 +206,16 @@ func (t *Task) StartBidDocumentAdjustment(c echo.Context) error {
 			}
 		}
 	}
+	if req.Fix != nil && (!state.SameLot() || state.DocumentID != c.Request().Header.Get("X-Document-Id")) {
+		return httpx.BadRequest("当前标段或方案已变化，请刷新后核对")
+	}
 	for _, id := range req.SectionIDs {
 		if uuid.Validate(id) != nil {
 			return httpx.BadRequest("小节标识无效")
 		}
 	}
 	req.Requirement = strings.TrimSpace(req.Requirement)
-	if req.Requirement == "" || utf8.RuneCountInString(req.Requirement) > 8000 {
+	if !req.Fix.valid() || req.Requirement == "" || utf8.RuneCountInString(req.Requirement) > 8000 {
 		return httpx.BadRequest("请输入 1 到 8000 字的调整要求")
 	}
 	result, err := t.startDocumentAdjustment(ctx, scope, owner, state, req, failure, release)
@@ -283,6 +319,7 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 	phase := func(phase string, progress int, message string) {
 		task := documentAdjustmentTask(taskID, "running", phase, progress, message, req, failure, nil, nil)
 		task["started_at"] = startedAt
+		task["documentId"] = state.DocumentID
 		if err := t.tpSvc.SetDocumentAdjustmentState(context.Background(), tenant, project, taskID, false, task); err == nil {
 			t.publishDocumentAdjustment(scope, owner, task, nil, history)
 		}
@@ -309,6 +346,7 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 				defer root.Close()
 				mu.Lock()
 				defer mu.Unlock()
+				phase("verifying", 35, "正在核对修订内容与涉及章节")
 				candidate, validationErr = service.PrepareDocumentAdjustment(root, state, original, req.SectionIDs, failure != nil)
 				if validationErr != nil {
 					return validationErr
@@ -397,6 +435,7 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 			}
 			var task map[string]any
 			if err == nil {
+				phase("saving", 95, "正在保存已核对的修订内容")
 				task = documentAdjustmentTask(id, "success", "completed", 100, candidate.Summary, req, failure, candidate, verified)
 				err = t.tpSvc.CommitDocumentAdjustment(runCtx, tenant, project, owner, id, sourceHash, candidate, task)
 			}
@@ -425,7 +464,12 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 		return nil, httpx.NewAPIError(200, "TASK_FAILED", err.Error())
 	}
 	taskID = handle.TaskID
-	task := documentAdjustmentTask(taskID, "running", "adjusting", 10, "正在调整投标文件", req, failure, nil, nil)
+	message := "正在调整投标文件"
+	if req.Fix != nil {
+		message = fmt.Sprintf("正在修订 %d 项风险涉及的章节 · %s", len(req.Fix.Keys), req.Fix.Subjects[0])
+	}
+	task := documentAdjustmentTask(taskID, "running", "adjusting", 10, message, req, failure, nil, nil)
+	task["documentId"] = state.DocumentID
 	startedAt, _ = task["started_at"].(time.Time)
 	nextSession := &service.DocumentAdjustmentSession{ID: handle.SessionID, File: handle.SessionFile, ProviderEndpoint: endpoint}
 	history, err = t.tpSvc.StartDocumentAdjustment(ctx, tenant, project, task, nextSession)
@@ -450,6 +494,9 @@ func (t *Task) startDocumentAdjustment(ctx context.Context, scope bidScopeKey, o
 
 func documentAdjustmentTask(id, status, phase string, progress int, message string, req documentAdjustmentRequest, failure *service.DocumentExportFailure, candidate *service.DocumentAdjustmentCandidate, verified *export.Result) map[string]any {
 	task := adjustmentTask(id, status, req.Requirement, message)
+	if req.Fix != nil {
+		task["consistencyFix"] = req.Fix
+	}
 	task["type"], task["progress"] = content.DocumentAdjustmentTaskType, progress
 	details := map[string]any{"origin": "user", "requirement": req.Requirement, "section_ids": req.SectionIDs, "phase": phase}
 	if failure != nil {
@@ -474,10 +521,12 @@ func documentAdjustmentTask(id, status, phase string, progress int, message stri
 }
 
 func (t *Task) publishDocumentAdjustment(scope bidScopeKey, owner string, task map[string]any, state *service.PlanState, history []service.DocumentAdjustmentRecord) {
-	patch := map[string]any{"bidDocumentAdjustmentTask": task, "documentAdjustmentEnabled": true}
+	patch := map[string]any{"bidDocumentAdjustmentTask": task, "documentAdjustmentEnabled": true, "documentId": task["documentId"]}
 	patch["documentAdjustmentHistory"] = history
 	patch["documentAdjustmentConversation"] = service.DocumentAdjustmentConversation(history)
 	if state != nil {
+		patch["resolvedConsistencyIssues"] = state.ResolvedConsistencyIssues
+		patch["documentId"] = state.DocumentID
 		patch["outlineData"] = state.OutlineData
 		patch["contentGenerationTask"] = state.ContentGenerationTask
 		patch["contentGenerationSections"] = state.ContentGenerationSections

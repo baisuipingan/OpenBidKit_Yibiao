@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"milobid-web/internal/service/imageplan"
 	"milobid-web/internal/service/openxml"
 	"milobid-web/internal/service/textutil"
 )
@@ -26,7 +27,7 @@ const SectionAdjustmentPrompt = `用户要求调整一个已有的技术正文�
 3. 使用 write 把调整后的完整小节正文写入 section-adjusted.html。只写正文，不写小节标题、Markdown 代码围栏、解释、整个文档或其他小节。
 4. 正文可使用 p、ul、ol、table 和 figure。保留原小节引用的配图时，使用已有的 data-yb-asset-ref、data-yb-size 和图注。不要使用外部链接、脚本、内联样式或表单控件。
 5. 如果用户要求新增配图，先读取 figure-kinds.json，遵守其中的方式和数量。将所有新增图片写入 section-figures.json，格式为 {"figures":[{"name":"process","kind":"mermaid","code":"flowchart TD; A --> B"}]}。name 使用小写英文字母、数字和连字符，正文用 <img data-yb-asset-ref="adjustment-figures/process.png" alt="流程图"> 引用。mermaid 填 code，htmlImage 填静态 html，aiImage 填画面 prompt。HTML 的 frame_size 可选 square、wide、tall、panorama，缺省 wide，与 figure 的 data-yb-size 一致。figure-kinds.json 不存在或无需新增配图时，可以省略 section-figures.json；如已写入又决定不用新图，将 figures 改为空数组。
-6. 写入有效正文和所需配图清单后结束阶段。`
+6. 写入有效正文和所需配图清单后结束阶段。` + "\n" + imageplan.HTMLFigureGuidance
 
 func ReadSectionAdjustmentFigures(root *os.Root) ([]DocumentFigure, error) {
 	file, err := root.Open(SectionAdjustmentFiguresFile)

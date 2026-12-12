@@ -75,7 +75,13 @@ func TestHTMLLayoutRepairRegistersOnlyCorrectedFigure(t *testing.T) {
 	if items, err := assets.ListByTask(ctx, tenant, task); err != nil || len(items) != 0 {
 		t.Fatalf("repair request registered %d images, err = %v", len(items), err)
 	}
-	good := call(`<p style="font-size:24px">检验流程</p>`)
+	sparse := call(`<p style="font-size:24px">检验流程</p>`)
+	if sparse.Data["status"] != "needs_repair" || len(sparse.Images) != 0 {
+		t.Fatalf("sparse figure did not trigger layout repair: %+v", sparse)
+	}
+	good := call(`<div style="font-size:28px;display:grid;grid-template-rows:repeat(3,1fr);height:90%">
+		<div style="border:2px solid">进场检查</div><div style="border:2px solid">取样复核</div><div style="border:2px solid">记录归档</div>
+	</div>`)
 	items, err := assets.ListByTask(ctx, tenant, task)
 	if len(good.Images) != 1 || err != nil || len(items) != 1 || items[0].Name != good.Images[0].Path {
 		t.Fatalf("corrected image was not registered once: %+v, assets = %v, err = %v", good, items, err)

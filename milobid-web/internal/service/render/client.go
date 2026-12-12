@@ -163,7 +163,15 @@ func (c *Client) HTML(ctx context.Context, html string, opts HTMLOptions) (*Imag
 		body["checkLayout"] = true
 	}
 
-	return c.post(ctx, "/render/html", body)
+	img, err := c.post(ctx, "/render/html", body)
+	if err != nil || opts.FrameSize == "" {
+		return img, err
+	}
+	trimmed, err := TrimHTMLFrame(img.Data, opts.CheckLayout)
+	if err != nil || trimmed != nil {
+		return trimmed, err
+	}
+	return img, nil
 }
 
 // post 发送请求并解析结果。

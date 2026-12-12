@@ -213,7 +213,7 @@ type PlanState struct {
 	TargetPages                int32                   `json:"targetPages"`
 	ScoringPoints              []any                   `json:"scoringPoints"`
 	TechnicalScoring           *TechnicalScoringReview `json:"technicalScoring"`
-	ResolvedConsistencyIssues  map[string]any          `json:"resolvedConsistencyIssues,omitempty"`
+	ResolvedConsistencyIssues  map[string]any          `json:"resolvedConsistencyIssues"`
 	OutlineMode                string                  `json:"outlineMode"`
 	OutlineExpansionMode       string                  `json:"outlineExpansionMode"`
 	OutlineWordControlOptions  map[string]any          `json:"outlineWordControlOptions"`
@@ -698,6 +698,7 @@ func toPlanState(
 		}
 	}
 	st.applyCompilation(foundationExtra)
+	invalidateChangedIssues(st)
 	return st
 }
 

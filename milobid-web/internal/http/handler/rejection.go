@@ -30,13 +30,14 @@ import (
 
 // Rejection 处理废标项检查接口。
 type Rejection struct {
-	q        *store.Queries
-	svc      *rejection.Service
-	uploads  *upload.Service
-	settings *settings.Service
-	planSvc  *service.TechnicalPlanService
-	pool     *pgxpool.Pool
-	active   sync.Map
+	checkAssets *Asset
+	q           *store.Queries
+	svc         *rejection.Service
+	uploads     *upload.Service
+	settings    *settings.Service
+	planSvc     *service.TechnicalPlanService
+	pool        *pgxpool.Pool
+	active      sync.Map
 }
 
 // NewRejection 创建 handler。
@@ -60,6 +61,7 @@ func (h *Rejection) Register(g *echo.Group) {
 
 // rejectionDocView 文档视图。
 type rejectionDocView struct {
+	AssetID  string `json:"assetId,omitempty"`
 	ID       string `json:"id"`
 	FileName string `json:"fileName"`
 	Content  string `json:"content"`
@@ -369,9 +371,11 @@ func (h *Rejection) matchBidDocID(fileName string, bidDocs []rejectionDocView) s
 
 // importDocumentRequest 导入文档请求。
 type importDocumentRequest struct {
-	Role      string   `json:"role"`
-	FilePaths []string `json:"filePaths"`
-	Source    string   `json:"source"`
+	AssetIDs    []string `json:"assetIds"`
+	ReplaceBids bool     `json:"replaceBids"`
+	Role        string   `json:"role"`
+	FilePaths   []string `json:"filePaths"`
+	Source      string   `json:"source"`
 }
 
 // ImportDocument 导入招标/投标文档。
@@ -404,14 +408,30 @@ func (h *Rejection) ImportDocument(c echo.Context) error {
 		}
 		return h.importRejectionTenderFromPlan(c, tenantID, projectID)
 	}
-	if req.Source != "" && req.Source != "upload" {
+	if len(req.AssetIDs) > 0 {
+		if len(req.AssetIDs) > 20 || req.Role != "bid" || len(req.FilePaths) > 0 {
+			return httpx.BadRequest("每次请选择 1 至 20 份项目投标文件")
+		}
+	} else if req.Source != "" && req.Source != "upload" {
 		return httpx.BadRequest("无效的文件来源")
 	}
-	if len(req.FilePaths) == 0 {
+	if len(req.FilePaths) == 0 && len(req.AssetIDs) == 0 {
 		return httpx.BadRequest("没有指定文件")
 	}
 
 	parsed := make([]rejectionDocumentSelection, 0, len(req.FilePaths))
+	for _, id := range req.AssetIDs {
+		path, name, cleanup, err := h.checkAssets.checkCopy(c, tenantID, projectID, id)
+		if err != nil {
+			return err
+		}
+		result, err := docparse.ToMarkdown(ctx, path)
+		cleanup()
+		if err != nil || strings.TrimSpace(result.Markdown) == "" {
+			return httpx.BadRequest(name + " 未解析出正文，请重新合成")
+		}
+		parsed = append(parsed, rejectionDocumentSelection{name, result.Markdown})
+	}
 	for _, reference := range req.FilePaths {
 		localPath, err := h.uploads.Resolve(requestUploadOwner(c), reference)
 		if err != nil {
@@ -447,9 +467,25 @@ func (h *Rejection) ImportDocument(c echo.Context) error {
 
 	err = h.mutateRejectionWorkspace(ctx, tenantID, projectID, true, func(tx pgx.Tx, check store.RejectionCheck, _ *rejectionTenderMutation) error {
 		names := append([]string{}, check.BidFileNames...)
-		for _, file := range parsed {
+		if req.ReplaceBids && len(req.AssetIDs) > 0 {
+			names = []string{}
+			if _, err := tx.Exec(ctx, "UPDATE rejection_checks SET bid_asset_ids='{}' WHERE id=$1", check.ID); err != nil {
+				return err
+			}
+		}
+		for i, file := range parsed {
+			if len(req.AssetIDs) > 0 {
+				file.name = strings.TrimSuffix(file.name, filepath.Ext(file.name)) + " · " + req.AssetIDs[i][:8] + ".docx"
+			}
 			name := h.uniqueBidName(ctx, tenantID, projectID, file.name, file.markdown)
 			if err := writeRejectionMarkdown(h.cachePath(tenantID, projectID, "bid", name), file.markdown); err != nil {
+				return err
+			}
+			if len(req.AssetIDs) > 0 {
+				if _, err := tx.Exec(ctx, "UPDATE rejection_checks SET bid_asset_ids=bid_asset_ids || jsonb_build_object($2::text,$3::text) WHERE id=$1", check.ID, name, req.AssetIDs[i]); err != nil {
+					return err
+				}
+			} else if _, err := tx.Exec(ctx, "UPDATE rejection_checks SET bid_asset_ids=bid_asset_ids - $2::text WHERE id=$1", check.ID, name); err != nil {
 				return err
 			}
 			if !containsStr(names, name) {
@@ -614,6 +650,7 @@ func (h *Rejection) StartCheck(c echo.Context) error {
 	}()
 	var req struct {
 		CheckOptions     *rejectionCheckOptions `json:"checkOptions"`
+		ExpectedAssets   []string               `json:"expectedAssets"`
 		RunOptions       *rejectionCheckOptions `json:"runOptions"`
 		CustomCheckItems *string                `json:"customCheckItems"`
 	}
@@ -646,10 +683,21 @@ func (h *Rejection) StartCheck(c echo.Context) error {
 	if len(kinds) == 0 {
 		return httpx.BadRequest("请至少启用一种检查")
 	}
-	if opts.RejectionCheck && strings.TrimSpace(check.InvalidItems) == "" {
+	docs := h.bidDocuments(ctx, check)
+	if len(req.ExpectedAssets) > 0 {
+		if len(docs) != len(req.ExpectedAssets) {
+			return httpx.BadRequest("投标文件列表已更换，请刷新")
+		}
+		for i, doc := range docs {
+			if doc.AssetID == "" || doc.AssetID != req.ExpectedAssets[i] {
+				return httpx.BadRequest("投标文件版本已变化，请刷新")
+			}
+		}
+	}
+	missing := opts.RejectionCheck && strings.TrimSpace(check.InvalidItems) == ""
+	if missing && len(req.ExpectedAssets) == 0 {
 		return httpx.BadRequest("请先解析招标文件的无效与废标项")
 	}
-	docs := h.bidDocuments(ctx, check)
 	bidContents := make(map[string]string, len(docs))
 	for _, doc := range docs {
 		if strings.TrimSpace(doc.Content) == "" {
@@ -668,7 +716,17 @@ func (h *Rejection) StartCheck(c echo.Context) error {
 	if err != nil {
 		return httpx.Fail(c, "MISSING_PROVIDER", err.Error())
 	}
-	if err := h.startRuns(ctx, check, kinds, docs); err != nil {
+	var tender *rejectionDocView
+	if missing {
+		workspace, e := h.loadRejectionTenderWorkspace(ctx, tenantID, projectID)
+		if e != nil || workspace.tender == nil || strings.TrimSpace(workspace.tender.Content) == "" {
+			return httpx.BadRequest("请先导入招标文件")
+		}
+		tender = workspace.tender
+		if err := h.saveExtraction(ctx, check.ID, rejection.StatusRunning, "ai", "", createTenderSignature(*tender), "正在解析废标条款"); err != nil {
+			return httpx.Internal(err)
+		}
+	} else if err := h.startRuns(ctx, check, kinds, docs); err != nil {
 		return httpx.Internal(err)
 	}
 	started = true
@@ -676,6 +734,27 @@ func (h *Rejection) StartCheck(c echo.Context) error {
 		defer h.active.Delete(projectID)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
+		if tender != nil {
+			extractCtx, stop := context.WithTimeout(ctx, 10*time.Minute)
+			items, e := h.runExtraction(extractCtx, tenantStr, projectID.String(), userID, provider, model, tender.Content)
+			stop()
+			check.InvalidItems = strings.TrimSpace(cleanExtractionText(items))
+			if e == nil && check.InvalidItems == "" {
+				e = errors.New("未提取到废标条款，请人工核对")
+			}
+			sig := createTenderSignature(*tender)
+			if e == nil {
+				e = h.saveExtraction(ctx, check.ID, rejection.StatusSuccess, "ai", check.InvalidItems, sig, "解析完成")
+			}
+			if e == nil {
+				e = h.startRuns(ctx, check, kinds, docs)
+			}
+			if e != nil {
+				_ = h.saveExtraction(ctx, check.ID, rejection.StatusError, "ai", "", sig, e.Error())
+				return
+			}
+			input = h.svc.BuildInput(check, bidContents)
+		}
 		if err := h.svc.Run(ctx, check.ID, rejection.RunOptions{
 			TenantID: tenantStr, ProjectID: projectID.String(), OwnerID: userID, Provider: provider, Model: model,
 			EnableRejection: opts.RejectionCheck, EnableTypo: opts.TypoCheck, EnableLogic: opts.LogicCheck,

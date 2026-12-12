@@ -36,6 +36,7 @@ export interface RejectionBackgroundTaskState {
 }
 
 export interface RejectionDocumentContent {
+  assetId?: string;
   id: string;
   role: RejectionDocumentRole;
   fileName: string;

@@ -652,25 +652,29 @@ func (h *TechnicalPlan) LoadGenerationConfig(c echo.Context) error {
 	return h.LoadState(c)
 }
 
-// SaveResolvedConsistencyIssues 持久化阶段 5 已完成 AI 修复并核销的一致性冲突记录。
+// Manual confirmations are merged by issue key. AI judgments are server-owned.
 func (h *TechnicalPlan) SaveResolvedConsistencyIssues(c echo.Context) error {
-	var payload struct {
-		Resolved map[string]any `json:"resolved"`
+	var req struct {
+		DocumentID string         `json:"documentId"`
+		Resolved   map[string]any `json:"resolved"`
 	}
-	if err := c.Bind(&payload); err != nil {
-		return httpx.BadRequest("请求体格式错误")
+	if err := c.Bind(&req); err != nil || len(req.Resolved) != 1 {
+		return httpx.BadRequest("请逐项核对一致性问题")
 	}
-	extra, loadErr := h.loadExtra(c)
-	if loadErr != nil {
-		return loadErr
-	}
-	if payload.Resolved == nil {
-		extra["resolvedConsistencyIssues"] = map[string]any{}
-	} else {
-		extra["resolvedConsistencyIssues"] = payload.Resolved
-	}
-	if err := h.saveExtra(c, extra); err != nil {
+	tenant, _ := identity(c)
+	project, err := projectID(c)
+	if err != nil {
 		return err
+	}
+	release, err := h.reserveTenderMutation(tenant, project)
+	if err != nil {
+		return err
+	}
+	defer release()
+	for key := range req.Resolved {
+		if err = h.svc.ConfirmConsistency(c.Request().Context(), tenant, project, req.DocumentID, key); err != nil {
+			return err
+		}
 	}
 	return h.LoadState(c)
 }

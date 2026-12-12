@@ -51,6 +51,10 @@ func saveAdjustmentFigures(ctx context.Context, assets *artifact.Service, scope 
 		if _, err := assets.Put(ctx, artifact.PutRequest{
 			Scope: scope, OwnerID: owner, Name: name, Kind: artifact.KindImage, MimeType: figure.Format.MimeType,
 			TaskID: taskID, Source: "agent", Content: bytes.NewReader(figure.Data), Size: int64(len(figure.Data)),
+			Metadata: map[string]any{
+				"generation": figure.Generation, "width": figure.Width, "height": figure.Height,
+				"htmlFrameProcessed": figure.Generation == image.GenerationHTML,
+			},
 		}); err != nil {
 			return err
 		}

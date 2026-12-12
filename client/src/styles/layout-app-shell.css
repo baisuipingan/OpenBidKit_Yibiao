@@ -610,3 +610,17 @@
   gap: 26px;
   overflow: auto;
 }
+
+.qc-center { margin-left: auto; white-space: nowrap; flex-shrink: 0; }
+.qc-progress.yb-progress-track { display: block; width: 100%; height: 6px; margin-block: 3px; }
+.qc-progress.is-indeterminate > span { width: 35%; animation: qc-move 1.7s ease-in-out infinite alternate; }
+@keyframes qc-move { from { transform: translateX(0); } to { transform: translateX(185%); } }
+@media (prefers-reduced-motion: reduce) {
+  .qc-progress.is-indeterminate > span, .qc-progress.is-active::after { animation: none; }
+}
+.qc-list { display: grid; gap: 12px; max-height: 55vh; overflow-y: auto; padding: 3px; }
+.qc-row { display: grid; gap: 6px; border: 1px solid var(--yb-border); border-radius: var(--yb-control-radius); padding: 12px; margin-block: 6px; overflow-wrap: anywhere; }
+.qc-row small, .qc-note { color: var(--yb-text-soft); line-height: 1.6; }
+.qc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qc-row.is-selected { border-color: var(--yb-primary); background-color: var(--yb-primary-soft); }
+.qc-row:focus-within { box-shadow: var(--yb-focus-ring); }

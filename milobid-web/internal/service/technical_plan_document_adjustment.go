@@ -1019,6 +1019,9 @@ WHERE tenant_id=$1 AND project_id=$2 AND node_id=$3`, tid, pid, id, parent, row.
 			}
 		}
 		patch := map[string]any{"bidDocumentAdjustmentTask": task, "contentGenerationSections": candidate.Sections}
+		if task["consistencyFix"] != nil {
+			patch["resolvedConsistencyIssues"] = reviewFix(current, candidate.Outline, task)
+		}
 		scope := storage.Scope{TenantID: tenant, ProjectID: project}
 		if err := saveAdjustmentFigures(ctx, s.artifacts.WithTx(tx), scope, owner, taskID, candidate.Figures); err != nil {
 			return err

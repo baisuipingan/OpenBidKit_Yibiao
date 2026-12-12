@@ -217,6 +217,7 @@ function AppShell({
                 </>
               ) : null}
             </div>
+            {window.milobid.platform === 'web' && projectName && <button type="button" className="text-button qc-center" onClick={() => window.dispatchEvent(new Event('milobid-task-center'))}>任务中心</button>}
           </header>
 
           <AgentRuntimeStatusBar onSectionChange={onSectionChange} />

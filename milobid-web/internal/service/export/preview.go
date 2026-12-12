@@ -38,11 +38,11 @@ func (s *Service) PreviewSectionWithFigures(
 	}
 	defer os.RemoveAll(local)
 
-	files := s.stageProjectFigures(ctx, Request{
+	files, html := s.stageProjectFigures(ctx, Request{
 		TenantID:   scope.TenantID,
 		ProjectID:  scope.ProjectID,
 		FigureData: figureData,
-	}, stats.AssetRefs, local)
+	}, stats.AssetRefs, local, html)
 	data, _, err := s.renderDocx(ctx, html, format, false, openxml.ExecuteOptions{JobFiles: files}, documentRenderInput{})
 	if err == nil && len(data) == 0 {
 		return nil, fmt.Errorf("生成的预览文档为空")

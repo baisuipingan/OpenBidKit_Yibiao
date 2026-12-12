@@ -1,4 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { AppDialog, ProgressBar, useToast } from '../shared/ui';
+import { loadWebProjectHistory, webOperations } from '../shared/bridge/web';
 import WebPetLauncher from '../features/plugins/components/WebPetLauncher';
 import { BridgeError, getProjectId, loadWebProjectTasks, onWebEventReconnect, onWebProjectChange, type WebProjectTaskStatus } from '../shared/bridge/web';
 import type { AgentRuntimeStatus } from '../shared/types';
@@ -88,6 +90,7 @@ function RuntimeStatusBar() {
       <div className="agent-runtime-status-copy">
         <strong>{title}</strong>
         <span>{warningText || message}</span>
+        {activeTask && <ProgressBar active value={100} className="qc-progress is-indeterminate" label="任务执行中" />}
       </div>
       <div className="agent-runtime-status-meta">
         {elapsedText && <em>{elapsedText}</em>}
@@ -100,6 +103,15 @@ function RuntimeStatusBar() {
 }
 
 const taskLabels: Record<string, string> = {
+  'blind-check': '暗标合规检查',
+  'blind-fix': '暗标合规修复',
+  'blind-check-preset-extraction': '提取暗标要求',
+  'rejection-extract': '提取废标条款',
+  'rejection-check': '废标项逐条排查',
+  'rejection-logic': '逻辑检查',
+  'rejection-typo': '错别字检查',
+  'duplicate-check': '标书查重',
+  'ai-evaluation': 'AI 模拟评标',
   'bid-section-extraction': '标段识别',
   'bid-analysis': '招标文件解析',
   'outline-generation': '目录生成',
@@ -120,6 +132,9 @@ const taskLabels: Record<string, string> = {
 };
 
 const contentPhaseLabels: Record<string, string> = {
+  adjusting: '修订正文',
+  verifying: '校验修订结果',
+  saving: '保存修订',
   planning: '正文编排',
   restoring: '原方案还原',
   generating: '正文生成',
@@ -132,6 +147,7 @@ const contentPhaseLabels: Record<string, string> = {
 };
 
 const taskStatusLabels: Record<string, string> = {
+  success: '已完成', error: '失败', interrupted: '已中断', canceled: '已取消',
   running: '执行中',
   pausing: '正在暂停',
   paused: '已暂停',
@@ -139,9 +155,52 @@ const taskStatusLabels: Record<string, string> = {
   pending: '等待开始',
 };
 
+function taskTitle(task: WebProjectTaskStatus) {
+  if (task.fix) return task.fix === 'batch' ? 'AI 批量修复一致性风险' : 'AI 修复一致性风险';
+  return task.type === 'request' ? task.message! : taskLabels[task.type] || '项目任务';
+}
+function taskSection(type: string): SectionId {
+  if (type.startsWith('blind-')) return 'blind-check';
+  if (type.startsWith('rejection-')) return 'rejection-check';
+  if (type === 'duplicate-check' || type === 'ai-evaluation') return type;
+  return type.startsWith('feasibility-') ? 'feasibility-report' : 'technical-plan';
+}
+function elapsed(task: WebProjectTaskStatus, now: number) {
+  const started = Date.parse(task.startedAt || '');
+  if (!Number.isFinite(started)) return '';
+  const seconds = Math.max(0, Math.floor((now - started) / 1000));
+  const hours = Math.floor(seconds / 3600);
+  return `已运行 ${hours ? hours + ':' : ''}${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+function isModelWait(task: WebProjectTaskStatus) {
+  return ['bid-document-adjustment','section-adjustment'].includes(task.type) && task.status === 'running';
+}
+function TaskProgress({ task }: {task: WebProjectTaskStatus}) {
+  const known = task.progress !== undefined && task.progress > 0 && !isModelWait(task);
+  return <ProgressBar active={known && task.status === 'running'} value={known ? task.progress! : 0}
+    className={known ? 'qc-progress' : 'qc-progress is-indeterminate'} label={known ? `进度 ${task.progress}%` : '正在处理，进度待回报'} />;
+}
+
 function WebRuntimeStatusBar({ onSectionChange }: RuntimeStatusProps) {
   const projectId = useSyncExternalStore(onWebProjectChange, getProjectId);
+  const { showToast } = useToast();
+  const [open, setOpen] = useState(false);
+  const [action, setAction] = useState('');
+  const [history, setHistory] = useState<WebProjectTaskStatus[]>([]);
+  const [now, setNow] = useState(Date.now);
+  const [, updateRequests] = useState(0);
+  const [offline, setOffline] = useState(false);
   const [snapshot, setSnapshot] = useState<{ projectId: string; tasks: WebProjectTaskStatus[] }>();
+
+  useEffect(() => {
+    if (!open || !projectId) return;
+    const controller = new AbortController();
+    setHistory([]);
+    void loadWebProjectHistory(projectId, controller.signal).then(setHistory).catch(() => {
+      if (!controller.signal.aborted) showToast('读取最近任务失败', 'error');
+    });
+    return () => controller.abort();
+  }, [open, projectId, showToast, snapshot?.tasks.length]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -149,6 +208,8 @@ function WebRuntimeStatusBar({ onSectionChange }: RuntimeStatusProps) {
     let timer: number | undefined;
     let loading = false;
     let pending = false;
+    let lastChecks: string | undefined;
+    let lastAdjustment: string | undefined;
 
     const refresh = async () => {
       timer = undefined;
@@ -159,8 +220,21 @@ function WebRuntimeStatusBar({ onSectionChange }: RuntimeStatusProps) {
       loading = true;
       try {
         const tasks = await loadWebProjectTasks(projectId, controller.signal);
-        if (!controller.signal.aborted && getProjectId() === projectId) setSnapshot({ projectId, tasks });
+        if (!controller.signal.aborted && getProjectId() === projectId) {
+          const checks = tasks.filter(task => /^(blind|rejection)-/.test(task.type)).map(task => task.taskId).sort().join(',');
+          if (lastChecks !== undefined && lastChecks !== checks) window.dispatchEvent(new Event('milobid-quality-changed'));
+          lastChecks = checks;
+          const adjustment = tasks.find(task => ['section-adjustment','bid-document-adjustment'].includes(task.type))?.taskId || '';
+          window.dispatchEvent(new CustomEvent('milobid-adjustment-pulse', { detail: adjustment }));
+          if (adjustment !== lastAdjustment && (lastAdjustment || adjustment)) {
+            window.dispatchEvent(new CustomEvent('milobid-adjustment-changed', { detail: adjustment }));
+          }
+          lastAdjustment = adjustment;
+          setSnapshot({ projectId, tasks });
+          setOffline(false);
+        }
       } catch (error) {
+        if (!controller.signal.aborted) setOffline(true);
         if (error instanceof BridgeError && ['NOT_FOUND', 'FORBIDDEN', 'UNAUTHORIZED'].includes(error.code)
           && !controller.signal.aborted && getProjectId() === projectId) {
           setSnapshot({ projectId, tasks: [] });
@@ -177,12 +251,18 @@ function WebRuntimeStatusBar({ onSectionChange }: RuntimeStatusProps) {
       if (!controller.signal.aborted && timer === undefined) timer = window.setTimeout(refresh, 300);
     }
 
+    const requestsChanged = () => { updateRequests(v => v + 1); schedule(); };
+    const showCenter = () => { setOpen(true); schedule(); };
+    window.addEventListener('milobid-operations', requestsChanged);
+    window.addEventListener('milobid-task-center', showCenter);
     const unsubscribeTask = window.milobid.tasks.onTaskEvent(schedule);
     const unsubscribeReconnect = onWebEventReconnect(schedule);
     void refresh();
     const poll = window.setInterval(schedule, 5000);
     return () => {
       controller.abort();
+      window.removeEventListener('milobid-operations', requestsChanged);
+      window.removeEventListener('milobid-task-center', showCenter);
       unsubscribeTask();
       unsubscribeReconnect();
       window.clearTimeout(timer);
@@ -191,13 +271,34 @@ function WebRuntimeStatusBar({ onSectionChange }: RuntimeStatusProps) {
   }, [projectId]);
 
   const projectSnapshot = snapshot?.projectId === projectId ? snapshot : undefined;
-  const tasks = projectSnapshot?.tasks || [];
+  const tasks = [...(projectSnapshot?.tasks || []), ...webOperations(projectId).reverse()];
+  const count = tasks.length;
+  useEffect(() => {
+    if (!count) return;
+    const ticker = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(ticker);
+  }, [count]);
+  const handleAction = async (item: WebProjectTaskStatus, retry: boolean) => {
+    if (action) return;
+    setAction(item.taskId);
+    try {
+      if (retry) {
+        await window.milobid.tasks.startBidDocumentAdjustment?.({ resume: true, retryTaskId: item.taskId });
+      } else {
+        await window.milobid.tasks.stopAdjustment({ taskId: item.taskId });
+      }
+      showToast(retry ? '已重新提交调整' : '已请求停止，正在同步结果', 'info');
+      window.dispatchEvent(new Event('milobid-operations'));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '任务操作失败', error instanceof BridgeError && error.code === 'TASK_RUNNING' ? 'info' : 'error');
+    } finally { setAction(''); }
+  };
   const task = tasks[0];
-  const title = taskLabels[task?.type] || '项目任务';
-  const phase = task?.phase && contentPhaseLabels[task.phase];
+  const title = task ? taskTitle(task) : '项目任务';
+  const phase = task?.phase && contentPhaseLabels[task.phase] || (task?.fix ? '修订正文' : '');
   const status = taskStatusLabels[task?.status] || '执行中';
   const tone = task?.status === 'running' ? 'running' : 'info';
-  const detail = phase && phase !== title ? `${status} · ${phase}` : status;
+  const detail = [status, phase !== title && phase, task?.message !== title && task?.message, offline && '连接中断，正在重试'].filter(Boolean).join(' · ');
 
   return (
     <>
@@ -206,15 +307,40 @@ function WebRuntimeStatusBar({ onSectionChange }: RuntimeStatusProps) {
           <span className="agent-runtime-status-dot" aria-hidden="true" />
           <div className="agent-runtime-status-copy">
             <strong>{title}</strong>
-            <span>{detail}</span>
+            <span title={detail}>{detail}</span>
+            <TaskProgress task={task} />
           </div>
           <div className="agent-runtime-status-meta">
-            {task.progress !== undefined && <em>任务 {task.progress}%</em>}
+            {task.startedAt && <em>{elapsed(task, now)}</em>}
+            {task.progress !== undefined && !isModelWait(task) && <em>任务 {task.progress}%</em>}
             {phase && task.phaseProgress !== undefined && <em>当前阶段 {task.phaseProgress}%</em>}
-            {tasks.length > 1 && <em>共 {tasks.length} 项任务</em>}
+            {['bid-document-adjustment', 'section-adjustment'].includes(task.type) && <button type="button" className="text-button" disabled={!!action || offline} onClick={() => void handleAction(task, false)}>停止任务</button>}
+            <button type="button" className="text-button" onClick={() => setOpen(true)}>查看任务（{tasks.length}）</button>
           </div>
         </div>
       ) : <RuntimeStatusBar key={projectId} />}
+      <AppDialog open={open} onOpenChange={setOpen} title="项目任务" description="查看当前进度和各类任务最近一次执行结果"
+        actions={<button type="button" className="secondary-action" onClick={() => setOpen(false)}>关闭</button>}>
+        <div className="qc-list">
+          {offline && <p>任务状态同步中断，正在重试。</p>}
+          {!count && <p>当前没有运行中的任务</p>}
+          {[tasks, history].map((items, index) => <div key={index}>
+            {index === 1 && <strong>最近记录</strong>}
+            {items.map(item => <article key={item.taskId} className="qc-row">
+              <strong>{taskTitle(item)} · {taskStatusLabels[item.status] || item.status}</strong>
+              {index === 0 && <><small>{elapsed(item, now)} {item.progress != null && !isModelWait(item) && ` · ${item.progress}%`}</small></>}
+              {item.message && item.type !== 'request' && <small>{item.message}</small>}
+              <div className="qc-actions">
+                {item.type !== 'request' && <button className="text-button" type="button" onClick={() => {setOpen(false); onSectionChange(taskSection(item.type));}}>前往处理</button>}
+                {index === 0 && ['bid-document-adjustment','section-adjustment'].includes(item.type) &&
+                  <button className="inline-action is-danger" type="button" disabled={!!action} onClick={() => void handleAction(item,false)}>停止任务</button>}
+                {index === 1 && ['error','interrupted'].includes(item.status) && item.type === 'bid-document-adjustment' &&
+                  <button className="text-button" type="button" disabled={!!action || !!count} onClick={() => void handleAction(item,true)}>重试调整</button>}
+              </div>
+            </article>)}
+          </div>)}
+        </div>
+      </AppDialog>
       <WebPetLauncher
         onSectionChange={onSectionChange}
         projectSelected={Boolean(projectId)}
@@ -224,7 +350,7 @@ function WebRuntimeStatusBar({ onSectionChange }: RuntimeStatusProps) {
           title,
           detail,
           progress: task.progress,
-          section: task.type.startsWith('feasibility-') ? 'feasibility-report' : 'technical-plan',
+          section: taskSection(task.type),
         }}
       />
     </>

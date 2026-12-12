@@ -8,18 +8,22 @@ import (
 
 	"milobid-web/internal/http/httpx"
 	"milobid-web/internal/http/middleware"
+	"milobid-web/internal/service"
 	"milobid-web/internal/service/commercial"
 	"milobid-web/internal/service/settings"
 )
 
 // Commercial 处理商业化账户台账、额度解锁、工程师协助工单与成品邮件交付接口。
 type Commercial struct {
-	svc *commercial.Service
+	svc  *commercial.Service
+	plan *service.TechnicalPlanService
 }
 
 func NewCommercial(svc *commercial.Service) *Commercial {
 	return &Commercial{svc: svc}
 }
+
+func (h *Commercial) SetPlanService(plan *service.TechnicalPlanService) { h.plan = plan }
 
 func (h *Commercial) Register(g *echo.Group) {
 	g.GET("/commercial/account", h.GetAccount)
@@ -208,6 +212,18 @@ func (h *Commercial) DeliverEmail(c echo.Context) error {
 		return httpx.BadRequest("邮件交付参数格式错误")
 	}
 	pid := resolveOptionalProjectID(c, req.ProjectID)
+	if req.DocumentID != "" {
+		if h.plan == nil || req.AssetID == "" {
+			return httpx.BadRequest("请先复核本版成品并定稿")
+		}
+		check, err := h.plan.ReviewDelivery(c.Request().Context(), tenantID, pid, req.DocumentID, service.DeliveryConfirmation{})
+		if err != nil {
+			return err
+		}
+		if !check.Final || check.AssetID != req.AssetID {
+			return httpx.BadRequest("检查稿已变化，请重新复核并定稿")
+		}
+	}
 	res, err := h.svc.DeliverProjectExportEmail(c.Request().Context(), tenantID, pid, req)
 	if err != nil {
 		return err

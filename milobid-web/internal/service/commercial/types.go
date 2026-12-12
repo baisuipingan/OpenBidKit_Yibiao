@@ -183,6 +183,7 @@ type EmailDeliveryLogView struct {
 }
 
 type DeliverEmailRequest struct {
+	DocumentID     string `json:"documentId,omitempty"`
 	ProjectID      string `json:"projectId"`
 	AssetID        string `json:"assetId"`
 	RecipientEmail string `json:"recipientEmail"`

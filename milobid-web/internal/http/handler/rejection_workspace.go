@@ -33,9 +33,13 @@ FROM rejection_checks WHERE id = $1`, checkID).Scan(
 
 func (h *Rejection) bidDocuments(ctx context.Context, check store.RejectionCheck) []rejectionDocView {
 	docs := make([]rejectionDocView, 0, len(check.BidFileNames))
+	var sources map[string]string
+	if len(check.BidFileNames) > 0 && h.pool != nil {
+		_ = h.pool.QueryRow(ctx, "SELECT bid_asset_ids FROM rejection_checks WHERE id=$1 AND tenant_id=$2 AND project_id=$3", check.ID, check.TenantID, check.ProjectID).Scan(&sources)
+	}
 	for _, name := range check.BidFileNames {
 		docs = append(docs, rejectionDocView{
-			ID: bidDocumentID(name), FileName: name,
+			ID: bidDocumentID(name), FileName: name, AssetID: sources[name],
 			Content: h.readDocumentContent(ctx, check.TenantID, check.ProjectID, "bid", name),
 		})
 	}

@@ -1,3 +1,4 @@
+import ProjectFilePicker from '../../quality/ProjectFilePicker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRightIcon, CopyIcon, FileTextIcon, ListBulletIcon, MagicWandIcon, Pencil1Icon, ReloadIcon, TrashIcon, UploadIcon } from '@radix-ui/react-icons';
 import { trackPageView } from '../../../shared/analytics/analytics';
@@ -708,9 +709,15 @@ export default function BlindCheckPage() {
           }}
           dropDisabled={busy !== null}
           actions={(
-            <button type="button" className="primary-action" onClick={() => void chooseFile()} disabled={busy !== null}>
-              {busy === 'file' ? '处理中...' : file ? '更换' : '上传'}
-            </button>
+            <div className="qc-actions">
+              <ProjectFilePicker disabled={busy !== null || isCheckBusy || isFixRunning || isExtracting} onPick={async ([id]) => {
+                const state = await window.milobid.blindCheck.importProjectBid(id);
+                applyState({ ...state, step: 'upload' });
+              }} />
+              <button type="button" className="secondary-action" onClick={() => void chooseFile()} disabled={busy !== null || isCheckBusy || isFixRunning || isExtracting}>
+                {busy === 'file' ? '处理中...' : '本地上传'}
+              </button>
+            </div>
           )}
         >
           {file ? (
@@ -725,7 +732,7 @@ export default function BlindCheckPage() {
               />
             </div>
           ) : (
-            <UploadEmpty title="等待投标文件" hint="选择需要按暗标要求检查的技术标 .docx 文件。">
+            <UploadEmpty title="等待投标文件" hint="直接选用项目检查稿，或上传外部 .docx 文件。">
               <button type="button" className="text-button" onClick={() => void chooseFile()} disabled={busy !== null}>选择投标文件</button>
             </UploadEmpty>
           )}

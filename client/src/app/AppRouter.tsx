@@ -126,9 +126,9 @@ function AppRouter({
     case 'duplicate-check':
       return <DuplicateCheckPage key={projectKey} />;
     case 'rejection-check':
-      return <RejectionCheckPage key={projectKey} />;
+      return <RejectionCheckPage key={docScopeKey} />;
     case 'blind-check':
-      return <BlindCheckPage key={projectKey} />;
+      return <BlindCheckPage key={docScopeKey} />;
     case 'template-settings':
       return <MyTemplatesPage />;
     case 'developer-test':

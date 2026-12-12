@@ -1,3 +1,6 @@
+import PendingFields from '../../quality/PendingFields';
+import { isClosed, type SpecialSummary } from '../../quality/deliveryStatus';
+import DeliveryQuality from '../../quality/DeliveryQuality';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import GlobalFactsPage from './GlobalFactsPage';
@@ -164,6 +167,7 @@ function applySectionAdjustmentPatch(
 ): TechnicalPlanState {
   return {
     ...prev,
+    resolvedConsistencyIssues: hasOwnField(patch, 'resolvedConsistencyIssues') ? patch.resolvedConsistencyIssues || {} : prev.resolvedConsistencyIssues,
     sectionAdjustmentTask: task,
     outlineData: hasOwnField(patch, 'outlineData') ? patch.outlineData ?? null : prev.outlineData,
     contentGenerationTask: hasOwnField(patch, 'contentGenerationTask') ? trimTaskLogs(patch.contentGenerationTask) : prev.contentGenerationTask,
@@ -263,6 +267,8 @@ function TechnicalPlanHome({
   const [submittingAdjustment, setSubmittingAdjustment] = useState(false);
   const [generationSettingsTab, setGenerationSettingsTab] = useState<GenerationSettingsTab>('content');
   const [contentStageMode, setContentStageMode] = useState<'writing' | 'delivery'>('writing');
+  const submittingFix = useRef(false);
+  const restoredFixes = useRef(new Set<string>());
   const [fixingIssueKey, setFixingIssueKey] = useState<string | null>(null);
   const [activeConsistencyFix, setActiveConsistencyFix] = useState<{
     issueKeys: string[];
@@ -271,7 +277,19 @@ function TechnicalPlanHome({
     taskType: 'section-adjustment' | 'bid-document-adjustment';
   } | null>(null);
   const [lastFixErrors, setLastFixErrors] = useState<Record<string, string>>({});
+  const [qualityRunning, setQualityRunning] = useState(false);
   const [deliveryCheck, setDeliveryCheck] = useState<DeliveryCheck>();
+  const [deliverySync, setDeliverySync] = useState<'checking' | 'ready' | 'error'>('checking');
+  const [manualReady, setManualReady] = useState(false);
+  const [fieldBusy, setFieldBusy] = useState(false);
+  const [special, setSpecial] = useState<SpecialSummary>();
+  const [launchAll, setLaunchAll] = useState(0);
+  const versionRead = useRef(0);
+  const updateCheck = useCallback((check: DeliveryCheck) => {
+    versionRead.current++;
+    setDeliveryCheck(check); setDeliverySync('ready');
+  }, []);
+  const [deliveryRetry, setDeliveryRetry] = useState(0);
   const [latestExportedAsset, setLatestExportedAsset] = useState<{ id: string; fileName?: string } | null>(null);
   const [engineeringCharts, setEngineeringCharts] = useState<EngineeringChartSummary[]>([]);
   const sortGuardRef = useRef<OutlineSortGuard | null>(null);
@@ -356,14 +374,26 @@ function TechnicalPlanHome({
     }
   }, [refreshEngineeringCharts, workbenchStep]);
 
+  const deliveryInputs = useMemo(() => isDeliveryStage ? JSON.stringify([
+    state.schemeReview, state.outlineData, state.exportTemplateId, state.exportTemplateScope, state.globalFacts,
+    state.contentGenerationOptions, state.outlineWordControlOptions, state.projectFoundation?.revision, foundationReady,
+    state.documentFoundation, state.targetPages, state.outlineMode, state.bidFormatMode, engineeringCharts, state.resolvedConsistencyIssues,
+  ]) : '', [isDeliveryStage, state.schemeReview, state.outlineData, state.exportTemplateId, state.exportTemplateScope, state.globalFacts,
+    state.contentGenerationOptions, state.outlineWordControlOptions, state.projectFoundation?.revision, foundationReady,
+    state.documentFoundation, state.targetPages, state.outlineMode, state.bidFormatMode, engineeringCharts, state.resolvedConsistencyIssues]);
   useEffect(() => {
     if (!isWebRuntime || !isDeliveryStage || !window.milobid?.assets?.list) return;
     let cancelled = false;
     if (state.documentType === 'technical_plan' && state.documentId) {
-      setDeliveryCheck(undefined);
+      // Keep the last confirmed version mounted during revalidation. Clearing it
+      // here also changes the checklist key and loses the user's manual checks.
+      const generation = ++versionRead.current;
+      setDeliverySync('checking');
       window.milobid.technicalPlan.reviewDelivery({ documentId: state.documentId }).then(result => {
-        if (!cancelled) setDeliveryCheck(result);
-      }).catch(() => { if (!cancelled) setDeliveryCheck(undefined); });
+        if (cancelled || generation !== versionRead.current) return;
+        setDeliveryCheck(result);
+        setDeliverySync('ready');
+      }).catch(() => { if (!cancelled && generation === versionRead.current) setDeliverySync('error'); });
       return () => { cancelled = true; };
     }
     window.milobid.assets.list({ kind: 'export' }).then((res) => {
@@ -376,7 +406,14 @@ function TechnicalPlanHome({
     return () => {
       cancelled = true;
     };
-  }, [isDeliveryStage, isWebRuntime, state.documentType, state.documentId, state.schemeReview, state.outlineData, state.exportTemplateId, state.exportTemplateScope, state.contentGenerationOptions, state.projectFoundation?.revision, state.documentFoundation?.revision, state.targetPages, state.outlineMode, state.bidFormatMode, exportProgress.assetId, engineeringCharts, latestExportedAsset?.id]);
+  }, [deliveryRetry, isDeliveryStage, isWebRuntime, state.documentType, state.documentId, deliveryInputs, exportProgress.assetId]);
+  useEffect(() => {
+    if (deliverySync !== 'error' || !isDeliveryStage) return;
+    const retry = () => setDeliveryRetry(n => n + 1);
+    const timer = window.setTimeout(retry, 10000);
+    window.addEventListener('online', retry);
+    return () => { window.clearTimeout(timer); window.removeEventListener('online', retry); };
+  }, [deliverySync, isDeliveryStage]);
 
   const scheduleChartCount = useMemo(
     () => engineeringCharts.filter((c) => c.chartType === 'schedule_gantt' || c.chartType === 'schedule_network').length,
@@ -394,14 +431,14 @@ function TechnicalPlanHome({
   const consistencyIssueDetails = state.contentGenerationTask?.stats?.content?.consistency_issue_details || [];
   const consistencyFallbackTexts = state.contentGenerationTask?.stats?.content?.consistency_remaining_issues || [];
   const resolvedConsistencyIssues = state.resolvedConsistencyIssues || {};
-  const totalConsistencyIssues = useMemo(() => {
+  const totalConsistencyIssues = (deliveryCheck?.detectedIssues?.filter(issue => !isClosed(resolvedConsistencyIssues[issue.key])).length || 0) + useMemo(() => {
     if (consistencyIssueDetails.length > 0) {
       return consistencyIssueDetails.filter((issue, idx) => {
         const key = `${issue.severity}-${issue.subject}-${idx}`;
-        return !resolvedConsistencyIssues[key];
+        return !isClosed(resolvedConsistencyIssues[key]);
       }).length;
     }
-    return consistencyFallbackTexts.filter((_, idx) => !resolvedConsistencyIssues[`fallback-${idx}`]).length;
+    return consistencyFallbackTexts.filter((_, idx) => !isClosed(resolvedConsistencyIssues[`fallback-${idx}`])).length;
   }, [consistencyFallbackTexts, consistencyIssueDetails, resolvedConsistencyIssues]);
 
   const processSteps = [
@@ -420,7 +457,7 @@ function TechnicalPlanHome({
     {
       key: 'delivery',
       label: '质检与交付',
-      meta: totalConsistencyIssues > 0 ? totalConsistencyIssues + ' 项待核对' : '',
+      meta: totalConsistencyIssues > 0 ? '一致性 ' + totalConsistencyIssues + ' 项待核对' : '',
     },
   ];
   const technicalScoreMissing = state.bidAnalysisTasks.businessScoring?.status === 'success'
@@ -456,8 +493,16 @@ function TechnicalPlanHome({
     ['正文生成', state.contentGenerationTask],
     ['小节 AI 调整', state.sectionAdjustmentTask],
     ['整本 AI 调整', state.bidDocumentAdjustmentTask],
-  ] as const).find(([, task]) => task?.status === 'running' || task?.status === 'pausing' || task?.status === 'paused');
+  ] as const).find(([, task]) => task?.status === 'running' || task?.status === 'pausing' || task?.status === 'paused' || ['pending', 'waiting'].includes(task?.status || ''));
   const isExporting = exportProgress.running;
+  // The header already loads the compact task list. Use full snapshots only on
+  // completion or as a fallback when the lightweight heartbeat is unavailable.
+  const adjustmentPulse = useRef({ id: '', time: 0 });
+  useEffect(() => {
+    const pulse = (event: Event) => { adjustmentPulse.current = { id: (event as CustomEvent<string>).detail, time: Date.now() }; };
+    window.addEventListener('milobid-adjustment-pulse', pulse);
+    return () => window.removeEventListener('milobid-adjustment-pulse', pulse);
+  }, []);
   const activeSectionAdjustment = state.sectionAdjustmentTask?.status === 'running' ? state.sectionAdjustmentTask.task_id : undefined;
   const acceptSectionAdjustmentStart = (task: SectionAdjustmentTask) => {
     setState(prev => prev.sectionAdjustmentTask?.task_id === task.task_id
@@ -467,6 +512,7 @@ function TechnicalPlanHome({
   const showSectionAdjustmentOutcome = useCallback((task: SectionAdjustmentTask) => {
     if (task.status === 'running' || shownAdjustmentTaskIdsRef.current.has(task.task_id)) return;
     shownAdjustmentTaskIdsRef.current.add(task.task_id);
+    if (task.consistencyFix) return;
     if (task.status === 'success') {
       showToast(task.message || '小节正文已按要求调整', 'success');
     } else {
@@ -477,11 +523,14 @@ function TechnicalPlanHome({
   useEffect(() => {
     if (!isWebRuntime || !activeSectionAdjustment) return;
     let active = true;
+    let polling = false;
     const timer = window.setInterval(async () => {
+      if (polling || (adjustmentPulse.current.id === activeSectionAdjustment && Date.now() - adjustmentPulse.current.time < 7000)) return;
+      polling = true;
       try {
         const latest = await window.milobid.technicalPlan.loadState();
         const task = latest.sectionAdjustmentTask;
-        if (!active || task?.task_id !== activeSectionAdjustment) return;
+        if (!active || latest.documentId !== state.documentId || task?.task_id !== activeSectionAdjustment) return;
         if (task.status === 'running') {
           setState(prev => prev.sectionAdjustmentTask?.task_id === activeSectionAdjustment
             ? { ...prev, sectionAdjustmentTask: task }
@@ -493,13 +542,13 @@ function TechnicalPlanHome({
         showSectionAdjustmentOutcome(task);
       } catch {
         // The next poll can recover from a temporary network error.
-      }
+      } finally { polling = false; }
     }, 5000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [activeSectionAdjustment, isWebRuntime, setState, showSectionAdjustmentOutcome]);
+  }, [activeSectionAdjustment, state.documentId, isWebRuntime, setState, showSectionAdjustmentOutcome]);
   const documentTask = state.bidDocumentAdjustmentTask;
   const documentTaskRunning = documentTask?.status === 'running';
   const documentTaskDetails = documentTask?.stats?.adjustment;
@@ -519,6 +568,7 @@ function TechnicalPlanHome({
     });
     if (!task || task.status === 'running' || shownAdjustmentTaskIdsRef.current.has(task.task_id)) return;
     shownAdjustmentTaskIdsRef.current.add(task.task_id);
+    if (task.consistencyFix) return;
     const message = task.stats?.adjustment?.export_verified ? '导出问题已修复，整本 Word 已验证，可下载修复版' : task.message;
     showToast(message || '投标文件调整已结束', task.status === 'success' ? 'success' : 'error');
   }, [setState, showToast]);
@@ -526,17 +576,54 @@ function TechnicalPlanHome({
   useEffect(() => {
     if (!isWebRuntime || !documentTaskRunning || !documentTask?.task_id) return;
     let active = true;
-    const timer = window.setInterval(() => {
-      void window.milobid.technicalPlan.loadState().then(latest => {
-        if (!active || latest.bidDocumentAdjustmentTask?.task_id !== documentTask.task_id) return;
-        applyDocumentAdjustment(latest);
-      }).catch(() => {});
+    let polling = false;
+    const timer = window.setInterval(async () => {
+      if (polling || (adjustmentPulse.current.id === documentTask.task_id && Date.now() - adjustmentPulse.current.time < 7000)) return;
+      polling = true;
+      try {
+        const latest = await window.milobid.technicalPlan.loadState();
+        const task = latest.bidDocumentAdjustmentTask;
+        if (!active || latest.documentId !== state.documentId || task?.task_id !== documentTask.task_id) return;
+        // Progress snapshots contain fresh object references even when the
+        // document is unchanged. Apply the full snapshot only after completion.
+        applyDocumentAdjustment(task.status === 'running' ? { bidDocumentAdjustmentTask: task } : latest);
+      } catch {
+        // The next poll retries temporary connection failures.
+      } finally {
+        polling = false;
+      }
     }, 4000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [applyDocumentAdjustment, documentTask?.task_id, documentTaskRunning, isWebRuntime]);
+  }, [applyDocumentAdjustment, documentTask?.task_id, documentTaskRunning, isWebRuntime, state.documentId]);
+
+  // A second tab or the task center may launch a task without a local click.
+  useEffect(() => {
+    if (!isWebRuntime || !hydrated) return;
+    let live = true;
+    const sync = (event: Event) => {
+      const expected = (event as CustomEvent<string>).detail;
+      if (expected === documentTask?.task_id || expected === activeSectionAdjustment || (!expected && !documentTaskRunning && !activeSectionAdjustment)) return;
+      void window.milobid.technicalPlan.loadState().then(latest => {
+        if (!live || latest.documentId !== state.documentId) return;
+        if (!expected) {
+          if (documentTaskRunning && latest.bidDocumentAdjustmentTask?.task_id === documentTask?.task_id) applyDocumentAdjustment(latest);
+          if (activeSectionAdjustment && latest.sectionAdjustmentTask?.task_id === activeSectionAdjustment) {
+            const task = latest.sectionAdjustmentTask;
+            setState(prev => applySectionAdjustmentPatch(prev, latest, task));
+            showSectionAdjustmentOutcome(task);
+          }
+          return;
+        }
+        if (latest.sectionAdjustmentTask?.task_id === expected && expected) acceptSectionAdjustmentStart(latest.sectionAdjustmentTask);
+        if (latest.bidDocumentAdjustmentTask?.task_id === expected && expected) applyDocumentAdjustment({ bidDocumentAdjustmentTask: latest.bidDocumentAdjustmentTask });
+      }).catch(() => undefined);
+    };
+    window.addEventListener('milobid-adjustment-changed', sync);
+    return () => { live = false; window.removeEventListener('milobid-adjustment-changed', sync); };
+  }, [isWebRuntime, hydrated, documentTask?.task_id, documentTaskRunning, activeSectionAdjustment, state.documentId, applyDocumentAdjustment, setState, showSectionAdjustmentOutcome]);
 
   const submitDocumentAdjustment = async (resume = false) => {
     if (submittingDocumentAdjustment || documentTaskRunning) return;
@@ -809,7 +896,7 @@ function TechnicalPlanHome({
       const latestTask = trimTaskLogs(event.task as BackgroundTaskState | undefined);
       const technicalPlan = event.technicalPlanPatch || event.technicalPlan;
 
-      if (!technicalPlan) {
+      if (!technicalPlan || (technicalPlan.documentId && technicalPlan.documentId !== state.documentId)) {
         return;
       }
 
@@ -975,7 +1062,7 @@ function TechnicalPlanHome({
     });
 
     return unsubscribe;
-  }, [applyDocumentAdjustment, isWebRuntime, setState, showSectionAdjustmentOutcome, showToast]);
+  }, [applyDocumentAdjustment, isWebRuntime, setState, showSectionAdjustmentOutcome, showToast, state.documentId]);
 
   const loadExportTemplates = useCallback(async () => {
     setExportTemplatesLoading(true);
@@ -1351,16 +1438,33 @@ function TechnicalPlanHome({
     }
   };
 
-  const persistResolvedConsistencyIssues = useCallback(async (nextResolved: Record<string, ResolvedConsistencyIssueRecord>) => {
-    setState((prev) => ({ ...prev, resolvedConsistencyIssues: nextResolved }));
-    try {
-      await window.milobid?.technicalPlan?.saveResolvedConsistencyIssues?.(nextResolved);
-    } catch {
-      // 保留本地状态，避免打断用户流程
-    }
-  }, [setState]);
+  // The server carries issue ids through all phases, including after a remount.
+  useEffect(() => {
+    if (!hydrated || activeConsistencyFix || fixingIssueKey) return;
+    const tasks = [state.bidDocumentAdjustmentTask, state.sectionAdjustmentTask];
+    const task = tasks.find(item => item?.consistencyFix && item.status === 'running')
+      || tasks.find(item => item?.consistencyFix && !restoredFixes.current.has(item.task_id));
+    if (!task?.consistencyFix) return;
+    restoredFixes.current.add(task.task_id);
+    const fix = task.consistencyFix;
+    if (task.status === 'success' || (task.status !== 'running' && !fix.issueKeys.some(key => {
+      const record = state.resolvedConsistencyIssues?.[key];
+      return !isClosed(record) && (!record?.taskId || record.taskId === task.task_id || Date.parse(record.resolvedAt) < Date.parse(task.finished_at || task.updated_at));
+    }))) return;
+    setActiveConsistencyFix({ ...fix, taskId: task.task_id, taskType: task.type });
+  }, [hydrated, activeConsistencyFix, fixingIssueKey, state.bidDocumentAdjustmentTask, state.sectionAdjustmentTask, state.resolvedConsistencyIssues]);
 
-  // 监听阶段 5 一致性 AI 修复后台任务：实时跟踪进度，完成后自动核销并记录变更摘要
+  const handleFixConflict = (error: unknown) => {
+    if (!(error instanceof BridgeError) || error.code !== 'TASK_RUNNING') return false;
+    showToast('已有任务占用编制工作区，请查看任务进度后再试', 'info');
+    window.dispatchEvent(new Event('milobid-task-center'));
+    void window.milobid.technicalPlan.loadState().then(latest => {
+      if (latest.documentId === state.documentId) applyDocumentAdjustment(latest);
+    }).catch(() => undefined);
+    return true;
+  };
+
+  // 监听阶段 5 一致性 AI 修复后台任务：以服务端事务内的逐项复核结果为准
   useEffect(() => {
     if (!activeConsistencyFix) return;
     const task = activeConsistencyFix.taskType === 'section-adjustment'
@@ -1368,29 +1472,10 @@ function TechnicalPlanHome({
       : state.bidDocumentAdjustmentTask;
     if (!task || task.task_id !== activeConsistencyFix.taskId) return;
     if (task.status === 'running' || task.status === 'pausing') return;
+    restoredFixes.current.add(task.task_id);
 
     if (task.status === 'success') {
-      const now = new Date().toISOString();
-      const adjustmentStats = activeConsistencyFix.taskType === 'bid-document-adjustment'
-        ? state.bidDocumentAdjustmentTask?.stats?.adjustment
-        : undefined;
-      const summaryText = adjustmentStats?.summary
-        || task.message
-        || `已完成「${activeConsistencyFix.subjects.join('、')}」的一致性统一修订`;
-      const nextResolved: Record<string, ResolvedConsistencyIssueRecord> = {
-        ...(state.resolvedConsistencyIssues || {}),
-      };
-      activeConsistencyFix.issueKeys.forEach((issueKey, idx) => {
-        nextResolved[issueKey] = {
-          issueKey,
-          subject: activeConsistencyFix.subjects[idx] || '一致性冲突',
-          summary: summaryText,
-          sectionIds: adjustmentStats?.changed_node_ids,
-          resolvedAt: now,
-          taskId: task.task_id,
-        };
-      });
-      void persistResolvedConsistencyIssues(nextResolved);
+      const passed = activeConsistencyFix.issueKeys.filter(k => isClosed(state.resolvedConsistencyIssues?.[k])).length;
       setLastFixErrors((prev) => {
         const next = { ...prev };
         activeConsistencyFix.issueKeys.forEach((k) => delete next[k]);
@@ -1400,7 +1485,7 @@ function TechnicalPlanHome({
       setExportProgress((prev) => (prev.assetId ? { ...prev, assetId: undefined, fileName: undefined, showPreview: false } : prev));
       setLatestExportedAsset(null);
       setActiveConsistencyFix(null);
-      showToast(`已完成「${activeConsistencyFix.subjects.slice(0, 2).join('、')}${activeConsistencyFix.subjects.length > 2 ? ` 等 ${activeConsistencyFix.subjects.length} 项` : ''}」AI 修复并自动核销`, 'success');
+      showToast(`AI 修订结束，复核通过 ${passed} 项，仍需处理 ${activeConsistencyFix.issueKeys.length - passed} 项`, 'info');
       return;
     }
 
@@ -1408,21 +1493,18 @@ function TechnicalPlanHome({
     setLastFixErrors((prev) => {
       const next = { ...prev };
       activeConsistencyFix.issueKeys.forEach((k) => {
-        next[k] = errMsg;
+        if (!isClosed(state.resolvedConsistencyIssues?.[k])) next[k] = errMsg;
       });
       return next;
     });
     setActiveConsistencyFix(null);
-  }, [activeConsistencyFix, persistResolvedConsistencyIssues, showToast, state.bidDocumentAdjustmentTask, state.resolvedConsistencyIssues, state.sectionAdjustmentTask]);
+  }, [activeConsistencyFix, showToast, state.bidDocumentAdjustmentTask, state.resolvedConsistencyIssues, state.sectionAdjustmentTask]);
 
   const activeConsistencyFixView = useMemo<ActiveConsistencyFixView | null>(() => {
     if (!activeConsistencyFix) return null;
     const task = activeConsistencyFix.taskType === 'section-adjustment'
       ? state.sectionAdjustmentTask
       : state.bidDocumentAdjustmentTask;
-    const progressVal = task?.task_id === activeConsistencyFix.taskId
-      ? Math.max(8, Math.min(99, task.progress || 12))
-      : 10;
     const latestLog = task?.logs?.[task.logs.length - 1];
     const message = (task?.task_id === activeConsistencyFix.taskId ? (task.message || latestLog) : '')
       || `正在修订「${activeConsistencyFix.subjects.slice(0, 2).join('、')}」涉及章节...`;
@@ -1430,19 +1512,20 @@ function TechnicalPlanHome({
       issueKeys: activeConsistencyFix.issueKeys,
       taskId: activeConsistencyFix.taskId,
       taskType: activeConsistencyFix.taskType,
-      progress: progressVal,
       message,
       status: task?.status || 'running',
     };
   }, [activeConsistencyFix, state.bidDocumentAdjustmentTask, state.sectionAdjustmentTask]);
 
   const handleAiFixConsistencyIssue = async (issue: ContentConsistencyIssue, key: string) => {
-    if (activeConsistencyFix || fixingIssueKey) {
+    if (submittingFix.current || deliveryBusy) {
       showToast('当前已有 AI 修复任务正在执行，请等待完成后继续', 'info');
       return;
     }
+    const consistencyFix = { issueKeys: [key], subjects: [issue.subject], batch: false };
     const sectionIds = Array.from(new Set((issue.evidence || []).map((ev) => ev.sectionId).filter(Boolean)));
     const requirement = `请修复全文一致性风险【${issue.subject}】：${issue.description}${issue.suggestion ? `。修改要求：${issue.suggestion}` : '。请严格对照全局锁定工程指标统一相关数值与表述。'}`;
+    submittingFix.current = true;
     setFixingIssueKey(key);
     setLastFixErrors((prev) => {
       if (!prev[key]) return prev;
@@ -1452,7 +1535,7 @@ function TechnicalPlanHome({
     });
     try {
       if (isWebRuntime && sectionIds.length === 1 && !state.documentAdjustmentEnabled && window.milobid?.tasks.startSectionAdjustment) {
-        const result = await window.milobid.tasks.startSectionAdjustment({ sectionId: sectionIds[0], requirement });
+        const result = await window.milobid.tasks.startSectionAdjustment({ sectionId: sectionIds[0], requirement, consistencyFix });
         if (!result?.success || !result.task) throw new Error('启动小节 AI 修复失败');
         acceptSectionAdjustmentStart(result.task);
         setActiveConsistencyFix({
@@ -1461,7 +1544,6 @@ function TechnicalPlanHome({
           taskId: result.task.task_id,
           taskType: 'section-adjustment',
         });
-        showToast(`已启动「${issue.subject}」AI 修复，进度将在问题卡片内实时更新`, 'info');
         return;
       }
       if (isWebRuntime && window.milobid?.tasks.startBidDocumentAdjustment) {
@@ -1470,7 +1552,7 @@ function TechnicalPlanHome({
           applyDocumentAdjustment(enabled);
         }
         const result = await window.milobid.tasks.startBidDocumentAdjustment({
-          requirement,
+          requirement, consistencyFix,
           ...(sectionIds.length ? { sectionIds } : {}),
         });
         if (!result?.success || !result.task) throw new Error('启动整本 AI 修复失败');
@@ -1486,27 +1568,29 @@ function TechnicalPlanHome({
           taskId: result.task.task_id,
           taskType: 'bid-document-adjustment',
         });
-        showToast(`已启动「${issue.subject}」跨节一致性 AI 修复`, 'info');
         return;
       }
       setDocumentAdjustmentDialog({ requirement });
     } catch (error) {
+      if (handleFixConflict(error)) return;
       const msg = error instanceof Error ? error.message : '一键 AI 修复启动失败';
       setLastFixErrors((prev) => ({ ...prev, [key]: msg }));
       showToast(msg, 'error');
     } finally {
+      submittingFix.current = false;
       setFixingIssueKey(null);
     }
   };
 
   const handleAiBatchFixConsistencyIssues = async (issues: Array<ContentConsistencyIssue & { key: string }>) => {
     if (!issues.length) return;
-    if (activeConsistencyFix || fixingIssueKey) {
+    if (submittingFix.current || deliveryBusy) {
       showToast('当前已有 AI 修复任务正在执行，请等待完成后继续', 'info');
       return;
     }
     const issueKeys = issues.map((item) => item.key);
     const subjects = issues.map((item) => item.subject);
+    const consistencyFix = { issueKeys, subjects, batch: true };
     const sectionIds = Array.from(new Set(
       issues.flatMap((issue) => (issue.evidence || []).map((ev) => ev.sectionId).filter(Boolean)),
     ));
@@ -1515,6 +1599,7 @@ function TechnicalPlanHome({
       .join('\n');
     const requirement = `请一次性批量修复以下 ${issues.length} 项全文一致性冲突，严格保持全文口径统一且不改变其他无关段落：\n${detailsText}`;
 
+    submittingFix.current = true;
     setFixingIssueKey(issueKeys[0]);
     try {
       if (isWebRuntime && window.milobid?.tasks.startBidDocumentAdjustment) {
@@ -1523,7 +1608,7 @@ function TechnicalPlanHome({
           applyDocumentAdjustment(enabled);
         }
         const result = await window.milobid.tasks.startBidDocumentAdjustment({
-          requirement,
+          requirement, consistencyFix,
           ...(sectionIds.length ? { sectionIds } : {}),
         });
         if (!result?.success || !result.task) throw new Error('启动批量 AI 修复失败');
@@ -1539,13 +1624,14 @@ function TechnicalPlanHome({
           taskId: result.task.task_id,
           taskType: 'bid-document-adjustment',
         });
-        showToast(`已启动 ${issues.length} 项一致性冲突批量 AI 修复`, 'info');
         return;
       }
       setDocumentAdjustmentDialog({ requirement });
     } catch (error) {
+      if (handleFixConflict(error)) return;
       showToast(error instanceof Error ? error.message : '启动批量 AI 修复失败', 'error');
     } finally {
+      submittingFix.current = false;
       setFixingIssueKey(null);
     }
   };
@@ -1556,11 +1642,18 @@ function TechnicalPlanHome({
       [issue.key]: {
         issueKey: issue.key,
         subject: issue.subject,
-        summary: '已由人工核对确认无误并核销',
+        summary: '已由人工核对确认无误', verification: 'manual',
         resolvedAt: new Date().toISOString(),
       },
     };
-    await persistResolvedConsistencyIssues(nextResolved);
+    if (submittingFix.current || deliveryBusy || !window.milobid.technicalPlan.saveResolvedConsistencyIssues) return;
+    submittingFix.current = true; setFieldBusy(true);
+    try {
+      const latest = await window.milobid.technicalPlan.saveResolvedConsistencyIssues({ [issue.key]: nextResolved[issue.key] }, state.documentId);
+      if (latest.documentId !== state.documentId) return;
+      setState(prev => ({ ...prev, resolvedConsistencyIssues: latest.resolvedConsistencyIssues }));
+    } catch (e) { showToast(e instanceof Error ? e.message : '保存核对结果失败', 'error'); return; }
+    finally { submittingFix.current = false; setFieldBusy(false); }
     showToast(`已将「${issue.subject}」标记为已核对`, 'success');
   };
 
@@ -1605,16 +1698,21 @@ function TechnicalPlanHome({
       return;
     }
     if (!window.milobid?.commercial) {
-      showToast(`已登记成品交付邮箱 ${deliveryEmail.trim()}`, 'success');
-      setChartDialogKind(null);
+      showToast('邮件服务不可用，未发送成品', 'error');
       return;
     }
     setDeliveringEmail(true);
     try {
       const assetId = currentReadyExportAssetId;
-      if (state.documentType === 'technical_plan' && (!deliveryCheck?.final || !assetId)) throw new Error('请先复核本版成品并定稿');
+      if (managedTechnical && (deliveryBusy || !deliveryCheck?.final || !assetId)) throw new Error('请先复核本版成品并定稿');
+      if (managedTechnical) {
+        const current = await window.milobid.technicalPlan.reviewDelivery({ documentId: state.documentId! });
+        updateCheck(current);
+        if (!current.final || current.stale || current.assetId !== assetId) throw new Error('检查稿已变化，请重新核对后发送');
+      }
       const res = await window.milobid.commercial.deliverEmail({
         recipientEmail: deliveryEmail.trim(),
+        ...(managedTechnical ? { documentId: state.documentId } : {}),
         ...(assetId ? { assetId } : {}),
       });
       showToast(res.message || `已将成品发送至 ${deliveryEmail.trim()}`, 'success');
@@ -1627,6 +1725,8 @@ function TechnicalPlanHome({
   };
 
   const managedTechnical = state.documentType === 'technical_plan' && !!state.documentId;
+  const deliveryLocked = isWebRuntime && managedTechnical && deliverySync !== 'ready';
+  const deliveryBusy = fieldBusy || deliveringEmail || deliveryLocked || !!exportBlockingTask || isExporting || qualityRunning || !!fixingIssueKey || !!activeConsistencyFix;
   const currentReadyExportAssetId = managedTechnical ? (deliveryCheck?.stale ? undefined : deliveryCheck?.assetId) : exportProgress.assetId || repairedWordAssetId || latestExportedAsset?.id;
   const currentReadyExportFileName = managedTechnical ? deliveryCheck?.fileName : exportProgress.fileName || documentTaskDetails?.file_name || latestExportedAsset?.fileName;
 
@@ -1962,12 +2062,29 @@ function TechnicalPlanHome({
 
       {isDeliveryStage && (
         <ReviewAndDeliveryStage
+          check={deliveryCheck} targetPages={state.targetPages} limit={foundation?.rules?.pageLimit}
+          manualReady={manualReady} special={special} onLaunchAll={() => setLaunchAll(n => n + 1)}
+          onRequirements={() => handleStageBarClick('analysis')} requirementsReady={foundationReady && !wrongLot && !needsFoundationReview}
+          auditDone={state.contentGenerationTask?.stats?.content?.consistency_status === 'completed'}
+          fields={managedTechnical && <PendingFields documentId={state.documentId!} lot={foundation?.sectionId || ''}
+            fields={deliveryCheck ? deliveryCheck.fields || [] : undefined} disabled={deliveryBusy} onBusy={setFieldBusy}
+            retry={() => setDeliveryRetry(n => n + 1)} onSaved={latest => {
+              setState(prev => ({ ...prev, ...latest })); setDeliveryCheck(old => old && { ...old, final: false, stale: !!old.assetId });
+              setDeliveryRetry(n => n + 1);
+            }} />}
           monochrome={foundation?.rules?.monochrome ?? state.bidFormatMode === 'blind'}
           emailDisabled={!!managedTechnical && !deliveryCheck?.final}
+          deliverySync={isWebRuntime && managedTechnical ? deliverySync : 'ready'}
+          retryDelivery={() => setDeliveryRetry(value => value + 1)}
+          quality={isWebRuntime && <DeliveryQuality launchAll={launchAll} onSummary={setSpecial}
+            blind={state.bidFormatMode === 'blind'} assetId={currentReadyExportAssetId} fileName={currentReadyExportFileName}
+            stale={deliveryCheck?.stale} disabled={deliveryBusy}
+            missing={contentLeaves.length - completedContentLeaves} issues={totalConsistencyIssues}
+            running={qualityRunning} setRunning={setQualityRunning} onCheck={updateCheck} navigate={onNavigateSection} />}
           checklist={managedTechnical && <DeliveryChecklist
-            key={(deliveryCheck?.assetId || '') + String(deliveryCheck?.stale)}
-            check={deliveryCheck} state={state} points={effectiveScoringPoints} onUpdate={setDeliveryCheck}
-            disabled={!!exportBlockingTask || isExporting || totalConsistencyIssues > 0 || completedContentLeaves < contentLeaves.length}
+            key={[state.documentId, foundation?.sectionId, deliveryCheck?.assetId, deliveryCheck?.revision, !!deliveryCheck?.stale].join(':')}
+            check={deliveryCheck} state={state} points={effectiveScoringPoints} onUpdate={updateCheck} onReady={setManualReady} retry={() => setDeliveryRetry(n => n + 1)}
+            disabled={deliveryBusy || wrongLot || needsFoundationReview || !foundationReady || !!deliveryCheck?.fields?.length || totalConsistencyIssues > 0 || completedContentLeaves < contentLeaves.length}
             onLocate={sectionId => { setSectionRepairRequest({ sectionId }); void switchStep('content-edit', { contentMode: 'writing' }); }} />}
           bidFormatMode={state.bidFormatMode || 'open'}
           modelPresetId={state.modelPresetId || ''}
@@ -1977,11 +2094,12 @@ function TechnicalPlanHome({
           auditIssueDetails={consistencyIssueDetails}
           auditIssueFallbackTexts={consistencyFallbackTexts}
           resolvedIssues={resolvedConsistencyIssues}
+          blockingTask={exportBlockingTask?.[0] || (fieldBusy ? '保存修订' : isExporting ? '合成检查稿' : qualityRunning ? '全面质检' : '')}
           activeFix={activeConsistencyFixView}
           lastFixErrors={lastFixErrors}
           hasExportedAsset={Boolean(currentReadyExportAssetId)}
           exportedFileName={currentReadyExportFileName}
-          exportDisabled={Boolean(exportBlockingTask)}
+          exportDisabled={deliveryBusy}
           exporting={isExporting}
           fixingIssueKey={fixingIssueKey}
           onLocateSection={(sectionId) => {
@@ -2081,7 +2199,7 @@ function TechnicalPlanHome({
           onContentGenerationOptionsChange={saveContentGenerationOptions}
           onContentGenerationReset={resetContentGeneration}
           onExportWord={() => void exportWordWithConfiguredTemplate()}
-          exportDisabled={Boolean(exportBlockingTask)}
+          exportDisabled={Boolean(exportBlockingTask) || qualityRunning || !!fixingIssueKey}
           exporting={isExporting}
           onBusinessFillReviewConfirmed={isWebRuntime ? () => {
             void window.milobid.technicalPlan.loadState()
@@ -2342,7 +2460,7 @@ function TechnicalPlanHome({
                 onUnlock={() => void handleUnlockProjectExport()}
               />
             ) : <div className="export-progress-body">
-              {!exportProgress.sectionIssues?.length && <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />}
+              {!isWebRuntime && !exportProgress.sectionIssues?.length && <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />}
               {/* 导出完成且有提示时，汇总消息与“需要核对”重复，只保留后者。 */}
               {(exportProgress.message || !exportProgress.sectionIssues?.length) && (exportProgress.running || exportProgress.error || !exportProgress.warnings.length) && (
                 <p>{exportProgress.message || '正在处理导出任务，请稍候。'}</p>

@@ -1,21 +1,34 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { BidEvaluationSummary, BidPlanVariantSummary, CommercialAccountView } from '../../../shared/types';
-import { ProgressBar } from '../../../shared/ui';
-import type { BidFormatMode, ContentConsistencyIssue, ResolvedConsistencyIssueRecord } from '../types';
+import { isClosed, type SpecialSummary } from '../../quality/deliveryStatus';
+import '../../quality/delivery.css';
+import type { BidFormatMode, DeliveryCheck, ContentConsistencyIssue, ResolvedConsistencyIssueRecord } from '../types';
 import type { SectionId } from '../../../shared/types/navigation';
-import { estimatePagesFromWords, formatWanWords } from '../services/milobidV2Helpers';
+import { estimatePagesFromWords } from '../services/milobidV2Helpers';
 
 export interface ActiveConsistencyFixView {
   issueKeys: string[];
   taskId: string;
   taskType: 'section-adjustment' | 'bid-document-adjustment';
-  progress: number;
   message: string;
   status: string;
 }
 
 interface ReviewAndDeliveryStageProps {
+  fields?: React.ReactNode;
+  check?: DeliveryCheck;
+  special?: SpecialSummary;
+  manualReady: boolean;
+  targetPages?: number;
+  limit?: number;
+  requirementsReady: boolean;
+  auditDone: boolean;
+  onRequirements: () => void;
+  onLaunchAll: () => void;
   checklist?: React.ReactNode;
+  deliverySync?: 'checking' | 'ready' | 'error';
+  retryDelivery?: () => void;
+  quality?: React.ReactNode;
   monochrome?: boolean;
   emailDisabled?: boolean;
   bidFormatMode: BidFormatMode;
@@ -26,6 +39,7 @@ interface ReviewAndDeliveryStageProps {
   auditIssueDetails: ContentConsistencyIssue[];
   auditIssueFallbackTexts: string[];
   resolvedIssues?: Record<string, ResolvedConsistencyIssueRecord>;
+  blockingTask?: string;
   activeFix?: ActiveConsistencyFixView | null;
   lastFixErrors?: Record<string, string>;
   hasExportedAsset: boolean;
@@ -67,7 +81,9 @@ function formatResolvedTime(iso?: string) {
 }
 
 export default function ReviewAndDeliveryStage({
-  bidFormatMode, checklist, emailDisabled, monochrome,
+  fields, check, special, manualReady, targetPages, limit, requirementsReady, auditDone, onRequirements, onLaunchAll,
+  bidFormatMode, checklist, quality, emailDisabled, monochrome,
+  deliverySync = 'ready', retryDelivery,
   modelPresetId,
   totalWords,
   completedLeaves,
@@ -75,6 +91,7 @@ export default function ReviewAndDeliveryStage({
   auditIssueDetails,
   auditIssueFallbackTexts,
   resolvedIssues = {},
+  blockingTask,
   activeFix = null,
   lastFixErrors = {},
   hasExportedAsset,
@@ -120,13 +137,13 @@ export default function ReviewAndDeliveryStage({
 
   useEffect(() => {
     void loadStage5VariantStats();
-  }, [loadStage5VariantStats, totalWords, completedLeaves]);
+  }, [loadStage5VariantStats]);
 
   useEffect(() => {
     if (!window.milobid?.tasks?.onTaskEvent) return;
     return window.milobid.tasks.onTaskEvent((event) => {
       const taskType = event?.task?.type;
-      if (taskType === 'bid-evaluation' || taskType === 'variant-batch-generation') {
+      if (event.task?.status !== 'running' && (taskType === 'bid-evaluation' || taskType === 'variant-batch-generation')) {
         void loadStage5VariantStats();
       }
     });
@@ -136,32 +153,35 @@ export default function ReviewAndDeliveryStage({
     () => variants.find((v) => v.isActive) || null,
     [variants],
   );
-  const latestEval = evaluations[0] || null;
+  const latestEval = evaluations.find(item => item.status === 'completed') || null;
+  const score = latestEval && Number.isFinite(latestEval.totalScore) && Number.isFinite(latestEval.totalWeight)
+    ? `${latestEval.totalScore.toFixed(1)} / ${latestEval.totalWeight.toFixed(0)} 分`
+    : latestEval && Number.isFinite(latestEval.normalizedScore) ? `${latestEval.normalizedScore.toFixed(1)} 分` : '分数待核实';
   const evalRunning = evaluations.some((e) => e.status === 'pending' || e.status === 'running');
 
   const normalizedIssues = useMemo<Array<ContentConsistencyIssue & { key: string }>>(() => {
     if (auditIssueDetails.length > 0) {
-      return auditIssueDetails.map((issue, idx) => ({
+      return [...(check?.detectedIssues || []), ...auditIssueDetails.map((issue, idx) => ({
         ...issue,
         key: `${issue.severity}-${issue.subject}-${idx}`,
-      }));
+      }))];
     }
-    return auditIssueFallbackTexts.map((text, idx) => ({
+    return [...(check?.detectedIssues || []), ...auditIssueFallbackTexts.map<ContentConsistencyIssue & { key: string }>((text, idx) => ({
       key: `fallback-${idx}`,
       type: 'consistency',
       severity: 'medium',
       subject: `一致性核对项 ${idx + 1}`,
       description: text,
       evidence: null,
-    }));
-  }, [auditIssueDetails, auditIssueFallbackTexts]);
+    }))];
+  }, [auditIssueDetails, auditIssueFallbackTexts, check?.detectedIssues]);
 
   const unresolvedIssues = useMemo(
-    () => normalizedIssues.filter((item) => !resolvedIssues[item.key]),
+    () => normalizedIssues.filter((item) => !isClosed(resolvedIssues[item.key])),
     [normalizedIssues, resolvedIssues],
   );
   const resolvedList = useMemo(
-    () => normalizedIssues.filter((item) => Boolean(resolvedIssues[item.key])),
+    () => normalizedIssues.filter((item) => isClosed(resolvedIssues[item.key])),
     [normalizedIssues, resolvedIssues],
   );
   const highRiskUnresolved = useMemo(
@@ -179,370 +199,124 @@ export default function ReviewAndDeliveryStage({
 
   const filteredIssues = useMemo(() => {
     if (severityFilter === 'resolved') return resolvedList;
-    if (severityFilter === 'all') return [...unresolvedIssues, ...resolvedList];
+    if (severityFilter === 'all') return unresolvedIssues;
     return unresolvedIssues.filter((i) => i.severity === severityFilter);
   }, [resolvedList, severityFilter, unresolvedIssues]);
 
   const estimatedPages = estimatePagesFromWords(totalWords);
   const completionRate = totalLeaves > 0 ? Math.round((completedLeaves / totalLeaves) * 100) : 0;
-  const anyFixRunning = Boolean(fixingIssueKey) || Boolean(activeFix);
+  const anyFixRunning = Boolean(fixingIssueKey) || Boolean(activeFix) || Boolean(blockingTask) || exportDisabled;
   const isLockedExport = Boolean(commercialAccount?.requireUnlockPay && !commercialAccount.projectUnlocked);
 
+  const blind = bidFormatMode === 'blind';
+  const missing = !totalLeaves || completedLeaves < totalLeaves;
+  const current = !!check && hasExportedAsset && !check.stale;
+  const measured = current ? check.pages : 0;
+  const over = !!limit && measured > limit;
+  const specialCurrent = current && special?.synced && special.assetId === check.assetId ? special : undefined;
+  const other = (check?.fields?.length || 0) + (specialCurrent?.count || 0);
+  const blockers = current ? check.blockers || [] : [];
+  const fieldCount = check?.fields?.length || 0;
+  const waitingForChecks = !specialCurrent?.rejectionDone || (blind && !specialCurrent.blindDone);
+  const disabledReason = blockingTask ? `请等待${blockingTask}结束` : activeFix || fixingIssueKey ? '请等待当前修订结束' : exportDisabled ? '等待版本核对或当前操作结束' : '';
+  const fullReason = disabledReason || (missing ? '请先完成正文' : exportDisabled ? '正在核对版本或处理其他任务'
+    : !special?.synced ? '等待专项结果同步' : special.busy ? '专项检查进行中' : '');
+  const status = deliverySync === 'error' ? '版本待确认' : !checklist ? hasExportedAsset ? '已生成文件' : '待合成检查稿'
+    : !check || deliverySync === 'checking' && check.final ? '正在核对版本' : missing ? '正文未完成' : !requirementsReady ? '待确认招标要求'
+    : counts.high ? '存在高风险' : fieldCount ? '存在待填写内容' : check.stale ? '检查稿已过期'
+    : !current ? '待合成检查稿' : over || blockers.length ? '存在定稿阻碍' : counts.all ? '待处理一致性风险'
+    : check.final ? isLockedExport || !commercialAccount ? '已定稿' : '可以交付' : manualReady ? '可以定稿'
+    : waitingForChecks ? '待专项检查' : '待人工复核';
+  const jump = (id: string) => {
+    const target = document.getElementById(id);
+    target?.scrollIntoView({ block: 'nearest' });
+    target?.querySelector<HTMLElement>('button:not(:disabled),summary')?.focus({ preventScroll: true });
+  };
+  const rows = [
+    { label: `正文编制 ${completedLeaves}/${totalLeaves} 节`, ok: !missing, action: onBackToContent },
+    { label: requirementsReady ? '招标要求已确认' : '确认招标要求及标段', ok: requirementsReady, action: onRequirements },
+    { label: !current ? check?.stale ? '重新合成过期检查稿' : '合成检查稿并核实篇幅' : over ? '超过强制页数上限' : measured ? `实测 ${measured} 页${limit ? '，未超上限' : ''}` : '人工核实计页范围', ok: current && !!measured && !over, optional: current && !measured, action: () => jump('qc-copy') },
+    { label: counts.all ? `一致性 ${counts.all} 项待处理` : auditDone || counts.resolved ? '一致性已核对' : '一致性需人工核实', ok: !counts.all && (auditDone || !!counts.resolved), optional: !counts.all, action: () => { setSeverityFilter('all'); jump('qc-risks'); } },
+    { label: check ? `待填写 ${fieldCount} 项` : '待填写检查待同步', ok: !!check && !fieldCount, action: () => jump('qc-fields') },
+    ...(blind ? [{ label: `暗标 · ${specialCurrent?.blind || '待检查'}`, ok: !!specialCurrent?.blindDone && specialCurrent.blind === '未发现问题', optional: true, action: () => jump('qc-blind') }] : []),
+    { label: `废标 · ${specialCurrent?.rejection || '待检查'}`, ok: !!specialCurrent?.rejectionDone && specialCurrent.rejection === '未发现问题', optional: true, action: () => jump('qc-rejection') },
+    ...(blockers.length ? [{ label: `成品检查 ${blockers.length} 项阻碍`, ok: false, action: () => jump('qc-manual') }] : []),
+    { label: check?.final ? '已复核并定稿' : current && manualReady ? '复核已勾选，待定稿' : '成品人工复核', ok: !!check?.final || current && manualReady, action: () => jump('qc-manual') },
+  ];
+  const batch = (highRiskUnresolved.length ? highRiskUnresolved : unresolvedIssues).slice(0, 5);
+  function issueCard(issue: ContentConsistencyIssue & { key: string }) {
+    const record = resolvedIssues[issue.key];
+    const closed = isClosed(record);
+    const active = activeFix?.issueKeys.includes(issue.key);
+    const failed = !closed && (lastFixErrors[issue.key] || (record?.verification === 'failed' ? record.summary : ''));
+    const label = active && activeFix ? activeFix.issueKeys.length > 1 ? '本批次修订中' : activeFix.message.includes('复核') ? '正在复核' : 'AI 修订中'
+      : fixingIssueKey === issue.key ? '等待修复' : closed ? record.verification === 'verified' ? '已修复 · 复核通过' : '已人工核对'
+      : failed ? '修复失败' : record ? 'AI 已修订，待复核' : '待处理';
+    return <div key={issue.key} className={`mb-audit-issue-card is-${closed ? 'resolved' : issue.severity}${active ? ' is-fixing' : ''}`}>
+      <div className="mb-audit-issue-head"><span className={`mb-severity-tag is-${issue.severity}`}>{SEVERITY_LABELS[issue.severity]}</span>
+        <strong>{issue.subject}</strong><small title={formatResolvedTime(record?.resolvedAt)}>{label}</small>
+      </div>
+      <p className="mb-audit-issue-desc">{issue.description}</p>
+      {issue.suggestion && !closed && <p className="mb-audit-issue-suggestion">建议修订 · {issue.suggestion}</p>}
+      {!active && (failed || record) && <div className={failed ? 'mb-issue-error-feedback' : 'qc-note'}>{failed || record.summary}</div>}
+      {!!issue.evidence?.length && <div className="mb-audit-evidence-list">{issue.evidence.map((ev, i) =>
+        <button type="button" key={i} title={ev.quote} disabled={!ev.sectionId} className="mb-evidence-chip" onClick={() => onLocateSection(ev.sectionId)}>
+          {closed ? '查看修订后正文' : '定位原文'} · {ev.sectionTitle || `章节 ${i + 1}`}
+        </button>)}</div>}
+      {!closed && <div className="mb-audit-issue-actions">
+        {onMarkIssueResolvedManually && <button type="button" className="text-button" title={disabledReason} disabled={anyFixRunning} onClick={() => void onMarkIssueResolvedManually(issue)}>标记已核对</button>}
+        <button type="button" className="secondary-action" title={disabledReason} disabled={anyFixRunning} onClick={() => void onAiFixIssue(issue, issue.key)}>{failed ? '重试 AI 修复' : 'AI 单项修复'}</button>
+      </div>}
+    </div>;
+  }
   return (
     <div className="plan-step-body mb-stage5-page">
-      {/* 顶部横幅：去除重复的导出主按钮，导出统一归口到右侧成品交付中心 */}
-      <section className="mb-stage-banner">
-        <div>
-          <span className="section-kicker">质检校对与交付</span>
-          <h2>检查与交付</h2>
-          <p>
-            先处理一致性问题，再合成检查稿。对照原文和实际成品复核后定稿。
-          </p>
-        </div>
-        <div className="mb-stage-banner-actions">
-          <button type="button" className="secondary-action" onClick={onBackToContent}>
-            ← 返回正文编辑
-          </button>
-        </div>
+      <header className="qc-heading"><h2>质检与交付</h2><small>{blind ? '暗标' : '明标'} · {commercialAccount?.modelPresets?.find(p => p.id === modelPresetId)?.label || '默认模型'}</small>
+        <button type="button" className="text-button" onClick={onBackToContent}>返回正文编辑</button>
+      </header>
+      <section className="mb-delivery-kpi-strip" aria-label="质量概览">
+        <div className="mb-kpi-tile"><span>正文编制完成度</span><strong>{completedLeaves}/{totalLeaves} 节 · {completionRate}%</strong><small>仅统计正文编写</small></div>
+        <div className="mb-kpi-tile"><span>标书篇幅</span><strong className={over ? 'is-danger-text' : ''}>{measured ? `实测 ${measured}` : `预计 ${estimatedPages}`} 页{targetPages ? ` / 目标 ${targetPages} 页` : ''}</strong><small>{totalWords.toLocaleString('zh-CN')} 字{limit ? ` · 强制上限 ${limit} 页` : ''}</small></div>
+        <button type="button" className="mb-kpi-tile" onClick={() => { setSeverityFilter('all'); jump(counts.all ? 'qc-risks' : fieldCount ? 'qc-fields' : 'qc-special'); }}><span>待处理风险 ›</span><strong className={counts.high ? 'is-danger-text' : ''}>{counts.all + other} 项待处理</strong><small>高 {counts.high} · 中 {counts.medium} · 低 {counts.low} · 其他 {other}</small></button>
+        <button type="button" className="mb-kpi-tile qc-status" onClick={() => jump('qc-prep')}><span>交付准备状态 ›</span><strong>{status}</strong><small>{checklist ? `已完成 ${rows.filter(x => x.ok).length}/${rows.length} 项` : '查看成品操作'}</small></button>
       </section>
-
-      {/* 顶部总览指标条 */}
-      <section className="mb-delivery-kpi-strip" aria-label="成稿质量概览">
-        <div className="mb-kpi-tile">
-          <span>成稿完成度</span>
-          <strong>{completedLeaves} / {totalLeaves} 节 ({completionRate}%)</strong>
-        </div>
-        <div className="mb-kpi-tile">
-          <span>当前总篇幅</span>
-          <strong>约 {estimatedPages} 页（{formatWanWords(totalWords)} 万字）</strong>
-        </div>
-        <div className="mb-kpi-tile">
-          <span>一致性待核对项</span>
-          <strong className={counts.high > 0 ? 'is-danger-text' : counts.all === 0 ? 'is-ok-text' : ''}>
-            {counts.all === 0
-              ? (counts.resolved > 0 ? `已全部修复 (${counts.resolved} 项)` : '暂无待处理记录')
-              : `${counts.all} 项待处理（高风险 ${counts.high}）`}
-          </strong>
-        </div>
-        <div className="mb-kpi-tile">
-          <span>编制模式与模型</span>
-          <strong>
-            {bidFormatMode === 'blind' ? '暗标模式' : '明标模式'} ·{' '}
-            {commercialAccount?.modelPresets?.find((p) => p.id === modelPresetId)?.label || '默认模型'}
-          </strong>
-        </div>
-      </section>
-
       <div className="mb-stage5-grid">
-        {/* 左侧主区：全文一致性与合规风控面板 */}
         <section className="mb-stage5-left">
-          <article className="mb-delivery-card">
-            <div className="mb-delivery-card-head">
-              <div>
-                <span className="section-kicker">全文一致性校对</span>
-                <h3>工期、工程规模与参数一致性风控</h3>
-              </div>
-              <div className="mb-delivery-head-right">
-                {onAiBatchFixIssues && (highRiskUnresolved.length > 0 || unresolvedIssues.length > 0) && (
-                  <button
-                    type="button"
-                    className="primary-action mb-batch-fix-btn"
-                    disabled={anyFixRunning}
-                    onClick={() => void onAiBatchFixIssues(highRiskUnresolved.length > 0 ? highRiskUnresolved : unresolvedIssues.slice(0, 5))}
-                  >
-                    {activeFix && activeFix.issueKeys.length > 1
-                      ? `批量修复中 (${activeFix.progress}%)...`
-                      : highRiskUnresolved.length > 0
-                        ? `✨ 一键批量修复高风险 (${highRiskUnresolved.length})`
-                        : `✨ 一键修复前 ${Math.min(5, unresolvedIssues.length)} 项`}
-                  </button>
-                )}
-              </div>
+          <article className="mb-delivery-card" id="qc-risks">
+            <div className="mb-delivery-card-head"><h3>全文一致性校对</h3>
+              {!!batch.length && onAiBatchFixIssues && <button type="button" className="primary-action" disabled={anyFixRunning} title={disabledReason} onClick={() => void onAiBatchFixIssues(batch)}>批量修复{counts.high ? '高风险' : ''}（{batch.length}）</button>}
             </div>
-
-            <div className="mb-severity-filters" role="tablist" aria-label="按风险等级筛选">
-              {(['all', 'high', 'medium', 'low', 'resolved'] as const).map((level) => (
-                <button
-                  key={level}
-                  type="button"
-                  role="tab"
-                  aria-selected={severityFilter === level}
-                  className={`mb-filter-chip is-${level}${severityFilter === level ? ' is-active' : ''}`}
-                  onClick={() => setSeverityFilter(level)}
-                >
-                  {level === 'all'
-                    ? `全部 (${normalizedIssues.length})`
-                    : level === 'resolved'
-                      ? `已修复 (${counts.resolved})`
-                      : `${SEVERITY_LABELS[level]} (${counts[level]})`}
-                </button>
-              ))}
+            <div className="mb-severity-filters" aria-label="按风险等级筛选">
+              {(['all', 'high', 'medium', 'low', 'resolved'] as const).map(level => <button type="button" key={level} aria-pressed={level === severityFilter} className={`mb-filter-chip is-${level}${severityFilter === level ? ' is-active' : ''}`} onClick={() => setSeverityFilter(level)}>
+                {level === 'all' ? `全部 ${normalizedIssues.length}` : level === 'resolved' ? `已处理 ${counts.resolved}` : `${SEVERITY_LABELS[level]} ${counts[level]}`}
+              </button>)}
             </div>
-
-            {/* 批量/单条全局修复运行横幅 */}
-            {activeFix && (
-              <div className="mb-fix-live-banner" role="status">
-                <div className="mb-fix-live-head">
-                  <strong>AI 正在执行一致性修订（{activeFix.issueKeys.length > 1 ? `批量 ${activeFix.issueKeys.length} 项` : '定向修复'}）</strong>
-                  <span>{Math.max(5, Math.min(99, activeFix.progress))}%</span>
-                </div>
-                <ProgressBar value={Math.max(5, Math.min(99, activeFix.progress))} active />
-                <p>{activeFix.message || '正在定位受影响章节并按统一参数口径重写对应段落，完成后将自动核销并展示变更反馈...'}</p>
-              </div>
-            )}
-
-            {filteredIssues.length > 0 ? (
-              <div className="mb-audit-issue-list">
-                {filteredIssues.map((issue) => {
-                  const firstEvidence = issue.evidence?.[0];
-                  const resolvedRecord = resolvedIssues[issue.key];
-                  const isThisActive = Boolean(activeFix?.issueKeys.includes(issue.key));
-                  const isSubmittingThis = fixingIssueKey === issue.key;
-                  const fixError = lastFixErrors[issue.key];
-                  return (
-                    <div
-                      key={issue.key}
-                      className={`mb-audit-issue-card is-${resolvedRecord ? 'resolved' : issue.severity}${isThisActive ? ' is-fixing' : ''}`}
-                    >
-                      <div className="mb-audit-issue-head">
-                        {resolvedRecord ? (
-                          <span className="mb-severity-tag is-resolved">✓ 已修复</span>
-                        ) : (
-                          <span className={`mb-severity-tag is-${issue.severity}`}>{SEVERITY_LABELS[issue.severity]}</span>
-                        )}
-                        <strong>{issue.subject}</strong>
-                        {resolvedRecord?.resolvedAt && (
-                          <span className="mb-resolved-time">核销于 {formatResolvedTime(resolvedRecord.resolvedAt)}</span>
-                        )}
-                      </div>
-                      <p className="mb-audit-issue-desc">{issue.description}</p>
-                      {issue.suggestion && !resolvedRecord && (
-                        <p className="mb-audit-issue-suggestion">建议修订：{issue.suggestion}</p>
-                      )}
-
-                      {/* 修复中：卡片内原地实时进度条与日志 */}
-                      {isThisActive && activeFix && (
-                        <div className="mb-issue-progress-box" role="status">
-                          <div className="mb-issue-progress-row">
-                            <span>AI 正在修订对应章节...</span>
-                            <strong>{Math.max(5, Math.min(99, activeFix.progress))}%</strong>
-                          </div>
-                          <ProgressBar value={Math.max(5, Math.min(99, activeFix.progress))} active />
-                          <small>{activeFix.message || '正在同步更新冲突段落与 Word 缓存'}</small>
-                        </div>
-                      )}
-
-                      {/* 修复完成：原地反馈摘要 */}
-                      {resolvedRecord && (
-                        <div className="mb-issue-resolved-feedback" role="status">
-                          <strong>修订反馈：</strong>
-                          <span>{resolvedRecord.summary}</span>
-                        </div>
-                      )}
-
-                      {/* 修复失败：清晰错误提示 */}
-                      {!resolvedRecord && fixError && !isThisActive && (
-                        <div className="mb-issue-error-feedback" role="alert">
-                          上次修复未完成：{fixError}
-                        </div>
-                      )}
-
-                      {issue.evidence && issue.evidence.length > 0 && (
-                        <div className="mb-audit-evidence-list">
-                          {issue.evidence.slice(0, 3).map((ev, idx) => (
-                            <button
-                              key={`${ev.sectionId}-${idx}`}
-                              type="button"
-                              className="mb-evidence-chip"
-                              onClick={() => onLocateSection(ev.sectionId)}
-                            >
-                              定位：{ev.sectionTitle}{ev.quote ? ` — “${ev.quote.slice(0, 28)}${ev.quote.length > 28 ? '…' : ''}”` : ''}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="mb-audit-issue-actions">
-                        {firstEvidence?.sectionId && (
-                          <button
-                            type="button"
-                            className="secondary-action"
-                            onClick={() => onLocateSection(firstEvidence.sectionId)}
-                          >
-                            {resolvedRecord ? '查看修订后原文' : '定位原文修订'}
-                          </button>
-                        )}
-                        {!resolvedRecord && onMarkIssueResolvedManually && (
-                          <button
-                            type="button"
-                            className="secondary-action"
-                            disabled={anyFixRunning}
-                            onClick={() => void onMarkIssueResolvedManually(issue)}
-                          >
-                            标记已核对
-                          </button>
-                        )}
-                        {!resolvedRecord && (
-                          <button
-                            type="button"
-                            className="primary-action mb-issue-fix-cta"
-                            disabled={anyFixRunning}
-                            onClick={() => void onAiFixIssue(issue, issue.key)}
-                          >
-                            {isSubmittingThis
-                              ? '正在启动...'
-                              : isThisActive
-                                ? `修复中 ${Math.max(5, Math.min(99, activeFix?.progress || 10))}%`
-                                : fixError
-                                  ? '重试 AI 修复'
-                                  : '✨ 一键 AI 修复'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="mb-audit-clean-state">
-                <strong>
-                  {counts.all === 0
-                    ? (counts.resolved > 0 ? '全部一致性冲突已完成修复并核销' : '未发现全文一致性风险')
-                    : severityFilter === 'resolved'
-                      ? '暂无已修复记录'
-                      : '当前风险级别下无待处理项'}
-                </strong>
-                <p>
-                  {counts.all === 0
-                    ? '未列出待处理问题。请对照最新招标要求复核成品。'
-                    : '可切换上方筛选标签查看其他风险项或已修复记录。'}
-                </p>
-              </div>
-            )}
+            <div className="mb-audit-issue-list">{filteredIssues.map(issueCard)}
+              {!filteredIssues.length && <small>{counts.all || severityFilter !== 'all' ? '当前筛选下暂无项目' : !auditDone && !counts.resolved ? '暂无完整的一致性审计结果，请核实正文参数。' : '暂无待处理的一致性风险'}</small>}
+            </div>
+            {severityFilter === 'all' && !!counts.resolved && <details className="qc-resolved"><summary>已修复及已核对（{counts.resolved}）</summary>{resolvedList.map(issueCard)}</details>}
           </article>
-
-          {/* 合规快检卡片（废标项 + 暗标合规） */}
-          <article className="mb-delivery-card">
-            <div className="mb-delivery-card-head">
-              <div>
-                <span className="section-kicker">投前合规体检</span>
-                <h3>专项复核工具</h3>
-              </div>
-            </div>
-            <div className="mb-compliance-grid">
-              <div className={`mb-compliance-tile${bidFormatMode === 'blind' ? ' is-highlighted' : ''}`}>
-                <div className="mb-compliance-tile-head">
-                  <strong>暗标合规检查</strong>
-                  <span className={`mb-pill ${bidFormatMode === 'blind' ? 'is-dark' : 'is-neutral'}`}>
-                    {bidFormatMode === 'blind' ? '需核对成品' : '可选核验'}
-                  </span>
-                </div>
-                <p>
-                  自动扫描投标人名称、Logo、彩色图元、页眉页脚及字体行距违禁项，支持一键合规清理。
-                </p>
-                {onNavigateSection && (
-                  <button
-                    type="button"
-                    className="secondary-action"
-                    onClick={() => onNavigateSection('blind-check')}
-                  >
-                    前往暗标合规检查 →
-                  </button>
-                )}
-              </div>
-
-              <div className="mb-compliance-tile">
-                <div className="mb-compliance-tile-head">
-                  <strong>废标项逐条排查</strong>
-                  <span className="mb-pill is-indigo">强推荐</span>
-                </div>
-                <p>
-                  对照招标文件“否决投标 / 废标条款”逐条核验签章、实质性响应、工期与质保期承诺。
-                </p>
-                {onNavigateSection && (
-                  <button
-                    type="button"
-                    className="secondary-action"
-                    onClick={() => onNavigateSection('rejection-check')}
-                  >
-                    前往废标项检查 →
-                  </button>
-                )}
-              </div>
-            </div>
-          </article>
+          {fields}
+          {quality}
         </section>
-
-        {/* 右侧主区：模拟评分择优与统一交付 */}
-        <section className="mb-stage5-right">
-          {/* 模拟评标得分卡 */}
-          <article className="mb-delivery-card mb-eval-highlight-card">
-            <div className="mb-delivery-card-head">
-              <div>
-                <span className="section-kicker">AI 模拟评标 · 多方案择优</span>
-                <h3>评标专家视角预打分</h3>
-              </div>
-              <span className="mb-pill is-gold">
-                {evalRunning
-                  ? '评标中'
-                  : latestEval?.status === 'completed'
-                    ? `${latestEval.normalizedScore.toFixed(1)} 分（折合百分制）`
-                    : '待评标'}
-              </span>
+        <section className="mb-stage5-right" id="qc-prep">
+          {checklist && <article className="mb-delivery-card qc-prep">
+            <div className="mb-delivery-card-head"><h3>交付准备 · {rows.filter(x => x.ok).length}/{rows.length}</h3>
+              <button className="primary-action" type="button" title={fullReason} disabled={!!fullReason} onClick={onLaunchAll}>一键全面质检</button>
             </div>
-            <p className="mb-eval-card-desc">
-              依据阶段 2 抽取的招标评分细则逐条模拟打分，对照图纸与工程量清单核查工程合理性，并支持多候选方案对比择优。
-            </p>
-            <div className="mb-eval-score-preview">
-              <div>
-                <span>最近模拟得分</span>
-                <strong>
-                  {latestEval?.status === 'completed'
-                    ? `${latestEval.totalScore.toFixed(1)} / ${latestEval.totalWeight.toFixed(0)} 分`
-                    : evalRunning
-                      ? '正在核算评分细则...'
-                      : '尚未完成模拟评标'}
-                </strong>
-              </div>
-              <div>
-                <span>候选方案 / 合理性结论</span>
-                <strong>
-                  {variants.length} 套候选
-                  {activeVariant ? `（主版本：${activeVariant.name}）` : ''}
-                  {latestEval?.status === 'completed' && latestEval.rationalityCheck?.overallVerdict
-                    ? ` · ${
-                        latestEval.rationalityCheck.overallVerdict === 'pass'
-                          ? '指标自洽'
-                          : latestEval.rationalityCheck.overallVerdict === 'risk'
-                            ? '存在风险缺项'
-                            : '需核对项'
-                      }`
-                    : ''}
-                </strong>
-              </div>
-            </div>
-            {onNavigateSection && (
-              <div className="mb-eval-card-actions mb-eval-stage5-btn-group">
-                <button
-                  type="button"
-                  className="secondary-action"
-                  onClick={() => onNavigateSection('ai-evaluation')}
-                >
-                  前往 AI 模拟评标与择优中心 →
-                </button>
-              </div>
-            )}
-          </article>
-
+            <div className="qc-rows">{rows.map((row, i) => <button type="button" key={i} onClick={row.action} className={row.ok ? 'done' : row.optional ? 'optional' : 'blocking'}>
+              <b>{row.ok ? '✓' : row.optional ? '○' : '!'}</b><span>{row.label}</span><small>{row.ok ? '' : row.optional ? '需核实' : '阻止定稿'}</small>
+            </button>)}</div>
+            {fullReason && <small>{fullReason}</small>}
+          </article>}
           {/* 统一成品交付中心：合并 Word 导出与 PDF 预览的混淆流程，边界清晰 */}
-          <article className="mb-delivery-card">
+          <article className="mb-delivery-card" id="qc-copy">
             <div className="mb-delivery-card-head">
               <div>
-                <span className="section-kicker">成品交付中心</span>
-                <h3>成品合成、排版预览与导出</h3>
+                <h3>成品合成与交付</h3>
               </div>
-              <span className={`mb-pill ${hasExportedAsset ? 'is-stage-done' : 'is-neutral'}`}>
-                {checklist ? (hasExportedAsset ? (emailDisabled ? '检查稿待复核' : '已定稿') : '待合成检查稿') : (hasExportedAsset ? '成品包已就绪' : '待合成成品')}
+              <span className={`mb-pill ${hasExportedAsset && (!checklist || check?.final) && deliverySync === 'ready' ? 'is-stage-done' : 'is-neutral'}`}>
+                {checklist ? status : (hasExportedAsset ? '成品包已就绪' : '待合成成品')}
               </span>
             </div>
 
@@ -554,7 +328,7 @@ export default function ReviewAndDeliveryStage({
                     <span>
                       {boundChartCount > 0
                         ? `已绑定 ${boundChartCount} 张图件，合成成品时自动插入对应章节（${monochrome ? '黑白或灰度' : '保留图件配色'}）。`
-                        : '尚未绑定施工进度图或平面布置图，可在合成前快速编辑并绑定。'}
+                        : '尚未绑定图件'}
                     </span>
                   </div>
                   <div className="mb-delivery-chart-links">
@@ -572,12 +346,18 @@ export default function ReviewAndDeliveryStage({
                 </div>
               )}
 
+              {deliverySync === 'error' && (
+                <div role="alert" className="mb-review-alert">
+                  检查稿版本核对失败，已暂停交付。请重新核对后继续。
+                  <button type="button" className="text-button" onClick={retryDelivery}>重新核对版本</button>
+                </div>
+              )}
               {hasExportedAsset ? (
                 <>
-                  <div className="mb-delivery-ready-box">
+                  <div className={`mb-delivery-ready-box${checklist && !check?.final ? ' is-draft' : ''}`}>
                     <div>
                       <strong>{checklist && emailDisabled ? '检查稿已生成，请复核后定稿' : '标书成品已生成'}</strong>
-                      <span>{exportedFileName || '完整投标文件.docx'} · 支持直接下载 Word 或在线预览整本 PDF 排版</span>
+                      <span>{exportedFileName || '完整投标文件.docx'}</span>
                     </div>
                     <button
                       type="button"
@@ -595,7 +375,7 @@ export default function ReviewAndDeliveryStage({
                       <button
                         type="button"
                         className="primary-action mb-delivery-primary-btn"
-                        disabled={unlockingExport}
+                        disabled={unlockingExport || exportDisabled}
                         onClick={onUnlockExport}
                       >
                         {unlockingExport ? '正在解锁…' : `解锁并下载完整 Word（消耗 ${commercialAccount?.unlockCost ?? 1} 点）`}
@@ -607,7 +387,7 @@ export default function ReviewAndDeliveryStage({
                         disabled={exportDisabled || exporting}
                         onClick={onDownloadWord || onExportWord}
                       >
-                        下载可编辑 Word（.docx）
+                        下载 Word
                       </button>
                     )}
                     <button
@@ -616,11 +396,13 @@ export default function ReviewAndDeliveryStage({
                       disabled={exportDisabled || exporting}
                       onClick={onPreviewPdf}
                     >
-                      在线预览整本 PDF 排版
+                      PDF 排版预览
                     </button>
                   </div>
                 </>
-              ) : (
+              ) : deliverySync === 'checking' ? (
+                <small>正在核对检查稿版本…</small>
+              ) : deliverySync === 'ready' && (
                 <>
                   <button
                     type="button"
@@ -632,7 +414,7 @@ export default function ReviewAndDeliveryStage({
                       ? '正在合成标书成品包（Word + PDF 预览）...'
                       : isLockedExport
                         ? `合成试看版成品（开放前 ${commercialAccount?.previewPageLimit ?? 15} 页预览）`
-                        : checklist ? '合成检查稿（Word + PDF 排版预览）' : '一键合成标书成品（Word + PDF 排版预览）'}
+                        : checklist ? '合成 Word 检查稿' : '一键合成标书成品（Word + PDF 排版预览）'}
                   </button>
                   <p className="mb-delivery-package-hint">
                     {checklist ? "先预览或下载检查稿。未选专用模板时，使用默认排版叠加已确认的格式要求。定稿后可发送邮件。" : "合成后可预览 PDF 或下载可编辑 Word。"}
@@ -645,7 +427,7 @@ export default function ReviewAndDeliveryStage({
                 <button
                   type="button"
                   className="secondary-action"
-                  disabled={emailDisabled} title={emailDisabled ? "请先复核本版成品并定稿" : undefined}
+                  disabled={emailDisabled || exportDisabled} title={emailDisabled ? "请先复核本版成品并定稿" : undefined}
                   onClick={onOpenEmailDelivery}
                 >
                   发送成品至邮箱
@@ -679,8 +461,8 @@ export default function ReviewAndDeliveryStage({
                   )
                 ) : (
                   <>
-                    <strong>完整版下载已开放{commercialAccount ? `（余额 ${commercialAccount.creditsBalance} 点）` : ''}</strong>
-                    <span>当前支持直接合成、预览并导出完整可编辑 Word 成品。</span>
+                    <strong>{commercialAccount ? '完整版下载已开放' : '下载权限待同步'}{commercialAccount?.creditsBalance != null ? `（余额 ${commercialAccount.creditsBalance} 点）` : ''}</strong>
+                    <span>{commercialAccount ? '支持合成、预览及导出可编辑 Word。' : '请以账户实际授权为准。'}</span>
                   </>
                 )}
               </div>
@@ -693,6 +475,49 @@ export default function ReviewAndDeliveryStage({
               </div>
             </div>
           </article>
+          <details className="mb-delivery-card qc-eval"><summary>AI 模拟评标与多方案择优 · 建议项
+            <small>{evalRunning ? '评标中' : latestEval ? `${score} · ${latestEval.rationalityCheck?.overallVerdict === 'pass' ? '指标自洽' : latestEval.rationalityCheck?.overallVerdict === 'risk' ? '存在风险缺项' : '需核对'}` : '待评标'}</small>
+          </summary>
+            <div className="mb-eval-score-preview">
+              <div>
+                <span>最近模拟得分</span>
+                <strong>
+                  {latestEval?.status === 'completed'
+                    ? score
+                    : evalRunning
+                      ? '正在核算评分细则...'
+                      : '尚未完成模拟评标'}
+                </strong>
+              </div>
+              <div>
+                <span>候选方案 / 合理性结论</span>
+                <strong>
+                  {variants.length} 套候选
+                  {activeVariant ? `（主版本：${activeVariant.name}）` : ''}
+                  {latestEval?.status === 'completed' && latestEval.rationalityCheck?.overallVerdict
+                    ? ` · ${
+                        latestEval.rationalityCheck.overallVerdict === 'pass'
+                          ? '指标自洽'
+                          : latestEval.rationalityCheck.overallVerdict === 'risk'
+                            ? '存在风险缺项'
+                            : '需核对项'
+                      }`
+                    : ''}
+                </strong>
+              </div>
+            </div>
+            {onNavigateSection && (
+              <div className="mb-eval-card-actions mb-eval-stage5-btn-group">
+                <button
+                  type="button"
+                  className="secondary-action"
+                  onClick={() => onNavigateSection('ai-evaluation')}
+                >
+                  前往 AI 模拟评标与择优中心 →
+                </button>
+              </div>
+            )}
+          </details>
         </section>
       </div>
     </div>

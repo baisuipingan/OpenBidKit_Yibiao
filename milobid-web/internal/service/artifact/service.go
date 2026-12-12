@@ -130,6 +130,7 @@ type PutRequest struct {
 
 // Asset 是资产记录。
 type Asset struct {
+	Metadata    []byte `json:"-"`
 	ID          string
 	Scope       storage.Scope
 	Name        string
@@ -420,6 +421,7 @@ func (s *Service) MaxFileBytes() int64 { return s.maxFileBytes }
 
 func toAsset(r store.Asset) *Asset {
 	a := &Asset{
+		Metadata:    r.Metadata,
 		ID:          r.ID.String(),
 		Name:        r.Name,
 		Version:     int(r.Version),

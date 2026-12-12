@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"milobid-web/internal/http/httpx"
+	"milobid-web/internal/service/qualityfield"
 	"milobid-web/internal/service/storage"
 	"milobid-web/internal/store"
 )
@@ -20,24 +22,33 @@ type DeliveryConfirmation struct {
 }
 
 type DeliveryCheck struct {
-	ReviewedAt string              `json:"reviewedAt,omitempty"`
-	ReviewedBy string              `json:"reviewedBy,omitempty"`
-	Verified   []string            `json:"verified,omitempty"`
-	AssetID    string              `json:"assetId"`
-	FileName   string              `json:"fileName"`
-	Revision   string              `json:"revision"`
-	Warnings   []string            `json:"warnings"`
-	Blockers   []string            `json:"blockers"`
-	Pages      int                 `json:"pages"`
-	Final      bool                `json:"final"`
-	Stale      bool                `json:"stale"`
-	Evidence   map[string][]string `json:"evidence"`
+	Detected      []deliveryIssue      `json:"detectedIssues,omitempty"`
+	Fields        []qualityfield.Field `json:"fields,omitempty"`
+	WordFields    []qualityfield.Field `json:"wordFields,omitempty"`
+	FieldsScanned bool                 `json:"fieldsScanned,omitempty"`
+	OpenIssues    int                  `json:"openIssues"`
+	ReviewedAt    string               `json:"reviewedAt,omitempty"`
+	ReviewedBy    string               `json:"reviewedBy,omitempty"`
+	Verified      []string             `json:"verified,omitempty"`
+	AssetID       string               `json:"assetId"`
+	FileName      string               `json:"fileName"`
+	Revision      string               `json:"revision"`
+	Warnings      []string             `json:"warnings"`
+	Blockers      []string             `json:"blockers"`
+	Pages         int                  `json:"pages"`
+	Final         bool                 `json:"final"`
+	Stale         bool                 `json:"stale"`
+	Evidence      map[string][]string  `json:"evidence"`
 }
 
 func (st *PlanState) deliveryBasis(charts []store.EngineeringChart, template json.RawMessage) string {
-	raw, _ := json.Marshal([]any{st.DocumentID, st.ProjectFoundation.Revision, st.DocumentFoundation,
+	inputs := []any{st.DocumentID, st.ProjectFoundation.Revision, st.DocumentFoundation,
 		st.Outline, st.SchemeReview, st.GlobalFacts, st.BidFormatMode, st.OutlineMode, st.TargetPages,
-		st.ExportTemplateScope, st.ExportTemplateID, st.ContentGenerationOptions, st.OutlineWordControlOptions, charts, template})
+		st.ExportTemplateScope, st.ExportTemplateID, st.ContentGenerationOptions, st.OutlineWordControlOptions, charts, template}
+	if st.BusinessTemplateRevision != "" {
+		inputs = append(inputs, st.BusinessTemplateRevision)
+	}
+	raw, _ := json.Marshal(inputs)
 	return storage.HashBytes(raw)
 }
 
@@ -219,9 +230,40 @@ func (s *TechnicalPlanService) ReviewDelivery(ctx context.Context, tenant, proje
 		revision, _, e := s.DeliveryBasis(ctx, tenant, project, st)
 		check.Stale = st.DocumentID != active.String() || e != nil || check.Revision != revision || doc.LatestDocxAssetID == nil || doc.LatestDocxAssetID.String() != check.AssetID || !st.ProjectFoundation.Ready()
 	}
-	check.Final = doc.Status == "final" && !check.Stale && check.AssetID != ""
+	if st.DocumentID != active.String() {
+		return check, httpx.BadRequest("当前方案已切换，请刷新")
+	}
+	check.Fields = pendingSource(st)
+	if check.AssetID != "" && !check.Stale {
+		if !check.FieldsScanned && s.artifacts != nil {
+			r, a, e := s.artifacts.GetByID(ctx, tenant, check.AssetID)
+			if e == nil {
+				defer r.Close()
+				if a.Scope.ProjectID == project && a.Kind == "export" && a.SizeBytes < 100<<20 {
+					if data, e := io.ReadAll(io.LimitReader(r, 100<<20)); e == nil {
+						if fields, e := qualityfield.Word(data); e == nil {
+							check.WordFields = fields
+							check.FieldsScanned = true
+							patch, _ := json.Marshal(map[string]any{"wordFields": fields, "fieldsScanned": true})
+							_, _ = s.pool.Exec(ctx, `UPDATE bid_documents SET extra=jsonb_set(extra,'{deliveryCheck}',(extra->'deliveryCheck')||$5::jsonb) WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND extra#>>'{deliveryCheck,assetId}'=$4`, tid, pid, *active, check.AssetID, patch)
+						}
+					}
+				}
+			}
+		}
+		check.Fields = qualityfield.Merge(check.Fields, check.WordFields)
+	}
+	check.WordFields = nil
+	check.Detected, check.OpenIssues = currentAudit(st)
+	check.Final = len(check.Blockers) == 0 && doc.Status == "final" && len(check.Fields) == 0 && check.OpenIssues == 0 && !check.Stale && check.AssetID != ""
 	if confirmAsset == "" {
 		return check, nil
+	}
+	if DocumentAdjustmentBlocker(st) != "" {
+		return check, httpx.Conflict("TASK_RUNNING", "正文任务尚未结束，暂不能定稿")
+	}
+	if len(check.Fields) > 0 || check.OpenIssues > 0 {
+		return check, httpx.BadRequest("请先处理一致性风险和待填写字段")
 	}
 	if document == "" || check.Stale || check.AssetID != confirmAsset || len(check.Blockers) > 0 || !st.ProjectFoundation.Ready() || doc.DocType != "technical_plan" {
 		return check, httpx.BadRequest("请先合成本方案最新检查稿并处理阻止定稿的问题")
@@ -229,11 +271,14 @@ func (s *TechnicalPlanService) ReviewDelivery(ctx context.Context, tenant, proje
 	if err := check.verify(st, confirmation); err != nil {
 		return check, err
 	}
+	detected := check.Detected
+	check.Detected = nil
 	raw, err := json.Marshal(check)
+	check.Detected = detected
 	if err != nil {
 		return check, err
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE bid_documents SET status='final',extra=jsonb_set(extra,'{deliveryCheck}',$5::jsonb,true),updated_at=now() WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND deleted_at IS NULL AND latest_docx_asset_id::text=$4 AND id=(SELECT active_document_id FROM technical_plan_meta WHERE project_id=$2 AND tenant_id=$1)`, tid, pid, *active, confirmAsset, raw)
+	tag, err := s.pool.Exec(ctx, `UPDATE bid_documents SET status='final',extra=jsonb_set(extra,'{deliveryCheck}',(extra->'deliveryCheck')||$5::jsonb,true),updated_at=now() WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND deleted_at IS NULL AND latest_docx_asset_id::text=$4 AND id=(SELECT active_document_id FROM technical_plan_meta WHERE project_id=$2 AND tenant_id=$1)`, tid, pid, *active, confirmAsset, raw)
 	if err != nil {
 		return check, err
 	}

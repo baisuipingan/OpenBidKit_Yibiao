@@ -22,6 +22,7 @@ export interface TechnicalScoringReview {
 }
 
 export interface ResolvedConsistencyIssueRecord {
+  verification?: 'verified' | 'pending' | 'failed' | 'manual';
   issueKey: string;
   subject: string;
   summary: string;
@@ -193,7 +194,14 @@ export interface ContentGenerationProgressDetail {
   done?: boolean;
 }
 
+export interface ConsistencyFix {
+  issueKeys: string[];
+  subjects: string[];
+  batch: boolean;
+}
+
 export interface BackgroundTaskState {
+  consistencyFix?: ConsistencyFix;
   task_id: string;
   target?: { nodeIds: string[] };
   type: BackgroundTaskType;
@@ -671,7 +679,19 @@ export interface CompilationRules {
   risks: BidRisk[];
 }
 
+export interface DeliveryField {
+  before?: string; after?: string;
+  id: string; sectionId?: string; title: string; name: string; location: string;
+  context: string; current: string; editable: boolean; wordLocation?: string;
+}
+export interface FieldSuggestions {
+  choices: { value: string; source: string }[]; best: number; note: string;
+}
 export interface DeliveryCheck {
+  detectedIssues?: (ContentConsistencyIssue & { key: string })[];
+  fields?: DeliveryField[];
+  openIssues?: number;
+  verified?: string[];
   assetId: string;
   fileName: string;
   revision: string;

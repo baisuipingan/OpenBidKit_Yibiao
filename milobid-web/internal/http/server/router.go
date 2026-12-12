@@ -517,6 +517,7 @@ func New(d Deps) (*echo.Echo, func()) {
 	taskH.SetRulePageWord(openxmlClient)
 	taskH.SetDocumentAdjustmentImages(imageSvc)
 	tpH.SetTasks(taskH)
+	tpH.SetChecks(blindH, rejectionH, duplicateH)
 	contentH = handler.NewContent(contentRunner, tpSvc, settingsSvc, artifactSvc, d.Bus)
 	contentH.SetBusinessWord(openxmlClient)
 	contentH.SetRulePageTasks(taskH)
@@ -564,7 +565,9 @@ func New(d Deps) (*echo.Echo, func()) {
 	)
 	exportH.SetCommercial(commercialSvc)
 	assetH.SetCommercial(commercialSvc)
+	assetH.BindChecks(blindH, rejectionH)
 	commercialH := handler.NewCommercial(commercialSvc)
+	commercialH.SetPlanService(tpSvc)
 
 	// 工具回调：按 sessionId 反查上下文
 	toolH := handler.NewAgentTool(toolReg, d.Config.Agent.InternalToken,

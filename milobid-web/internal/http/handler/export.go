@@ -69,6 +69,7 @@ func (h *Export) Register(g *echo.Group) {
 
 // exportRequest 是导出请求。
 type exportRequest struct {
+	CheckOnly bool `json:"checkOnly"`
 	// TemplatePath 仅用于检测旧客户端请求的本地模板路径。
 	TemplatePath string `json:"templatePath"`
 	// TemplateID 导出模板 ID（前端 generation config 的 exportTemplateId）
@@ -195,7 +196,7 @@ func (h *Export) ExportWord(c echo.Context) error {
 
 	result, err := h.svc.ExportWord(c.Request().Context(), exportReq)
 	if err != nil {
-		if plan != nil && c.Request().Context().Err() == nil {
+		if !req.CheckOnly && plan != nil && c.Request().Context().Err() == nil {
 			snapshot := documentExportFailure(err, exportReq.Format, plan.ExportTemplateScope)
 			failure, captureErr := h.planSvc.CaptureDocumentExportFailure(c.Request().Context(), tenantID, projectID, plan, snapshot)
 			if captureErr == nil {
@@ -247,7 +248,7 @@ func (h *Export) ExportWord(c echo.Context) error {
 	}
 	msg := "Word 已导出，请打开文档核对图片、表格和版式。"
 	if basis != "" {
-		check := service.DeliveryCheck{Revision: basis, AssetID: result.AssetID, FileName: result.FileName, Pages: result.MeasuredPages}
+		check := service.DeliveryCheck{WordFields: result.WordFields, FieldsScanned: result.FieldsScanned, Revision: basis, AssetID: result.AssetID, FileName: result.FileName, Pages: result.MeasuredPages}
 		if result.Warning != "" {
 			check.Warnings = strings.Split(result.Warning, "\n")
 		}

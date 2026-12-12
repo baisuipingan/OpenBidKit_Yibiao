@@ -121,7 +121,7 @@ func (s *Service) exportFormatted(ctx context.Context, req Request, html string,
 		return nil, nil, nil, err
 	}
 	defer os.RemoveAll(folder)
-	files := s.stageProjectFigures(ctx, req, stats.AssetRefs, folder)
+	files, html := s.stageProjectFigures(ctx, req, stats.AssetRefs, folder, html)
 	opts := openxml.ExecuteOptions{JobFiles: files}
 	var business *businessRenderInput
 	if req.BusinessTemplate == nil && !req.AIOnlyFormat {
@@ -158,9 +158,10 @@ func (s *Service) exportFormatted(ctx context.Context, req Request, html string,
 	return filled, result, warnings, nil
 }
 
-func (s *Service) stageProjectFigures(ctx context.Context, req Request, refs []string, folder string) map[string]string {
+func (s *Service) stageProjectFigures(ctx context.Context, req Request, refs []string, folder, html string) (map[string]string, string) {
 	scope := storage.Scope{TenantID: req.TenantID, ProjectID: req.ProjectID}
 	files := make(map[string]string, len(refs))
+	diagrams := make(map[string]bool)
 	for _, ref := range refs {
 		if !filepath.IsLocal(ref) || strings.ContainsAny(ref, `\:`) || strings.Contains(ref, "..") ||
 			ref == "request.json" || ref == "result.json" || ref == "document.docx" || ref == "export/template.docx" {
@@ -178,19 +179,27 @@ func (s *Service) stageProjectFigures(ctx context.Context, req Request, refs []s
 			files[ref] = path
 			continue
 		}
-		reader, _, err := s.artifacts.Get(ctx, scope, ref, 0)
+		reader, asset, err := s.artifacts.Get(ctx, scope, ref, 0)
 		if err != nil {
 			s.log.Warn("导出配图不可用", "ref", ref, "error", err)
 			continue
 		}
-		err = copyProjectFigure(path, reader)
+		diagram, processed := htmlFigureStatus(asset)
+		if diagram {
+			diagrams[ref] = true
+		}
+		if diagram && !processed && asset.SizeBytes <= 32<<20 {
+			err = stageLegacyHTMLFigure(path, reader)
+		} else {
+			err = copyProjectFigure(path, reader)
+		}
 		if err != nil {
 			s.log.Warn("读取导出配图失败", "ref", ref, "error", err)
 			continue
 		}
 		files[ref] = path
 	}
-	return files
+	return files, containHTMLFigures(html, diagrams)
 }
 
 func copyProjectFigure(path string, input io.ReadCloser) error {
@@ -216,7 +225,7 @@ func (s *Service) exportLegacy(ctx context.Context, req Request, html string, st
 	defer os.RemoveAll(folder)
 
 	const remoteTemplate = "export/template.docx"
-	files := s.stageProjectFigures(ctx, req, stats.AssetRefs, folder)
+	files, html := s.stageProjectFigures(ctx, req, stats.AssetRefs, folder, html)
 	files[remoteTemplate] = template
 	path := filepath.Join(folder, "document.docx")
 	target := req.TargetID

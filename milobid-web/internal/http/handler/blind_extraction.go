@@ -66,8 +66,9 @@ func (h *Blind) StartTenderExtraction(c echo.Context) error {
 		return err
 	}
 	var req struct {
-		Source   string `json:"source"`
-		FilePath string `json:"filePath"`
+		Source     string `json:"source"`
+		FilePath   string `json:"filePath"`
+		CheckAsset string `json:"checkAsset"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
@@ -129,6 +130,14 @@ func (h *Blind) StartTenderExtraction(c echo.Context) error {
 		return httpx.BadRequest("请先导入待检文件")
 	}
 
+	_, userID := identity(c)
+	if req.CheckAsset != "" {
+		key, err := h.q.BlindInputFileKey(ctx, check.ID)
+		if err != nil || blindSourceAsset(key) != req.CheckAsset {
+			release()
+			return httpx.BadRequest("待检文件已更换，请重新选择")
+		}
+	}
 	now := time.Now()
 	task := blindExtractionTask{
 		ID: uuid.NewString(), Type: "blind-check-preset-extraction",
@@ -145,10 +154,24 @@ func (h *Blind) StartTenderExtraction(c echo.Context) error {
 		return httpx.Internal(err)
 	}
 	go func(task blindExtractionTask) {
-		defer release()
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				release()
+			}
+		}()
 		runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		if err := h.extractTender(runCtx, check, task, fileName, readTender, provider, model); err != nil {
+		err := h.extractTender(runCtx, check, task, fileName, readTender, provider, model)
+		if err == nil && req.CheckAsset != "" {
+			var latest store.BlindCheck
+			latest, err = h.q.GetBlindCheck(runCtx, store.GetBlindCheckParams{TenantID: tid, ProjectID: pid})
+			if err == nil {
+				err = h.launchInspection(runCtx, latest, tid.String(), userID, false, req.CheckAsset, release)
+				handedOff = err == nil
+			}
+		}
+		if err != nil {
 			task.Status, task.Progress, task.Error, task.UpdatedAt = "error", 100, err.Error(), time.Now()
 			raw, _ := json.Marshal(task)
 			finalCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

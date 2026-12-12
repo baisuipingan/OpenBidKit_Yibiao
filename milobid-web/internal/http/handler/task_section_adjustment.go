@@ -23,17 +23,25 @@ import (
 
 func (t *Task) StartSectionAdjustment(c echo.Context) error {
 	var request struct {
-		SectionID   string `json:"sectionId"`
-		Requirement string `json:"requirement"`
+		SectionID   string          `json:"sectionId"`
+		Fix         *consistencyFix `json:"consistencyFix"`
+		Requirement string          `json:"requirement"`
 	}
 	if err := c.Bind(&request); err != nil {
 		return httpx.BadRequest("请求体格式错误")
 	}
-	return t.LaunchSectionAdjustment(c, request.SectionID, request.Requirement)
+	if !request.Fix.valid() {
+		return httpx.BadRequest("修复信息不完整")
+	}
+	return t.launchSectionAdjustment(c, request.SectionID, request.Requirement, request.Fix)
 }
 
 // LaunchSectionAdjustment 校验并启动单节 AI 修订任务，供直接调参和 AI 模拟评标「一键采纳改稿」共用。
 func (t *Task) LaunchSectionAdjustment(c echo.Context, sectionID, requirement string) error {
+	return t.launchSectionAdjustment(c, sectionID, requirement, nil)
+}
+
+func (t *Task) launchSectionAdjustment(c echo.Context, sectionID, requirement string, fix *consistencyFix) error {
 	if t.textAgent == nil {
 		return httpx.Fail(c, "NOT_CONFIGURED", "小节调整助手尚未就绪")
 	}
@@ -66,6 +74,9 @@ func (t *Task) LaunchSectionAdjustment(c echo.Context, sectionID, requirement st
 	state, err := t.tpSvc.LoadState(ctx, tenantID, pid)
 	if err != nil {
 		return httpx.Internal(err)
+	}
+	if fix != nil && (!state.SameLot() || state.DocumentID != c.Request().Header.Get("X-Document-Id")) {
+		return httpx.BadRequest("当前标段或方案已变化，请刷新后核对")
 	}
 	switch state.ContentGenerationTask["status"] {
 	case "running", "paused", "pausing":
@@ -151,7 +162,7 @@ func (t *Task) LaunchSectionAdjustment(c echo.Context, sectionID, requirement st
 			if err == nil && (!succeeded || candidate == nil) {
 				err = errors.New("小节调整未完成，请检查文本模型设置后重试")
 			}
-			return t.finishSectionAdjustment(runCtx, scope, owner, id, requirement, section, candidate, err)
+			return t.finishSectionAdjustment(runCtx, scope, owner, id, requirement, section, candidate, err, fix)
 		},
 	}, nil)
 	if err != nil {
@@ -159,6 +170,10 @@ func (t *Task) LaunchSectionAdjustment(c echo.Context, sectionID, requirement st
 	}
 	t.track(handle.TaskID, content.SectionAdjustmentTaskType, scope)
 	task := sectionAdjustmentTask(handle.TaskID, section.ID, "running", requirement, "正在调整小节正文")
+	if fix != nil {
+		task["consistencyFix"] = fix
+		task["message"] = "正在核对并修订：" + fix.Subjects[0]
+	}
 	if err := t.tpSvc.SaveSectionAdjustmentTask(ctx, tenantID, pid, "", task); err != nil {
 		close(persisted)
 		handle.Cancel()
@@ -166,7 +181,7 @@ func (t *Task) LaunchSectionAdjustment(c echo.Context, sectionID, requirement st
 		return httpx.Fail(c, "TASK_FAILED", err.Error())
 	}
 	t.publishTask(tenantID, owner, pid, map[string]any{
-		"task": task, "technicalPlanPatch": map[string]any{"sectionAdjustmentTask": task},
+		"task": task, "technicalPlanPatch": map[string]any{"sectionAdjustmentTask": task, "documentId": state.DocumentID},
 	})
 	started = true
 	taskID = handle.TaskID
@@ -181,13 +196,19 @@ func sectionAdjustmentTask(id, sectionID, status, requirement, message string) m
 	return task
 }
 
-func (t *Task) finishSectionAdjustment(ctx context.Context, scope bidScopeKey, owner, id, requirement string, section service.SectionAdjustmentInput, candidate *service.SectionAdjustmentCandidate, err error) error {
+func (t *Task) finishSectionAdjustment(ctx context.Context, scope bidScopeKey, owner, id, requirement string, section service.SectionAdjustmentInput, candidate *service.SectionAdjustmentCandidate, err error, fix *consistencyFix) error {
 	task := sectionAdjustmentTask(id, section.ID, "success", requirement, "小节正文已调整")
 	if err == nil {
+		if fix != nil {
+			task["consistencyFix"] = fix
+		}
 		err = t.tpSvc.ApplySectionAdjustment(ctx, scope.tenantID, scope.projectID, owner, id, section, candidate, task)
 	}
 	if err != nil {
 		task = sectionAdjustmentTask(id, section.ID, "error", requirement, err.Error())
+		if fix != nil {
+			task["consistencyFix"] = fix
+		}
 		if saveErr := t.tpSvc.SaveSectionAdjustmentTask(ctx, scope.tenantID, scope.projectID, id, task); saveErr != nil {
 			t.logger.Error("保存小节调整失败状态失败", "error", saveErr)
 		}
@@ -195,6 +216,8 @@ func (t *Task) finishSectionAdjustment(ctx context.Context, scope bidScopeKey, o
 	t.MarkDone(id, task["status"].(string))
 	patch := map[string]any{"sectionAdjustmentTask": task}
 	if state, loadErr := t.tpSvc.LoadState(ctx, scope.tenantID, scope.projectID); loadErr == nil {
+		patch["resolvedConsistencyIssues"] = state.ResolvedConsistencyIssues
+		patch["documentId"] = state.DocumentID
 		patch["outlineData"] = state.OutlineData
 		patch["contentGenerationTask"] = state.ContentGenerationTask
 		patch["contentGenerationSections"] = state.ContentGenerationSections

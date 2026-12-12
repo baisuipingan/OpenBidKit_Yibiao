@@ -358,7 +358,7 @@ func RegisterImageTools(reg *agenttool.Registry, gen agenttool.ImageGenerator) e
 				},
 				"html": {
 					"type": "string",
-					"description": "HTML 片段，kind=htmlImage 时必填。可用 div/table 等标签，会渲染成图片"
+					"description": "kind=htmlImage 时必填静态 HTML。正文配图的文字至少 24px，按可用宽高放大图文，避免内容挤在顶部和大面积留白"
 				},
 				"figure_id": {
 					"type": "string",
@@ -399,11 +399,13 @@ func RegisterImageTools(reg *agenttool.Registry, gen agenttool.ImageGenerator) e
 			}
 
 			frame := "wide"
+			fit := ""
 			if inv.DocumentHTMLFigures && args.Kind == "htmlImage" {
 				frame = args.DocumentFrame()
+				fit = ` data-yb-fit="contain"`
 			}
-			text := fmt.Sprintf("已生成配图：%s\n\n在正文中引用方式：\n```html\n<figure data-yb-size=\"%s\"><img alt=\"%s\" data-yb-asset-ref=\"%s\" /><figcaption>图注</figcaption></figure>\n```",
-				ref, frame, html.EscapeString(args.Alt), html.EscapeString(ref))
+			text := fmt.Sprintf("已生成配图：%s\n\n在正文中引用方式：\n```html\n<figure data-yb-size=\"%s\"%s><img alt=\"%s\" data-yb-asset-ref=\"%s\" /><figcaption>图注</figcaption></figure>\n```",
+				ref, frame, fit, html.EscapeString(args.Alt), html.EscapeString(ref))
 			if warning != "" {
 				text += "\n\n⚠️ " + warning
 			}

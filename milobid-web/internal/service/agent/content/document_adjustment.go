@@ -10,6 +10,7 @@ import (
 
 	"milobid-web/internal/service/agent/outline"
 	"milobid-web/internal/service/businesstemplate"
+	"milobid-web/internal/service/imageplan"
 )
 
 const DocumentAdjustmentTaskType = "bid-document-adjustment"
@@ -26,7 +27,7 @@ const DocumentAdjustmentPrompt = `按 adjustment-request.md 调整当前整本�
 表格布局中没有 column 的前后占位格代表该行的省略列。目标列落在省略位置时，该行的 expected_cells 和插列时的 cells 对应项都填空字符串，程序会调整省略范围。
 修改内表时，在 replace_cell、insert_row_after、delete_row、delete_column 或 insert_column_after 中另填 table_path，例如 [{"row":1,"column":2,"table":0}] 表示先进入外表第 1 行、起始网格列 2 单元格内的首张子表（所有序号从 0 起）。每层 table 按该父单元格 blocks 中的 type=table 项计数。多层子表按由外到内的顺序列出每一层。操作自身的 block 仍为外表块号，row 和 column 按各操作代表目标内表的行和网格列。遇到控件或其他包装无法确认内表时报告具体限制。
 如果本次要求涉及新增配图且工作区有 figure-kinds.json，可在清单的 figures 中声明待生成的图。正文用 data-yb-asset-ref="adjustment-figures/名称.png" 引用。名称用小写英文字母、数字和连字符。kind 必须来自 figure-kinds.json。mermaid 填 code，htmlImage 填静态 html，HTML 画幅 frame_size 可选 square、wide、tall、panorama，缺省 wide，与 figure 的 data-yb-size 一致。aiImage 填画面 prompt。无需新增配图时省略 figures。
-最后把清单写入 document.adjustment.json，结构为 {"summary":"用简体中文说明完成内容","outline":[完整目录，仅需要改目录时才提供],"sections":{"已有章节ID或新章节的client_id":"adjusted/1.html"},"business_values":[{"key":"字段ID","value":"本次确认的值"}]}。没有商务修改时省略 business_values。没有正文修改时 sections 填空对象。完成写入后结束，程序会校验并保存。导出修复时程序会按失败时的配置执行实际 Word 转换，按反馈继续修复直至通过。`
+最后把清单写入 document.adjustment.json，结构为 {"summary":"用简体中文说明完成内容","outline":[完整目录，仅需要改目录时才提供],"sections":{"已有章节ID或新章节的client_id":"adjusted/1.html"},"business_values":[{"key":"字段ID","value":"本次确认的值"}]}。没有商务修改时省略 business_values。没有正文修改时 sections 填空对象。完成写入后结束，程序会校验并保存。导出修复时程序会按失败时的配置执行实际 Word 转换，按反馈继续修复直至通过。` + "\n" + imageplan.HTMLFigureGuidance
 
 type DocumentBusinessValue struct {
 	Key      string   `json:"key"`

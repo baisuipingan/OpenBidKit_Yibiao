@@ -814,12 +814,20 @@ func (p *Plan) FormatPrompt() string {
 	return sb.String()
 }
 
+// HTMLFigureGuidance is shared by initial writing and later figure additions.
+const HTMLFigureGuidance = `仅在生成 htmlImage 时遵循以下绘图要求：
+按内容选择 frame_size，正文 figure 的 data-yb-size 与它一致，使用 data-yb-fit="contain"。系统已在四边各预留 40px。可用内容区为 wide 1160×747、panorama 1160×618、square 1160×1160、tall 1160×1573（单位 px）。短流程优先 panorama，多行流程优先 wide。
+静态 HTML 的外层宽度用 100%，所有文字至少 24px，节点文字建议 28–32px。按节点数量分行，放大节点、文字和间距，使图文主体尽量占可用宽高的 80% 以上，保持四边均衡。避免大块空白、越界、重叠、缩放文字或添加无关内容撑高画面。正文已有图注时，图内不重复图号和标题。`
+
 // ContentPrompt returns only a positive allocation, so the writing prompt can preserve original images.
 func (p *Plan) ContentPrompt(htmlTypes string) string {
 	if p == nil || p.TotalGroups == 0 {
 		return ""
 	}
 	prompt := p.FormatPrompt()
+	if p.KindCounts[KindHTML] > 0 {
+		prompt += "\n" + HTMLFigureGuidance + "\n"
+	}
 	if p.KindCounts[KindHTML] > 0 && htmlTypes != "" {
 		prompt += "\nHTML 图片允许的类型：" + htmlTypes + "。\n"
 	}

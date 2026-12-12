@@ -99,6 +99,8 @@ type SnapshotNode struct {
 
 // OutlineSnapshot 完整工作副本快照结构。
 type OutlineSnapshot struct {
+	Audit     map[string]any                       `json:"audit,omitempty"`
+	Reviewed  map[string]any                       `json:"reviewed,omitempty"`
 	Config    *store.TechnicalPlanGenerationConfig `json:"config,omitempty"`
 	Options   map[string]any                       `json:"options,omitempty"`
 	Knowledge []string                             `json:"knowledge,omitempty"`

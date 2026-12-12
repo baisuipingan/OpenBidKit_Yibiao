@@ -201,6 +201,7 @@ export interface BlindCheckTenderSources {
 }
 
 export interface BlindCheckFile {
+  assetId?: string;
   id: string;
   fileName: string;
   size: number;

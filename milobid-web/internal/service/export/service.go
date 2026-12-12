@@ -29,6 +29,7 @@ import (
 	"milobid-web/internal/service/businesstemplate"
 	"milobid-web/internal/service/feasibility"
 	"milobid-web/internal/service/openxml"
+	"milobid-web/internal/service/qualityfield"
 	"milobid-web/internal/service/render"
 	"milobid-web/internal/service/storage"
 )
@@ -105,6 +106,8 @@ type Request struct {
 
 // Result 是导出结果。
 type Result struct {
+	WordFields    []qualityfield.Field
+	FieldsScanned bool
 	MeasuredPages int
 	AssetID       string `json:"assetId"`
 	FileName      string `json:"fileName"`
@@ -226,6 +229,16 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 		DownloadURL:   "/api/assets/" + asset.ID + "/download",
 	}
 
+	if req.Technical != nil {
+		fields, e := qualityfield.Word(data)
+		if e != nil {
+			warnings := "检查稿字段解析失败，请人工核实待填写内容"
+			req.Warnings = append(req.Warnings, warnings)
+		} else {
+			res.WordFields = fields
+			res.FieldsScanned = true
+		}
+	}
 	var details struct {
 		ImageWarnings []struct {
 			AssetRef string `json:"assetRef"`
@@ -248,7 +261,7 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 		warnings = append(warnings, fmt.Sprintf("%d 处页码引用的小节未导出，已标为待填写", details.PageRefs.MissingCount))
 	}
 	if details.PendingMarkCount > 0 {
-		warnings = append(warnings, fmt.Sprintf("共 %d 处“待填写”，请在 Word 中搜索“待填写”逐项补充", details.PendingMarkCount))
+		warnings = append(warnings, fmt.Sprintf("共 %d 处“待填写”，请在待填写内容检查中逐项核实", details.PendingMarkCount))
 	}
 	res.Warning = strings.Join(warnings, "\n")
 	return res, nil

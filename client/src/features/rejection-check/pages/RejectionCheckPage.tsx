@@ -1,3 +1,4 @@
+import ProjectFilePicker from '../../quality/ProjectFilePicker';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { trackPageView } from '../../../shared/analytics/analytics';
@@ -378,7 +379,7 @@ function DocumentFilePill({ document, onRemove, removeDisabled = false }: { docu
     <UploadFilePill
       badge={getFileBadge(document)}
       name={document.fileName}
-      meta={`${sourceLabels[document.source]} · ${formatContentLength(document.content)} · ${formatImportedAt(document.importedAt)}`}
+      meta={`${document.assetId ? '项目检查稿' : sourceLabels[document.source] || '上传解析'} · ${formatContentLength(document.content)} · ${formatImportedAt(document.importedAt)}`}
       onRemove={onRemove}
       removeDisabled={removeDisabled}
       removeLabel="移除"
@@ -1918,9 +1919,16 @@ function RejectionCheckPage() {
               }}
               dropDisabled={documentsLocked}
               actions={(
-                <button type="button" className="primary-action" onClick={() => void importParsedDocument('bid')} disabled={documentsLocked}>
-                  {busy === 'bid-upload' ? '解析中...' : bidDocuments.length ? '继续上传' : '上传'}
-                </button>
+                <div className="qc-actions">
+                  <ProjectFilePicker multiple disabled={documentsLocked} onPick={async ids => {
+                    const result = await window.milobid.rejectionCheck.importProjectBids(ids);
+                    if (!result.success) throw new Error(result.message);
+                    applyWorkspaceState({ ...await window.milobid.rejectionCheck.loadState(), step: 'documents' });
+                  }} />
+                  <button type="button" className="secondary-action" onClick={() => void importParsedDocument('bid')} disabled={documentsLocked}>
+                    {busy === 'bid-upload' ? '解析中...' : '本地上传'}
+                  </button>
+                </div>
               )}
             >
               {bidDocuments.length ? (
@@ -1933,7 +1941,7 @@ function RejectionCheckPage() {
                   ))}
                 </div>
               ) : (
-                <UploadEmpty title="等待投标文件" hint="可一次选择多份，也可以后续继续追加上传。">
+                <UploadEmpty title="等待投标文件" hint="可多选项目文件，并追加本地分册。">
                   <button type="button" className="text-button" onClick={() => void importParsedDocument('bid')} disabled={documentsLocked}>选择投标文件</button>
                 </UploadEmpty>
               )}
@@ -1972,7 +1980,7 @@ function RejectionCheckPage() {
           >
             <div className="analysis-result-head rejection-reader-head">
               <strong>{activeDocumentTab === 'tender' ? '招标文件正文' : activeTenderSourceDocument ? `${getTenderDocumentLabel(tenderDocuments, activeDocumentTab)}正文` : `${getBidDocumentLabel(bidDocuments, activeDocumentTab)}正文`}</strong>
-              <span>{activeDocument ? `${activeDocument.fileName} · ${sourceLabels[activeDocument.source]}` : '等待上传'}</span>
+              <span>{activeDocument ? `${activeDocument.fileName} · ${activeDocument.assetId ? '项目检查稿' : sourceLabels[activeDocument.source] || '上传解析'}` : '等待上传'}</span>
             </div>
 
             {activeDocument ? (
@@ -1984,7 +1992,7 @@ function RejectionCheckPage() {
             ) : (
               <div className="markdown-empty-state rejection-empty-reader">
                 <strong>尚未准备{activeDocumentTab === 'tender' ? '招标文件' : '投标文件'}</strong>
-                <p>{activeDocumentTab === 'tender' || activeTenderSourceDocument ? '可从技术方案读取招标文件，也可以直接上传并解析成 Markdown。' : '请上传至少一份投标文件，页面会在这里展示解析后的 Markdown 正文。'}</p>
+                <p>{activeDocumentTab === 'tender' || activeTenderSourceDocument ? '可从技术方案读取招标文件，也可以直接上传并解析成 Markdown。' : '请从项目选择或上传至少一份投标文件，页面会在这里展示解析后的 Markdown 正文。'}</p>
               </div>
             )}
           </section>

@@ -13,11 +13,11 @@ interface WebPetLauncherProps {
     title: string;
     detail: string;
     progress?: number;
-    section: 'technical-plan' | 'feasibility-report';
+    section: SectionId;
   };
 }
 
-const workbenchLabels = {
+const workbenchLabels: Partial<Record<SectionId, string>> = {
   'technical-plan': '技术标工作台',
   'feasibility-report': '可研工作台',
 };
@@ -91,7 +91,7 @@ export default function WebPetLauncher({ onSectionChange, projectSelected, taskS
           <div className="web-pet-actions">
             {task ? (
               <button type="button" onClick={() => goToWorkbench(task.section)}>
-                打开{workbenchLabels[task.section]}<ArrowRightIcon aria-hidden="true" />
+                打开{workbenchLabels[task.section] || '任务页面'}<ArrowRightIcon aria-hidden="true" />
               </button>
             ) : (
               <>

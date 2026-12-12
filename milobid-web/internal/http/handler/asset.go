@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -280,4 +282,44 @@ func urlEscape(s string) string {
 		fmt.Fprintf(&b, "%%%02X", c)
 	}
 	return b.String()
+}
+
+func (h *Asset) BindChecks(b *Blind, r *Rejection) { b.checkAssets = h; r.checkAssets = h }
+
+// Both workspaces can reveal full text or save a repaired copy.
+func (h *Asset) checkCopy(c echo.Context, tenant, project uuid.UUID, id string) (string, string, func(), error) {
+	if h == nil || h.commercialSvc == nil || uuid.Validate(id) != nil {
+		return "", "", nil, httpx.BadRequest("无效的项目文件")
+	}
+	ctx := c.Request().Context()
+	rc, a, err := h.svc.GetByID(ctx, tenant.String(), id)
+	if err != nil {
+		return "", "", nil, httpx.NotFound("检查稿不存在或已删除")
+	}
+	defer rc.Close()
+	if a.Scope.ProjectID != project.String() || a.Kind != artifact.KindExport || a.Source != "export" || !strings.EqualFold(filepath.Ext(a.Name), ".docx") {
+		return "", "", nil, httpx.BadRequest("请选择本项目的 Word 检查稿")
+	}
+	unlocked, paid, err := h.commercialSvc.IsProjectExportUnlocked(ctx, tenant.String(), project.String())
+	if err != nil {
+		return "", "", nil, httpx.Internal(err)
+	}
+	if paid && !unlocked {
+		return "", "", nil, httpx.Conflict("EXPORT_LOCKED", "请先在质检与交付解锁本项目完整 Word，再使用项目文件检查")
+	}
+	f, err := os.CreateTemp("", "milobid-check-*.docx")
+	if err != nil {
+		return "", "", nil, httpx.Internal(err)
+	}
+	cleanup := func() { _ = os.Remove(f.Name()) }
+	_, err = io.Copy(f, rc)
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		cleanup()
+		return "", "", nil, httpx.Internal(err)
+	}
+	return f.Name(), filepath.Base(a.Name), cleanup, nil
 }

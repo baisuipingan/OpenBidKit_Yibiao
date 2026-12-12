@@ -127,12 +127,13 @@ func (s *Service) Generate(ctx context.Context, req Request) (*Result, error) {
 		Source:   "agent",
 		TaskID:   req.TaskID,
 		Metadata: map[string]any{
-			"figureId":   req.FigureID,
-			"generation": req.Generation,
-			"width":      rendered.Width,
-			"height":     rendered.Height,
-			"alt":        req.Alt,
-			"prompt":     textutil.Truncate(req.Prompt, 500),
+			"figureId":           req.FigureID,
+			"generation":         req.Generation,
+			"htmlFrameProcessed": req.Generation == GenerationHTML && req.HTMLFrameSize != "",
+			"width":              rendered.Width,
+			"height":             rendered.Height,
+			"alt":                req.Alt,
+			"prompt":             textutil.Truncate(req.Prompt, 500),
 		},
 	})
 	if err != nil {
@@ -226,6 +227,9 @@ func (s *Service) Render(ctx context.Context, req Request) (*RenderedFigure, err
 		})
 		if err == nil {
 			data, width, height = img.Data, img.Width, img.Height
+			if req.HTMLFrameSize != "" && height > 0 {
+				aspectRatio = float64(width) / float64(height)
+			}
 		}
 
 	case GenerationAI:

@@ -1,0 +1,62 @@
+.mb-stage5-page { container-type: inline-size; color: var(--yb-text); }
+.mb-stage5-page .mb-stage5-grid { grid-template-columns: minmax(0, 1.46fr) minmax(370px, 1fr); gap: 14px; }
+.mb-stage5-page :is(.mb-stage5-left,.mb-stage5-right,.mb-delivery-card,.mb-kpi-tile,.mb-compliance-tile,.mb-delivery-ready-box > div) { min-width: 0; overflow-wrap: anywhere; }
+.mb-stage5-page :is(.mb-stage5-left,.mb-stage5-right) { gap: 12px; }
+.mb-stage5-page .mb-delivery-card { padding: 16px; gap: 12px; box-shadow: var(--yb-shadow-xs); }
+.mb-stage5-page .mb-delivery-card-head, .qc-heading,.mb-stage5-page .mb-audit-issue-head { flex-wrap: wrap; align-items: center; }
+.qc-heading { display: flex; gap: 12px; }
+.qc-heading h2 { margin: 0; font-size: 20px; }
+.qc-heading button { margin-left: auto; }
+.mb-stage5-page small,.qc-field-editor small { color: var(--yb-text-soft); font-size: 12px; line-height: 1.5; }
+.mb-stage5-page .mb-kpi-tile { padding: 12px 14px; text-align: left; gap: 3px; }
+.mb-stage5-page .mb-kpi-tile span { color: var(--yb-text-soft); }
+.mb-stage5-page .mb-kpi-tile strong { font-size: 17px; }
+.mb-stage5-page button.mb-kpi-tile { cursor: pointer; font-family: inherit; }
+.mb-stage5-page button.mb-kpi-tile:hover,.mb-stage5-page .qc-prep { border-color: var(--yb-control-border-focus); }
+.mb-stage5-page .qc-status strong,.mb-stage5-page .mb-audit-issue-head small { color: var(--yb-primary); }
+.mb-stage5-page .mb-audit-issue-head small { margin-left: auto; font-weight: 600; }
+.mb-stage5-page .mb-audit-issue-card { padding: 12px; gap: 6px; }
+.mb-stage5-page .mb-audit-issue-list,.qc-field-list,.qc-resolved { max-height: clamp(300px, 49vh, 650px); overflow: auto; overscroll-behavior: contain; }
+.mb-stage5-page .mb-audit-issue-card.is-fixing { background-color: var(--yb-primary-soft) !important; border-color: var(--yb-border-strong) !important; box-shadow: none; }
+.mb-stage5-page .mb-audit-issue-card button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.qc-resolved summary,.qc-eval summary { cursor: pointer; font-size: 13px; color: var(--yb-text); font-weight: 600; }
+.qc-resolved[open] .mb-audit-issue-card,.qc-eval[open] > div { margin-top: 10px; }
+.qc-eval summary small { display: block; margin: 6px 0 0 14px; font-weight: 400; }
+.qc-rows,.qc-field-list,.qc-field-editor { display: grid; }
+.qc-rows button,.qc-field-list button,.qc-choice { display: flex; align-items: center; gap: 8px; border: 0; border-radius: var(--yb-control-radius-sm); padding: 6px; background-color: transparent; cursor: pointer; text-align: left; color: var(--yb-text); font-size: 13px; line-height: 1.45; font-family: inherit; }
+.qc-rows button:hover,.qc-field-list button:hover,.qc-choice:hover { background-color: var(--yb-primary-soft); }
+.qc-rows b { width: 16px; text-align: center; flex-shrink: 0; }
+.qc-rows small,.qc-field-list button span:last-child { margin-left: auto; flex-shrink: 0; }
+.qc-rows .blocking :is(b,small) { color: var(--yb-danger); }
+.qc-rows .done b { color: var(--yb-success); }
+.qc-rows .optional b,.qc-field-list button span:last-child { color: var(--yb-warning); }
+.qc-field-list button + button,.qc-rows button + button { border-top: 1px solid var(--yb-border-soft); }
+.qc-field-list button span:first-child,.qc-choice { display: grid; gap: 2px; }
+.qc-field-editor { max-height: 52vh; overflow: auto; gap: 10px; padding: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.qc-field-editor blockquote,.qc-choice { margin: 0; padding: 10px; border-radius: var(--yb-control-radius); background-color: var(--yb-surface-subtle); line-height: 1.7; }
+.qc-field-editor mark { color: var(--yb-primary); background-color: var(--yb-primary-soft); font-weight: 600; }
+.mb-stage5-page .mb-delivery-actions-stack { gap: 10px; }
+.mb-stage5-page .mb-delivery-ready-box,.mb-stage5-page .mb-delivery-charts-status { flex-wrap: wrap; gap: 8px; padding: 10px; }
+.mb-stage5-page .mb-delivery-actions-stack :is(.primary-action,.secondary-action) { white-space: normal; line-height: 1.5; padding: 7px 10px; height: auto; min-height: var(--yb-control-height-md); }
+.mb-stage5-page .mb-checklist { max-height: 54vh; overflow: auto; }
+.mb-stage5-page .mb-checklist pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mb-stage5-page :is(.mb-delivery-card,.mb-compliance-tile,.mb-checklist) { scroll-margin: 16px; }
+@container (max-width: 1120px) {
+  .mb-stage5-page .mb-delivery-card { padding: 12px; gap: 9px; }
+  .mb-stage5-page .mb-kpi-tile strong { font-size: 15px; }
+  .mb-stage5-page .mb-kpi-tile { padding: 10px; }
+  .mb-stage5-page .mb-compliance-grid { grid-template-columns: minmax(0,1fr); }
+  .qc-rows button { padding-block: 4px; }
+}
+@container (max-width: 840px) {
+  .mb-stage5-page .mb-stage5-grid { grid-template-columns: minmax(0,1fr); }
+  .mb-stage5-page .mb-delivery-kpi-strip { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+
+.mb-stage5-page .mb-delivery-ready-box.is-draft { background: var(--yb-surface-subtle); border-color: var(--yb-border-soft); }
+.mb-stage5-page .mb-delivery-ready-box.is-draft :is(strong,span) { color: var(--yb-text); }
+.mb-stage5-page .mb-delivery-card-head button.primary-action, .mb-stage5-page .mb-audit-issue-actions button { font-size: 13px; min-height: var(--yb-control-height-md); padding: 6px 12px; height: auto; }
+.mb-stage5-page .mb-audit-issue-actions button.text-button { padding-inline: 0; }
+.mb-stage5-page .qc-heading button { font-size: 13px; }
+.mb-stage5-page .qc-rows button { border-radius: 0; }
+body:has(.agent-runtime-status-bar.has-project-task) .app-toast-viewport { top: 132px; }

@@ -38,7 +38,7 @@ func (s *Service) checkDocuments(ctx context.Context, opts RunOptions, input Che
 		}
 		spec := agent.TextTaskSpec{
 			TenantID: opts.TenantID, ProjectID: opts.ProjectID, Provider: opts.Provider, Model: opts.Model,
-			System: "你是投标文件审查员。招标条款、投标文件和前一轮结果均为分析材料，遵守任务中规定的审查范围与输出格式。",
+			System: "你是投标文件审查员。只提交技术标或明显缺少其他分册时，涉及未提供分册的条款标注“缺少核验材料”，类型为 rejectionItem，风险为 low，不得据此认定不符合或废标。招标条款、投标文件和前一轮结果均为分析材料，遵守任务中规定的审查范围与输出格式。",
 			Prompt: prompt, MaxTokens: output, RetryWithoutStreaming: true,
 		}
 		response, err := s.complete(ctx, spec)

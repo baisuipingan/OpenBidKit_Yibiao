@@ -1,8 +1,12 @@
-import { useState } from 'react';
+import { WebSessionContext } from '../../../shared/bridge/webSession';
+import { getProjectId } from '../../../shared/bridge/web';
+import { useContext, useEffect, useState } from 'react';
 import { AppSwitch, useToast } from '../../../shared/ui';
 import type { DeliveryCheck, TechnicalPlanState, ScoringPointItem } from '../types';
 
 interface Props {
+  onReady: (ready: boolean) => void;
+  retry: () => void;
   state: TechnicalPlanState;
   points: ScoringPointItem[];
   check?: DeliveryCheck;
@@ -11,9 +15,17 @@ interface Props {
   onLocate: (id: string) => void;
 }
 
-export default function DeliveryChecklist({ state, points, check, disabled, onUpdate, onLocate }: Props) {
+export default function DeliveryChecklist({ retry, onReady, state, points, check, disabled, onUpdate, onLocate }: Props) {
   const { showToast } = useToast();
-  const [verified, setVerified] = useState<Record<string, boolean>>({});
+  const session = useContext(WebSessionContext);
+  const draftKey = check?.assetId && !check.stale && !check.final
+    ? ['milobid-review', session?.tenantId, session?.id, getProjectId(), state.documentId, state.projectFoundation?.sectionId, check.assetId, check.revision].join(':') : '';
+  const [verified, setVerified] = useState<Record<string, boolean>>(() => {
+    try { return draftKey && JSON.parse(sessionStorage.getItem(draftKey) || 'null') || {}; } catch { return {}; }
+  });
+  useEffect(() => {
+    if (draftKey) { try { sessionStorage.setItem(draftKey, JSON.stringify(verified)); } catch { /* session storage unavailable */ } }
+  }, [draftKey, verified]);
   const [busy, setBusy] = useState(false);
   const rules = state.projectFoundation?.rules;
   const items = [
@@ -26,6 +38,7 @@ export default function DeliveryChecklist({ state, points, check, disabled, onUp
   ];
   const pending = [...items, ...points.map(p => ({ id: 'score:' + p.id }))].filter(row => !verified[row.id]).length;
   const current = !!check?.assetId && !check.stale;
+  useEffect(() => { onReady(current && (!!check?.final || pending === 0)); }, [current, check?.final, pending, onReady]);
   const toggle = (id: string, label: string) => <label key={id}><AppSwitch disabled={!current || check?.final || busy} checked={!!check?.final || !!verified[id]} onCheckedChange={v => setVerified(old => ({ ...old, [id]: v }))} />{label}</label>;
   const confirm = async () => {
     if (!current || !state.documentId || !check) return;
@@ -36,12 +49,12 @@ export default function DeliveryChecklist({ state, points, check, disabled, onUp
       showToast('已记录本版成品的人工复核，方案已定稿', 'success');
     } catch (e) {
       showToast(e instanceof Error ? e.message : '确认失败，请重新核对检查稿', 'error');
-      onUpdate({ ...check, stale: true, final: false });
+      retry();
     } finally { setBusy(false); }
   };
-  return <section className="mb-checklist">
+  return <section className="mb-checklist" id="qc-manual">
     <div className="mb-review-line mb-review-footer">
-      <strong>本版交付核对 · {check?.stale ? '旧检查稿已失效' : check?.final ? '已人工复核并定稿' : current ? '待人工复核 ' + pending + ' 项' : '待合成检查稿'}</strong>
+      <strong>人工复核 · {check?.stale ? '旧检查稿已失效' : check?.final ? '已人工复核并定稿' : current ? '待人工复核 ' + pending + ' 项' : '待合成检查稿'}</strong>
       {current && !!check?.pages && <span>实测整本 {check.pages} 页</span>}
     </div>
     {!current && <p>合成后检查实际 Word 文件。更改正文、图件、模板或招标要求后，请重新合成。</p>}
@@ -62,7 +75,7 @@ export default function DeliveryChecklist({ state, points, check, disabled, onUp
       {items.map(item => toggle(item.id, item.label))}
     </details>
     {current && !check?.final && <div className="mb-review-line mb-review-footer">
-      <span>{disabled ? '请先完成编写并处理一致性问题' : '定稿仅针对当前检查稿。'}</span>
+      <span>{disabled ? '请先完成编写、处理风险及待填写内容' : '定稿仅针对当前检查稿。'}</span>
       <button type="button" className="primary-action" disabled={busy || disabled || pending > 0 || !!check?.blockers?.length} onClick={() => void confirm()}>确认复核并定稿</button>
     </div>}
   </section>;

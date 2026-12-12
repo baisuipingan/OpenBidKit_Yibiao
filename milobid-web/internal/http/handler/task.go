@@ -133,6 +133,7 @@ func (t *Task) Register(g *echo.Group) {
 	g.POST("/tasks/start-global-facts-adjustment", t.StartGlobalFactsAdjustment)
 	g.POST("/tasks/start-content-generation", t.StartContentGeneration)
 	g.POST("/tasks/start-section-adjustment", t.StartSectionAdjustment)
+	g.POST("/tasks/stop-adjustment", t.StopAdjustment)
 	g.POST("/tasks/start-bid-document-adjustment", t.StartBidDocumentAdjustment)
 	g.POST("/technical-plan/enable-document-adjustment", t.EnableDocumentAdjustment)
 	g.POST("/tasks/start-rule-page-compile", t.StartRulePageCompile)
@@ -1317,4 +1318,24 @@ func (t *Task) recordAndPublishOutlineStage(ev agent.TaskEvent, tenantID, projec
 			"technicalPlanPatch": map[string]any{"outlineGenerationTask": tpTask},
 		})
 	}
+}
+
+func (t *Task) StopAdjustment(c echo.Context) error {
+	var req CancelRequest
+	if c.Bind(&req) != nil || req.TaskID == "" {
+		return httpx.BadRequest("请选择要停止的任务")
+	}
+	tenant, _ := identity(c)
+	project, err := projectID(c)
+	if err != nil {
+		return err
+	}
+	t.mu.RLock()
+	task := t.tasks[req.TaskID]
+	ok := task != nil && !task.Done && task.Scope == (bidScopeKey{tenant, project}) && (task.Type == content.DocumentAdjustmentTaskType || task.Type == content.SectionAdjustmentTaskType)
+	t.mu.RUnlock()
+	if !ok || t.textAgent == nil || !t.textAgent.CancelTask(req.TaskID) {
+		return httpx.Conflict("TASK_FINISHED", "任务已结束或无法停止")
+	}
+	return httpx.OK(c, map[string]bool{"success": true})
 }

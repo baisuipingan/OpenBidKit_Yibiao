@@ -64,7 +64,7 @@ func (q *Queries) StoreBlindInput(ctx context.Context, tenantID, projectID uuid.
 INSERT INTO blind_checks(tenant_id,project_id,file_name,file_size,input_file_key,step,preset_tab,result_tab)
 VALUES ($1,$2,$3,$4,$5,'preset','page','all')
 ON CONFLICT(tenant_id,project_id) DO UPDATE
-SET file_name=EXCLUDED.file_name,file_size=EXCLUDED.file_size,input_file_key=EXCLUDED.input_file_key,
+SET file_name=EXCLUDED.file_name,file_size=EXCLUDED.file_size,input_file_key=EXCLUDED.input_file_key,extraction_task=NULL,
     updated_at=now(),step=CASE WHEN EXCLUDED.file_name='' THEN 'upload' ELSE 'preset' END`, tenantID, projectID, name, size, key)
 	return err
 }

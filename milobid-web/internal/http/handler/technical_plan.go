@@ -24,11 +24,20 @@ import (
 // 这样前端 web.ts 的 Proxy 适配层可以直接映射，无需映射表。
 // 见 docs/web-migration/01-bridge-contract.md。
 type TechnicalPlan struct {
+	blind        *Blind
+	rejection    *Rejection
+	duplicate    *Duplicate
 	svc          *service.TechnicalPlanService
 	uploadSvc    *upload.Service
 	q            *store.Queries
 	tasks        *Task
 	businessWord *openxml.Client
+}
+
+func (h *TechnicalPlan) SetChecks(b *Blind, r *Rejection, d *Duplicate) {
+	h.blind = b
+	h.rejection = r
+	h.duplicate = d
 }
 
 func (h *TechnicalPlan) SetTasks(tasks *Task) {
@@ -59,6 +68,7 @@ func (h *TechnicalPlan) Register(g *echo.Group) {
 	g.POST("/technical-plan/update-step", h.UpdateStep)
 	g.POST("/technical-plan/save-project-foundation", h.SaveProjectFoundation)
 	g.POST("/technical-plan/review-delivery", h.ReviewDelivery)
+	g.POST("/technical-plan/delivery-field", h.DeliveryField)
 	g.POST("/technical-plan/review-project-foundation", h.ReviewProjectFoundation)
 	g.POST("/technical-plan/import-tender-document", h.ImportTenderDocument)
 	g.POST("/technical-plan/read-tender-markdown", h.ReadTenderMarkdown)
@@ -76,11 +86,26 @@ func (h *TechnicalPlan) ProjectTaskStatus(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	tasks, err := h.svc.ProjectTaskStatuses(c.Request().Context(), tenant, project)
+	history := c.QueryParam("history") == "1"
+	tasks, err := h.svc.ProjectTaskStatuses(c.Request().Context(), tenant, project, history)
 	if err != nil {
 		return err
 	}
 	c.Response().Header().Set("Cache-Control", "no-store")
+	if !history && h.blind != nil {
+		pid, _ := uuid.Parse(project)
+		_, blindBusy := h.blind.busy.Load(pid)
+		_, rejectionBusy := h.rejection.active.Load(pid)
+		_, duplicateBusy := h.duplicate.running.Load(pid)
+		visible := tasks[:0]
+		for _, task := range tasks {
+			if strings.HasPrefix(task.Type, "blind-") && !blindBusy || strings.HasPrefix(task.Type, "rejection-") && !rejectionBusy || task.Type == "duplicate-check" && !duplicateBusy {
+				continue
+			}
+			visible = append(visible, task)
+		}
+		tasks = visible
+	}
 	return httpx.OK(c, tasks)
 }
 

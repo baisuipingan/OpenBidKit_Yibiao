@@ -448,7 +448,13 @@ async function request<T>(path: string, body?: unknown, opts?: {
   projectId?: string;
   signal?: AbortSignal;
 }, read: (response: Response) => Promise<T> = readResponse<T>): Promise<T> {
-  return requestWithMethod<T>('POST', path, body, opts, read);
+  const title = operationTitle(path);
+  const end = title ? beginOperation(title, opts?.projectId, path === '/export/word' ? (body as { requestId?: string })?.requestId : undefined) : undefined;
+  try {
+    return await requestWithMethod<T>('POST', path, body, opts, read);
+  } finally {
+    end?.();
+  }
 }
 
 async function requestGet<T>(path: string, opts?: {
@@ -784,12 +790,19 @@ export function loadWebTechnicalPlan<T>(projectId: string, signal: AbortSignal):
 }
 
 export interface WebProjectTaskStatus {
+  message?: string;
+  startedAt?: string;
+  fix?: 'batch' | 'single';
   taskId: string;
   type: string;
   status: string;
   progress?: number;
   phase?: string;
   phaseProgress?: number;
+}
+
+export function loadWebProjectHistory(projectId: string, signal: AbortSignal) {
+  return request<WebProjectTaskStatus[]>('/tasks/project-status?history=1', {}, { projectId, signal });
 }
 
 export function loadWebProjectTasks(projectId: string, signal: AbortSignal) {
@@ -1460,6 +1473,9 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
   /**
    * 盲检预设列表（Web 版适配）。
    */
+  'blindCheck.importProjectBid': (assetId: string) => request('/blind-check/import-file', { assetId }),
+  'rejectionCheck.importProjectBids': (assetIds: string[], replaceBids = false) =>
+    request('/rejection-check/import-document', { role: 'bid', assetIds, replaceBids }),
   'blindCheck.listPresets': () => request('/blind-check/list-presets', {}),
 
   /**
@@ -1558,6 +1574,8 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
    * 每次只传一个字段（referenceKnowledgeDocumentIds / globalFactsMode / ...）。
    * Web 后端按字段拆成不同接口。
    */
+  'technicalPlan.deliveryField': (payload: unknown) => request('/technical-plan/delivery-field', payload),
+  'technicalPlan.fillDeliveryField': (payload: object) => request('/technical-plan/delivery-field', { ...payload, confirm: true }),
   'technicalPlan.reviewDelivery': (payload: unknown) => request('/technical-plan/review-delivery', payload),
   'technicalPlan.saveGenerationConfig': (payload: unknown) => {
     const p = (payload || {}) as Record<string, any>;
@@ -1640,7 +1658,7 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
         const sep = downloadUrl.includes('?') ? '&' : '?';
         downloadUrl = `${base}${downloadUrl.startsWith('/') ? '' : '/'}${downloadUrl}${sep}access_token=${encodeURIComponent(token)}`;
       }
-      if (downloadUrl && typeof document !== 'undefined') {
+      if (!(payload as { checkOnly?: boolean })?.checkOnly && downloadUrl && typeof document !== 'undefined') {
         const link = document.createElement('a');
         link.href = downloadUrl;
         link.download = fileName;
@@ -1856,7 +1874,7 @@ const POSITIONAL_ARGS: Record<string, string[]> = {
   'technicalPlan.readTenderSourceMarkdown': ['sourceId'],
   'technicalPlan.removeTenderDocument': ['sourceId'],
   'technicalPlan.saveGlobalFacts': ['globalFacts'],
-  'technicalPlan.saveResolvedConsistencyIssues': ['resolved'],
+  'technicalPlan.saveResolvedConsistencyIssues': ['resolved', 'documentId'],
   'technicalPlan.saveSectionContent': ['nodeId', 'content'],
   'knowledgeBase.createFolder': ['name'],
   'knowledgeBase.renameFolder': ['folderId', 'name'],
@@ -1909,3 +1927,35 @@ export const bridge = new Proxy(
 
 /** 供 main.tsx 判断是否已挂载 */
 export const isWebBridge = true;
+
+// Short-lived requests have no background task record (Word, charts, imports).
+const operations = new Map<string, WebProjectTaskStatus & { project: string }>();
+let operationId = 0;
+export function beginOperation(title: string, project = getProjectId(), wordRequestId?: string) {
+  const taskId = `request-${++operationId}`;
+  operations.set(taskId, { taskId, type: 'request', status: 'running', message: title, project, startedAt: new Date().toISOString() });
+  window.dispatchEvent(new Event('milobid-operations'));
+  const unsubscribe = wordRequestId ? window.milobid.export.onWordExportProgress(event => {
+    const current = operations.get(taskId);
+    if (!current || event.requestId !== wordRequestId) return;
+    operations.set(taskId, { ...current, progress: event.progress, message: event.message || title });
+    window.dispatchEvent(new Event('milobid-operations'));
+  }) : undefined;
+  return () => {
+    unsubscribe?.();
+    operations.delete(taskId);
+    window.dispatchEvent(new Event('milobid-operations'));
+  };
+}
+export function webOperations(project: string) {
+  return Array.from(operations.values()).filter(item => item.project === project);
+}
+
+function operationTitle(path: string) {
+  if (path === '/export/word') return '合成 Word 检查稿';
+  if (/^\/charts\/.*(generate|render|init|export|preview)/.test(path)) return '生成施工图件';
+  if (path.startsWith('/tasks/start-') || /\/(start-check|start-fix|extract|start-preset-extraction|analyze)$/.test(path)) return '提交任务';
+  if (path.includes('/import-') || path.includes('/upload-')) return '读取并解析文件';
+  if (path.includes('preview-word')) return '生成排版预览';
+  return '';
+}

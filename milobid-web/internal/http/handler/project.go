@@ -14,6 +14,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"milobid-web/internal/http/httpx"
+	"milobid-web/internal/service"
 	"milobid-web/internal/store"
 )
 
@@ -488,7 +489,7 @@ func (p *Project) toProjectViewWithProgress(ctx context.Context, proj store.Proj
 							subj, _ := im["subject"].(string)
 							key := fmt.Sprintf("%s-%s-%d", sev, subj, idx)
 							if resolvedMap != nil {
-								if _, resolved := resolvedMap[key]; resolved {
+								if service.ClosedConsistencyRecord(resolvedMap[key]) {
 									continue
 								}
 							}
@@ -501,7 +502,7 @@ func (p *Project) toProjectViewWithProgress(ctx context.Context, proj store.Proj
 						for idx := range fallback {
 							key := fmt.Sprintf("fallback-%d", idx)
 							if resolvedMap != nil {
-								if _, resolved := resolvedMap[key]; resolved {
+								if service.ClosedConsistencyRecord(resolvedMap[key]) {
 									continue
 								}
 							}
