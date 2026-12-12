@@ -62,6 +62,11 @@ func (h *Export) PreviewContentWord(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	state, err := h.planSvc.LoadState(ctx, tenantID, pid)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	format = state.CompilationFormat(format)
 	data, err := h.svc.PreviewSectionWithFigures(ctx, storage.Scope{TenantID: tenantID, ProjectID: pid}, sectionID, content, format, figures, figureData)
 	if errors.Is(err, export.ErrInvalidSectionBody) {
 		return httpx.Fail(c, "INVALID_SECTION_BODY", err.Error())

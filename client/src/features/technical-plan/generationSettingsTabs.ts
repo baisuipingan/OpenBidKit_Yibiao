@@ -14,10 +14,10 @@ export type GenerationSettingsTab = 'content' | 'existing-plan' | 'knowledge' | 
  * 顺序同时决定工具条逐项前进与回退的顺序。
  */
 export const generationSettingsTabs: Array<{ id: GenerationSettingsTab; label: string; description: string }> = [
-  { id: 'content', label: '生成范围', description: '选择生成完整技术标，还是只写指定章节' },
+  { id: 'content', label: '方案目标', description: '选择生成完整技术标，还是只写指定章节' },
   { id: 'existing-plan', label: '原方案参考', description: '上传已有方案，AI 参考其结构与表述风格' },
   { id: 'knowledge', label: '知识库引用', description: '勾选企业素材，生成时自动引用相关内容' },
-  { id: 'length', label: '字数控制', description: '设定全文和每个小节的目标字数' },
+  { id: 'length', label: '专业字数', description: '设定全文和每个小节的目标字数' },
   { id: 'illustration', label: '配图设置', description: '配置是否配图、配图数量和图片类型' },
   { id: 'writing', label: '生成策略', description: '设定写作风格、术语口径和内容补全方式' },
   { id: 'appearance', label: '导出模板', description: '选择 Word 导出的排版模板' },

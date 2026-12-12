@@ -245,7 +245,7 @@ func (h *Content) Generate(c echo.Context) error {
 	if loadErr != nil {
 		return httpx.Internal(loadErr)
 	}
-	if err := planState.ValidateDocumentFoundation(); err != nil {
+	if err := planState.ValidateCurrentDraft(); err != nil {
 		return err
 	}
 	if planState.DocumentAdjustmentEnabled {
@@ -818,6 +818,7 @@ func contentSections(state *service.PlanState, req generateRequest) ([]content.S
 		return joinPath(parts)
 	}
 
+	responses := state.ChapterResponses(req.TotalWords)
 	out := make([]content.Section, 0, 32)
 	for _, n := range state.Outline {
 		if hasChild[n.NodeID] || !isTechnicalContentMode(n.ContentMode) {
@@ -833,6 +834,14 @@ func contentSections(state *service.PlanState, req generateRequest) ([]content.S
 		}
 
 		description := n.Description
+		response := responses[n.NodeID]
+		words := targetPerSection
+		if response.Words > 0 {
+			words = response.Words
+		}
+		for _, point := range response.Points {
+			description += "\n请结合本节职责响应评分项「" + point.Title + "」：" + point.Requirement
+		}
 		if requirement := strings.TrimSpace(req.Requirement); len(wanted) == 1 && requirement != "" {
 			description = strings.TrimSpace(description + "\n\n本次用户补充要求：" + requirement)
 		}
@@ -841,7 +850,7 @@ func contentSections(state *service.PlanState, req generateRequest) ([]content.S
 			Title:       n.Title,
 			Path:        buildPath(n.NodeID),
 			Description: description,
-			TargetWords: targetPerSection,
+			TargetWords: words,
 			Level:       int(n.Level),
 		})
 	}
@@ -1145,7 +1154,7 @@ func (h *Content) resume(c echo.Context, tenantID, projectID, userID string, req
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	if err := planState.ValidateDocumentFoundation(); err != nil {
+	if err := planState.ValidateCurrentDraft(); err != nil {
 		return err
 	}
 	if planState.DocumentAdjustmentEnabled {

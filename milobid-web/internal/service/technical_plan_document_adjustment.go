@@ -930,6 +930,7 @@ func optionalDocumentText(value string) *string {
 }
 
 func readDocumentBody(root *os.Root, path, previous string, allowedImages map[string]bool) (content.NormalizedSectionBody, error) {
+	path = filepath.FromSlash(path)
 	if !filepath.IsLocal(path) || filepath.Clean(path) != path || filepath.Dir(path) != "adjusted" || filepath.Ext(path) != ".html" {
 		return content.NormalizedSectionBody{}, errors.New("调整文件必须是 adjusted 文件夹下的 HTML 文件")
 	}

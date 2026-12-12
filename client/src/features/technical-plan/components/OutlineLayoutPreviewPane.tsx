@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { TechnicalPlanOutlineItem as OutlineItem } from '../../../shared/types';
 import type { BidFormatMode } from '../types';
 
@@ -52,12 +52,7 @@ export default function OutlineLayoutPreviewPane({
 }: OutlineLayoutPreviewPaneProps) {
   const [numberingStyle, setNumberingStyle] = useState<PreviewNumberingStyle>('chinese');
   const [decoration, setDecoration] = useState<PreviewDecorationStyle>('single-line');
-  const [previewBidMode, setPreviewBidMode] = useState<BidFormatMode>(bidFormatMode);
   const [imageColumns, setImageColumns] = useState<PreviewImageColumns>(2);
-
-  useEffect(() => {
-    setPreviewBidMode(bidFormatMode);
-  }, [bidFormatMode]);
 
   const sampleChapter = outlineItems[0];
   const sampleSub = selectedItem?.children?.[0] || sampleChapter?.children?.[0];
@@ -66,7 +61,7 @@ export default function OutlineLayoutPreviewPane({
   const h1Title = formatSampleHeading(1, sampleChapter?.title || '施工方案与技术措施', numberingStyle);
   const h2Title = formatSampleHeading(2, sampleSub?.title || '关键工序施工工艺及保障措施', numberingStyle);
   const h3Title = formatSampleHeading(3, sampleLeaf?.title || '施工准备与技术交底', numberingStyle);
-  const isBlind = previewBidMode === 'blind';
+  const isBlind = bidFormatMode === 'blind';
 
   return (
     <div className="mb-layout-preview-pane">
@@ -108,26 +103,6 @@ export default function OutlineLayoutPreviewPane({
         </div>
 
         <div className="mb-preview-control-group">
-          <span className="mb-preview-label">配图色彩模式</span>
-          <div className="mb-preview-pills">
-            <button
-              type="button"
-              className={`mb-preview-pill${previewBidMode === 'open' ? ' is-active' : ''}`}
-              onClick={() => setPreviewBidMode('open')}
-            >
-              明标彩色
-            </button>
-            <button
-              type="button"
-              className={`mb-preview-pill${previewBidMode === 'blind' ? ' is-active' : ''}`}
-              onClick={() => setPreviewBidMode('blind')}
-            >
-              暗标黑白
-            </button>
-          </div>
-        </div>
-
-        <div className="mb-preview-control-group">
           <span className="mb-preview-label">图文排布密度</span>
           <div className="mb-preview-pills">
             {([1, 2, 3, 4] as PreviewImageColumns[]).map((cols) => (
@@ -145,9 +120,9 @@ export default function OutlineLayoutPreviewPane({
       </div>
 
       {/* 实时 A4 模拟版面缩略图 */}
-      <div className={`mb-a4-mockup${isBlind ? ' is-blind' : ' is-open'}`} aria-label="标书排版实时效果预览">
+      <div className={`mb-a4-mockup${isBlind ? ' is-blind' : ' is-open'}`} aria-label="标书版式示意">
         <div className="mb-a4-header">
-          <span>{isBlind ? '技术标（暗标合规 · 隐藏投标人信息）' : (projectTitle || '工程技术标施工组织设计')}</span>
+          <span>{isBlind ? '技术标（暗标示意）' : (projectTitle || '工程技术标施工组织设计')}</span>
           <span>第 01 页</span>
         </div>
 
@@ -205,9 +180,7 @@ export default function OutlineLayoutPreviewPane({
       </div>
 
       <p className="mb-preview-footnote">
-        {isBlind
-          ? '暗标合规预览：页眉页脚隐藏单位信息，全书图示与表格自动切换为高对比度黑白 / 灰度样式。'
-          : '明标精排预览：支持靛蓝主色调标题装饰、彩色流程图及每行 1–4 图自适应栅格。'}
+        版式示意 · 此处操作不会改变导出设置。请在编制方案中选择模板，以最终检查稿为准。
       </p>
     </div>
   );

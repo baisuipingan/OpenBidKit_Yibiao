@@ -431,7 +431,7 @@ func (h *TechnicalPlan) SaveGenerationConfig(c echo.Context) error {
 
 	view, err := h.svc.SaveGenerationConfigPatch(c.Request().Context(), tenantID, projectID, payload)
 	if err != nil {
-		return httpx.Internal(err)
+		return err
 	}
 
 	// 若本次带了 referenceKnowledgeDocumentIds，一并回传

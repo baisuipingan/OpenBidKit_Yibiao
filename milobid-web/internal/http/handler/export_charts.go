@@ -21,7 +21,7 @@ func (h *Export) attachEngineeringCharts(
 	if h.chartsSvc == nil || exportReq == nil || state == nil {
 		return
 	}
-	blindMode := state.BidFormatMode == "blind"
+	blindMode := state.Monochrome()
 	boundCharts, err := h.chartsSvc.ResolveBoundExportCharts(ctx, exportReq.TenantID, exportReq.ProjectID, blindMode)
 	if err != nil || len(boundCharts) == 0 {
 		return
@@ -109,7 +109,7 @@ func (h *Export) resolveSingleSectionCharts(
 	if err != nil || state == nil {
 		return nil, nil
 	}
-	blindMode := state.BidFormatMode == "blind"
+	blindMode := state.Monochrome()
 	boundCharts, err := h.chartsSvc.ResolveBoundExportCharts(ctx, tenantID, projectID, blindMode)
 	if err != nil || len(boundCharts) == 0 {
 		return nil, nil

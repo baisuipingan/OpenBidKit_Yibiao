@@ -1,428 +1,66 @@
-import { useEffect, useMemo, useState } from 'react';
-import { AppSwitch, useToast } from '../../../shared/ui';
-import type { OutlineMode, OutlineWordControlOptions, PublicModelPreset } from '../../../shared/types';
-import type { ExportTemplateRecord } from '../../../shared/types/exportFormat';
-import type { BidFormatMode, ContentGenerationOptions } from '../types';
-import {
-  buildWordControlFromTargetPages,
-  DEFAULT_SECTION_WORDS,
-  estimatePagesFromWords,
-  estimateSectionCount,
-  estimateTargetWords,
-  formatWanWords,
-  WORDS_PER_STANDARD_PAGE,
-} from '../services/milobidV2Helpers';
-import { normalizeContentGenerationOptions } from '../contentGenerationOptions';
+import { useState } from 'react';
+import { AppField, AppInput, AppSelect, AppTextarea, useToast } from '../../../shared/ui';
+import type { OutlineWordControlOptions, PublicModelPreset } from '../../../shared/types';
+import type { BidFormatMode, SchemeReview, TechnicalPlanState } from '../types';
+import { buildWordControlFromTargetPages } from '../services/milobidV2Helpers';
 
-interface QuickSetupCardsProps {
-  bidFormatMode: BidFormatMode;
-  outlineMode: OutlineMode;
-  targetPages: number;
-  modelPresetId: string;
+interface Props {
+  state: TechnicalPlanState;
   modelPresets: PublicModelPreset[];
-  outlineWordControlOptions: OutlineWordControlOptions;
-  contentGenerationOptions?: ContentGenerationOptions;
-  exportTemplateId: string;
-  exportTemplates: ExportTemplateRecord[];
   configLocked: boolean;
-  onSaveBidFormatMode: (mode: BidFormatMode, linkedPatch?: {
-    exportTemplateId?: string;
-    contentGenerationOptions?: ContentGenerationOptions;
-  }) => Promise<void>;
-  onSaveOutlineMode: (outlineMode: OutlineMode) => Promise<void>;
-  onSaveTargetPages: (targetPages: number, wordOptions: OutlineWordControlOptions) => Promise<void>;
-  onSaveModelPresetId: (presetId: string) => Promise<void>;
-  onOpenAdvancedDrawer: () => void;
+  onSaveBidFormatMode: (mode: BidFormatMode) => Promise<void>;
+  onSaveTargetPages: (pages: number, words: OutlineWordControlOptions) => Promise<void>;
+  onSaveModelPresetId: (id: string) => Promise<void>;
+  onSaveReview: (patch: Partial<SchemeReview>) => Promise<void>;
 }
 
-const PAGE_PRESETS = [
-  { id: 'compact', label: '精简版', pages: 50, hint: '约 3.3 万字' },
-  { id: 'standard', label: '标准版', pages: 120, hint: '约 7.8 万字' },
-  { id: 'detailed', label: '详编版', pages: 260, hint: '约 16.9 万字' },
-];
-
-export default function QuickSetupCards({
-  bidFormatMode,
-  outlineMode,
-  targetPages,
-  modelPresetId,
-  modelPresets,
-  outlineWordControlOptions,
-  contentGenerationOptions,
-  exportTemplateId,
-  exportTemplates,
-  configLocked,
-  onSaveBidFormatMode,
-  onSaveOutlineMode,
-  onSaveTargetPages,
-  onSaveModelPresetId,
-  onOpenAdvancedDrawer,
-}: QuickSetupCardsProps) {
+export default function QuickSetupCards({ state, modelPresets, configLocked, onSaveBidFormatMode, onSaveTargetPages, onSaveModelPresetId, onSaveReview }: Props) {
   const { showToast } = useToast();
-  const [savingKey, setSavingKey] = useState<string | null>(null);
-  const derivedPages = useMemo(() => {
-    if (targetPages > 0) return targetPages;
-    const est = estimatePagesFromWords(estimateTargetWords(outlineWordControlOptions, 0));
-    return est > 0 ? est : 0;
-  }, [outlineWordControlOptions, targetPages]);
-  const [customPageInput, setCustomPageInput] = useState<string>(derivedPages > 0 ? String(derivedPages) : '');
-
-  useEffect(() => {
-    setCustomPageInput(derivedPages > 0 ? String(derivedPages) : '');
-  }, [derivedPages]);
-
-  const effectiveTargetWords = useMemo(
-    () => estimateTargetWords(outlineWordControlOptions, targetPages),
-    [outlineWordControlOptions, targetPages],
-  );
-  const estimatedSections = useMemo(
-    () => estimateSectionCount(effectiveTargetWords, outlineWordControlOptions.sectionWords || DEFAULT_SECTION_WORDS),
-    [effectiveTargetWords, outlineWordControlOptions.sectionWords],
-  );
-  const businessEnabled = outlineMode === 'response-file';
-
-  const handleBidFormatChange = async (nextMode: BidFormatMode) => {
-    if (configLocked || savingKey || nextMode === bidFormatMode) return;
-    setSavingKey('format');
-    try {
-      const normalizedOpts = normalizeContentGenerationOptions(
-        contentGenerationOptions,
-        Boolean(contentGenerationOptions?.useAiImages),
-      );
-      const linkedPatch: {
-        exportTemplateId?: string;
-        contentGenerationOptions?: ContentGenerationOptions;
-      } = {};
-
-      if (nextMode === 'blind') {
-        const blindTemplate = exportTemplates.find((tpl) => /暗标|盲审|黑白/.test(tpl.template_name));
-        if (blindTemplate && blindTemplate.template_id !== exportTemplateId) {
-          linkedPatch.exportTemplateId = blindTemplate.template_id;
-        }
-        linkedPatch.contentGenerationOptions = {
-          ...normalizedOpts,
-          layoutCheck: true,
-          htmlImageTypes: normalizedOpts.htmlImageTypes.includes('黑白')
-            ? normalizedOpts.htmlImageTypes
-            : `${normalizedOpts.htmlImageTypes ? `${normalizedOpts.htmlImageTypes}、` : ''}暗标黑白合规图示`,
-        };
-      } else {
-        const openTemplate = exportTemplates.find((tpl) => tpl.is_system && !/暗标|盲审/.test(tpl.template_name))
-          || exportTemplates.find((tpl) => !/暗标|盲审/.test(tpl.template_name));
-        if (openTemplate && /暗标|盲审/.test(exportTemplates.find((t) => t.template_id === exportTemplateId)?.template_name || '')) {
-          linkedPatch.exportTemplateId = openTemplate.template_id;
-        }
-        linkedPatch.contentGenerationOptions = {
-          ...normalizedOpts,
-          htmlImageTypes: normalizedOpts.htmlImageTypes.replace(/、?暗标黑白合规图示/g, '').trim(),
-        };
-      }
-
-      await onSaveBidFormatMode(nextMode, linkedPatch);
-      showToast(
-        nextMode === 'blind'
-          ? '已切换暗标模式：联动黑白合规图示、版式核查，并在阶段 5 突出暗标合规检查'
-          : '已切换明标模式：恢复彩色图文排版与多图布局',
-        'success',
-      );
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : '保存标书格式失败', 'error');
-    } finally {
-      setSavingKey(null);
-    }
+  const rules = state.projectFoundation?.rules;
+  const [busy, setBusy] = useState(false);
+  const [pages, setPages] = useState(String(state.targetPages || ''));
+  const [duration, setDuration] = useState(String(state.schemeReview?.duration || ''));
+  const [focus, setFocus] = useState(state.schemeReview?.focus || '');
+  const save = async (action: () => Promise<void>) => {
+    setBusy(true);
+    try { await action(); showToast('方案设置已保存', 'success'); }
+    catch (e) { showToast(e instanceof Error ? e.message : '保存失败', 'error'); }
+    finally { setBusy(false); }
   };
-
-  const handleBusinessToggle = async (enabled: boolean) => {
-    if (configLocked || savingKey) return;
-    const nextMode: OutlineMode = enabled ? 'response-file' : 'standalone-technical';
-    setSavingKey('scope');
-    try {
-      await onSaveOutlineMode(nextMode);
-      showToast(
-        enabled
-          ? '已同步启用商务材料模块：将挂载整套商务模板与企业资信库附件'
-          : '已切换为技术标独立成册：聚焦施工方案与技术评分大项',
-        'success',
-      );
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : '保存编制范围失败', 'error');
-    } finally {
-      setSavingKey(null);
-    }
+  const submit = () => {
+    const n = Number(pages);
+    const days = Number(duration);
+    if (!Number.isInteger(n) || n < 0 || n > (rules?.pageLimit || 2000)) return showToast('目标页数超出允许范围', 'error');
+    if (!Number.isInteger(days) || days < 0 || days > 36500 || (rules?.duration && days && (days > rules.duration || (!rules.durationLimit && days !== rules.duration)))) return showToast('请核对本标段工期要求', 'error');
+    void save(async () => {
+      if (n !== (state.targetPages || 0)) await onSaveTargetPages(n, buildWordControlFromTargetPages(n, state.outlineWordControlOptions.sectionWords));
+      await onSaveReview({ duration: days, focus });
+      setPages(String(n || rules?.pageLimit || ''));
+    });
   };
-
-  const handleStandaloneBusiness = async () => {
-    if (configLocked || savingKey || outlineMode === 'standalone-business') return;
-    setSavingKey('scope');
-    try {
-      await onSaveOutlineMode('standalone-business');
-      showToast('已切换为仅商务标独立成册', 'success');
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : '切换仅商务标失败', 'error');
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  const applyTargetPages = async (pages: number) => {
-    if (configLocked || savingKey) return;
-    const safePages = Math.max(0, Math.min(2000, Math.round(pages)));
-    setSavingKey('pages');
-    try {
-      const nextWordOptions = buildWordControlFromTargetPages(
-        safePages,
-        outlineWordControlOptions.sectionWords || DEFAULT_SECTION_WORDS,
-      );
-      await onSaveTargetPages(safePages, nextWordOptions);
-      setCustomPageInput(safePages > 0 ? String(safePages) : '');
-      showToast(
-        safePages > 0
-          ? `已设定目标篇幅约 ${safePages} 页（自动换算 ${formatWanWords(nextWordOptions.minimumWords)}~${formatWanWords(nextWordOptions.maximumWords)} 万字）`
-          : '已切换为自动篇幅（由 AI 按评分点自动分配）',
-        'success',
-      );
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : '保存目标篇幅失败', 'error');
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  const handleCustomPagesCommit = () => {
-    const trimmed = customPageInput.trim();
-    if (!trimmed) {
-      if (targetPages !== 0) void applyTargetPages(0);
-      return;
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) || parsed < 10 || parsed > 2000) {
-      showToast('请输入 10 至 2000 之间的目标页数', 'info');
-      setCustomPageInput(derivedPages > 0 ? String(derivedPages) : '');
-      return;
-    }
-    if (Math.round(parsed) !== derivedPages) {
-      void applyTargetPages(parsed);
-    }
-  };
-
-  const selectedPreset = useMemo(
-    () => modelPresets.find((p) => p.id === modelPresetId) || null,
-    [modelPresets, modelPresetId],
-  );
-  const effectivePresetId = selectedPreset ? selectedPreset.id : '';
-
-  const handleModelPresetChange = async (presetId: string) => {
-    if (savingKey || presetId === effectivePresetId) return;
-    setSavingKey('model-preset');
-    try {
-      await onSaveModelPresetId(presetId);
-      const target = modelPresets.find((p) => p.id === presetId);
-      showToast(
-        target
-          ? `已切换生成模型为「${target.label}」`
-          : '已切换为「工作区默认模型」',
-        'success',
-      );
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : '保存模型预设失败', 'error');
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  return (
-    <section className="mb-quick-setup-section" aria-label="高频编制配置">
-      <div className="mb-quick-setup-head">
-        <div>
-          <h3>核心编制参数</h3>
-          <p>确定 4 项关键方向即可开始解析，配图、知识库与模板细项可随时在右上角调整。</p>
-        </div>
-        <button
-          type="button"
-          className="secondary-action mb-advanced-trigger"
-          onClick={onOpenAdvancedDrawer}
-        >
-          <span>高级编制偏好</span>
-          <span className="mb-pill is-neutral">7 项</span>
-        </button>
-      </div>
-
-      {configLocked && (
-        <div className="mb-inline-notice" role="status">
-          正文生成已启动，核心编制参数当前处于锁定状态；如需修改请在阶段 4 重置正文。
-        </div>
-      )}
-
-      <div className="mb-quick-cards-grid">
-        {/* 卡片 A · 标书格式 */}
-        <article className="mb-quick-card">
-          <div className="mb-quick-card-head">
-            <strong>1. 标书格式</strong>
-            <span className={`mb-pill ${bidFormatMode === 'blind' ? 'is-dark' : 'is-indigo'}`}>
-              {bidFormatMode === 'blind' ? '暗标合规' : '明标彩图'}
-            </span>
-          </div>
-          <div className="mb-segment-cards" role="radiogroup" aria-label="标书格式选择">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={bidFormatMode === 'open'}
-              className={`mb-choice-tile${bidFormatMode === 'open' ? ' is-selected' : ''}`}
-              disabled={configLocked || savingKey !== null}
-              onClick={() => void handleBidFormatChange('open')}
-            >
-              <strong>明标 · 彩色图文</strong>
-              <span>彩色版式与多图混排</span>
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={bidFormatMode === 'blind'}
-              className={`mb-choice-tile${bidFormatMode === 'blind' ? ' is-selected' : ''}`}
-              disabled={configLocked || savingKey !== null}
-              onClick={() => void handleBidFormatChange('blind')}
-            >
-              <strong>暗标 · 黑白合规</strong>
-              <span>自动匹配暗标版式与合规检查</span>
-            </button>
-          </div>
-        </article>
-
-        {/* 卡片 B · 编制范围 */}
-        <article className="mb-quick-card">
-          <div className="mb-quick-card-head">
-            <strong>2. 编制范围</strong>
-            <span className="mb-pill is-indigo">
-              {outlineMode === 'response-file'
-                ? '技术 + 商务全册'
-                : outlineMode === 'standalone-business'
-                  ? '仅商务标'
-                  : '技术标独立成册'}
-            </span>
-          </div>
-          <div className="mb-scope-toggle-box">
-            <div className="mb-scope-toggle-copy">
-              <strong>同步生成商务标模块</strong>
-              <span>
-                {businessEnabled
-                  ? '已开启：自动挂载商务模板与企业资信库'
-                  : '默认聚焦技术标独立成册，紧扣技术评分项'}
-              </span>
-            </div>
-            <AppSwitch
-              checked={businessEnabled}
-              disabled={configLocked || savingKey !== null}
-              onCheckedChange={(checked) => void handleBusinessToggle(checked)}
-              aria-label="同步生成商务标模块"
-            />
-          </div>
-          <div className="mb-quick-card-foot is-split">
-            <span>{outlineMode !== 'standalone-technical' && '仅 DOCX、DOC、WPS 招标文件支持自动提取商务模板'}</span>
-            <button
-              type="button"
-              className={`mb-link-chip${outlineMode === 'standalone-business' ? ' is-active' : ''}`}
-              disabled={configLocked || savingKey !== null}
-              onClick={() => void (outlineMode === 'standalone-business' ? handleBusinessToggle(false) : handleStandaloneBusiness())}
-            >
-              {outlineMode === 'standalone-business' ? '切回技术标' : '仅编商务标'}
-            </button>
-          </div>
-        </article>
-
-        {/* 卡片 C · 目标篇幅 */}
-        <article className="mb-quick-card">
-          <div className="mb-quick-card-head">
-            <strong>3. 目标篇幅</strong>
-            <span className="mb-pill is-indigo">
-              {derivedPages > 0 ? `约 ${derivedPages} 页` : '自动篇幅'}
-            </span>
-          </div>
-          <div className="mb-page-preset-row">
-            {PAGE_PRESETS.map((preset) => {
-              const active = derivedPages === preset.pages;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className={`mb-preset-pill${active ? ' is-active' : ''}`}
-                  disabled={configLocked || savingKey !== null}
-                  onClick={() => void applyTargetPages(preset.pages)}
-                >
-                  <strong>{preset.label}</strong>
-                  <small>{preset.pages} 页</small>
-                </button>
-              );
-            })}
-            <label className="mb-custom-page-input">
-              <span>自定义</span>
-              <input
-                type="number"
-                min={10}
-                max={2000}
-                placeholder="页数"
-                value={customPageInput}
-                disabled={configLocked || savingKey !== null}
-                onChange={(e) => setCustomPageInput(e.target.value)}
-                onBlur={handleCustomPagesCommit}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.currentTarget.blur();
-                  }
-                }}
-              />
-              <em>页</em>
-            </label>
-          </div>
-          <p className="mb-quick-card-foot" title={`按标准图文页约 ${WORDS_PER_STANDARD_PAGE} 字/页自动换算上下限`}>
-            {effectiveTargetWords > 0
-              ? `预计约 ${formatWanWords(effectiveTargetWords)} 万字 · 约 ${estimatedSections} 个小节`
-              : '自动按评分权重分配章节篇幅'}
-          </p>
-        </article>
-
-        {/* 卡片 D · 生成模型 */}
-        <article className="mb-quick-card">
-          <div className="mb-quick-card-head">
-            <strong>4. 生成模型</strong>
-            <span className={`mb-pill ${selectedPreset ? 'is-indigo' : 'is-neutral'}`}>
-              {selectedPreset ? selectedPreset.label : '工作区默认'}
-            </span>
-          </div>
-          <div className="mb-preset-tile-grid" role="radiogroup" aria-label="生成模型选择">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={effectivePresetId === ''}
-              className={`mb-choice-tile${effectivePresetId === '' ? ' is-selected' : ''}`}
-              disabled={savingKey !== null}
-              onClick={() => void handleModelPresetChange('')}
-            >
-              <strong>工作区默认模型</strong>
-              <span>跟随系统推荐默认配置</span>
-            </button>
-            {modelPresets.map((preset) => {
-              const selected = effectivePresetId === preset.id;
-              const metaText = preset.description?.trim()
-                || (preset.effectiveModel ? preset.effectiveModel : preset.profileId);
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  className={`mb-choice-tile${selected ? ' is-selected' : ''}`}
-                  disabled={savingKey !== null || !preset.available}
-                  title={!preset.available ? '该预设尚未配置 API Key，请联系管理员' : metaText}
-                  onClick={() => void handleModelPresetChange(preset.id)}
-                >
-                  <strong>{preset.label}{!preset.available ? '（未就绪）' : ''}</strong>
-                  <span>{metaText}</span>
-                </button>
-              );
-            })}
-          </div>
-        </article>
-      </div>
-    </section>
-  );
+  const changed = Number(pages) !== (state.targetPages || 0) || Number(duration) !== (state.schemeReview?.duration || 0) || focus !== (state.schemeReview?.focus || '');
+  return <section className="mb-requirements">
+    <strong>本方案目标</strong>
+    <div className="mb-review-line">
+      <AppField label="评审方式"><AppSelect value={state.bidFormatMode || 'open'} disabled={!!rules || configLocked || busy}
+        options={[{ value: 'open', label: '明标' }, { value: 'blind', label: '暗标' }]}
+        onValueChange={v => void save(() => onSaveBidFormatMode(v === 'blind' ? 'blind' : 'open'))} /></AppField>
+      <AppField label={rules?.pageLimit ? '目标页数 · 上限 ' + rules.pageLimit : '目标页数'}>
+        <AppInput type="number" disabled={configLocked || busy} value={pages} placeholder="自动分配" min={1} max={rules?.pageLimit || 2000} onChange={e => setPages(e.target.value)} />
+      </AppField>
+      <AppField label="承诺工期（日历天）">
+        <AppInput type="number" disabled={busy} value={duration} placeholder={rules?.duration ? String(rules.duration) + ' 天' : '待核实'} min={1} max={rules?.duration || 36500} onChange={e => setDuration(e.target.value)} />
+      </AppField>
+    </div>
+    <AppField label="编写重点"><AppTextarea rows={3} value={focus} disabled={busy || configLocked} maxLength={3000} placeholder="本方案的施工部署、重点工序、资源安排或现场限制" onChange={e => setFocus(e.target.value)} /></AppField>
+    <div className="mb-review-line mb-review-footer">
+      <span>{changed ? '修改待保存' : '目标页数用于估算篇幅，最终页数以成品为准。'}</span>
+      <button type="button" className="secondary-action" disabled={busy || !changed} onClick={submit}>保存方案目标</button>
+    </div>
+    {!!modelPresets.length && <details><summary>生成模型</summary>
+      <AppSelect value={state.modelPresetId || 'default'} disabled={busy || configLocked}
+        options={[{ value: 'default', label: '工作区默认' }, ...modelPresets.map(m => ({ value: m.id, label: m.label }))]}
+        onValueChange={v => void save(() => onSaveModelPresetId(v === 'default' ? '' : v))} />
+    </details>}
+  </section>;
 }

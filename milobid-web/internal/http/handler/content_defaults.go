@@ -62,13 +62,13 @@ func applyContentPlanDefaults(req *generateRequest, state *service.PlanState) st
 func contentFactsMarkdown(state *service.PlanState) string {
 	scheme := formatGlobalFactsMarkdown(state.GlobalFacts)
 	if !state.ProjectFoundation.Ready() {
-		return scheme
+		return scheme + state.CompilationInstructions()
 	}
 	facts := "## 已确认的项目工程事实（约束方案承诺）\n" + state.ProjectFoundation.Facts
 	if scheme != "" {
 		facts += "\n\n## 当前方案的编写口径\n" + scheme
 	}
-	return facts
+	return facts + state.CompilationInstructions()
 }
 
 func imageCountForSections(req generateRequest, sections int) int {

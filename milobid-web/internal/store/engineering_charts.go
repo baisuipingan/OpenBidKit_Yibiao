@@ -65,6 +65,7 @@ SELECT id, project_id, tenant_id, chart_type, title, section_id, grayscale,
        spec_json, rendered_asset, created_at, updated_at
 FROM project_engineering_charts
 WHERE tenant_id = $1 AND project_id = $2
+AND (document_id IS NULL OR document_id=(SELECT active_document_id FROM technical_plan_meta WHERE tenant_id=$1 AND project_id=$2))
 ORDER BY created_at ASC, id ASC`, tenantID, projectID)
 	if err != nil {
 		return nil, err
@@ -88,7 +89,8 @@ func (q *Queries) GetEngineeringChart(ctx context.Context, tenantID, projectID, 
 SELECT id, project_id, tenant_id, chart_type, title, section_id, grayscale,
        spec_json, rendered_asset, created_at, updated_at
 FROM project_engineering_charts
-WHERE tenant_id = $1 AND project_id = $2 AND id = $3`, tenantID, projectID, chartID)
+WHERE tenant_id = $1 AND project_id = $2
+AND (document_id IS NULL OR document_id=(SELECT active_document_id FROM technical_plan_meta WHERE tenant_id=$1 AND project_id=$2)) AND id = $3`, tenantID, projectID, chartID)
 	return scanEngineeringChart(row)
 }
 
@@ -96,9 +98,9 @@ WHERE tenant_id = $1 AND project_id = $2 AND id = $3`, tenantID, projectID, char
 func (q *Queries) CreateEngineeringChart(ctx context.Context, arg CreateEngineeringChartParams) (EngineeringChart, error) {
 	row := q.db.QueryRow(ctx, `
 INSERT INTO project_engineering_charts (
-  project_id, tenant_id, chart_type, title, section_id, grayscale, spec_json, rendered_asset
+  project_id, tenant_id, chart_type, title, section_id, grayscale, spec_json, rendered_asset,document_id
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8,(SELECT active_document_id FROM technical_plan_meta WHERE tenant_id=$2 AND project_id=$1))
 RETURNING id, project_id, tenant_id, chart_type, title, section_id, grayscale,
           spec_json, rendered_asset, created_at, updated_at`,
 		arg.ProjectID, arg.TenantID, arg.ChartType, arg.Title, arg.SectionID,
@@ -115,9 +117,11 @@ SET chart_type = $4,
     title = $5,
     section_id = $6,
     grayscale = $7,
-    spec_json = $8::jsonb,
+    rendered_asset=CASE WHEN spec_json=$8::jsonb AND grayscale=$7 THEN rendered_asset ELSE NULL END,
+ spec_json = $8::jsonb,
     updated_at = now()
-WHERE tenant_id = $1 AND project_id = $2 AND id = $3
+WHERE tenant_id = $1 AND project_id = $2
+AND (document_id IS NULL OR document_id=(SELECT active_document_id FROM technical_plan_meta WHERE tenant_id=$1 AND project_id=$2)) AND id = $3
 RETURNING id, project_id, tenant_id, chart_type, title, section_id, grayscale,
           spec_json, rendered_asset, created_at, updated_at`,
 		arg.TenantID, arg.ProjectID, arg.ID, arg.ChartType, arg.Title,
@@ -138,7 +142,8 @@ UPDATE project_engineering_charts
 SET rendered_asset = $4,
     grayscale = COALESCE($5, grayscale),
     updated_at = now()
-WHERE tenant_id = $1 AND project_id = $2 AND id = $3
+WHERE tenant_id = $1 AND project_id = $2
+AND (document_id IS NULL OR document_id=(SELECT active_document_id FROM technical_plan_meta WHERE tenant_id=$1 AND project_id=$2)) AND id = $3
 RETURNING id, project_id, tenant_id, chart_type, title, section_id, grayscale,
           spec_json, rendered_asset, created_at, updated_at`,
 		tenantID, projectID, chartID, assetID, grayscale,
@@ -150,7 +155,8 @@ RETURNING id, project_id, tenant_id, chart_type, title, section_id, grayscale,
 func (q *Queries) DeleteEngineeringChart(ctx context.Context, tenantID, projectID, chartID uuid.UUID) (bool, error) {
 	tag, err := q.db.Exec(ctx, `
 DELETE FROM project_engineering_charts
-WHERE tenant_id = $1 AND project_id = $2 AND id = $3`, tenantID, projectID, chartID)
+WHERE tenant_id = $1 AND project_id = $2
+AND (document_id IS NULL OR document_id=(SELECT active_document_id FROM technical_plan_meta WHERE tenant_id=$1 AND project_id=$2)) AND id = $3`, tenantID, projectID, chartID)
 	if err != nil {
 		return false, err
 	}

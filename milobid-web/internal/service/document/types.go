@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"milobid-web/internal/service"
+	"milobid-web/internal/store"
 )
 
 // 支持的 6 类项目内方案/文本类型。
@@ -98,6 +99,11 @@ type SnapshotNode struct {
 
 // OutlineSnapshot 完整工作副本快照结构。
 type OutlineSnapshot struct {
+	Config    *store.TechnicalPlanGenerationConfig `json:"config,omitempty"`
+	Options   map[string]any                       `json:"options,omitempty"`
+	Knowledge []string                             `json:"knowledge,omitempty"`
+	Review    service.SchemeReview                 `json:"review"`
+
 	OutlineProjectName     string                       `json:"outlineProjectName"`
 	OutlineProjectOverview string                       `json:"outlineProjectOverview"`
 	TargetPages            int32                        `json:"targetPages,omitempty"`

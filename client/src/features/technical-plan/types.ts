@@ -134,6 +134,8 @@ export interface ContentGenerationOptions {
 }
 
 export interface TechnicalPlanGenerationConfig {
+  documentId?: string;
+  schemeReview?: SchemeReview;
   bidAnalysisMode: BidAnalysisMode;
   bidAnalysisSelectedTaskIds: string[];
   bidSectionMode: BidSectionMode;
@@ -645,7 +647,50 @@ export interface FoundationReference {
   sectionTitle: string;
 }
 
+export interface BidRisk {
+  text: string;
+  effect: string;
+  scope: string;
+  reference: string;
+}
+
+export interface CompilationRules {
+  bodyFont?: string;
+  bodySize?: string;
+  linePoints?: number;
+  noHeader?: boolean;
+  noFooter?: boolean;
+  noNumber?: boolean;
+  format: BidFormatMode;
+  monochrome: boolean;
+  duration: number;
+  durationLimit: boolean;
+  pageLimit: number;
+  layout: string;
+  source: string;
+  risks: BidRisk[];
+}
+
+export interface DeliveryCheck {
+  assetId: string;
+  fileName: string;
+  revision: string;
+  warnings?: string[] | null;
+  blockers?: string[] | null;
+  pages: number;
+  final: boolean;
+  stale: boolean;
+  evidence?: Record<string, string[]> | null;
+}
+
+export interface SchemeReview {
+  duration: number;
+  focus: string;
+  links: Record<string, string[]> | null;
+}
+
 export interface ProjectFoundation extends FoundationReference {
+  rules?: CompilationRules;
   facts: string;
   confirmedRevision: string;
   confirmedAt: string;
@@ -660,6 +705,11 @@ export interface ProjectFoundation extends FoundationReference {
 }
 
 export interface TechnicalPlanState {
+  documentLot?: string;
+  documentLotTitle?: string;
+  documentId?: string;
+  documentType?: string;
+  schemeReview?: SchemeReview;
   projectFoundation?: ProjectFoundation;
   documentFoundation?: FoundationReference;
   step: TechnicalPlanStep;

@@ -79,6 +79,7 @@ type Section struct {
 
 // Request 是导出请求。
 type Request struct {
+	Technical *TechnicalCheck
 	TenantID  string
 	ProjectID string
 	OwnerID   string
@@ -104,9 +105,10 @@ type Request struct {
 
 // Result 是导出结果。
 type Result struct {
-	AssetID   string `json:"assetId"`
-	FileName  string `json:"fileName"`
-	SizeBytes int64  `json:"sizeBytes"`
+	MeasuredPages int
+	AssetID       string `json:"assetId"`
+	FileName      string `json:"fileName"`
+	SizeBytes     int64  `json:"sizeBytes"`
 	// DownloadURL 下载地址
 	DownloadURL string `json:"downloadUrl"`
 	// Warning 非致命提示
@@ -177,6 +179,15 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 		req.OnProgress(90, "正在保存 Word 文件")
 	}
 
+	pages := 0
+	if req.Technical != nil {
+		var findings []string
+		data, findings, pages, err = checkTechnicalDOCX(ctx, data, *req.Technical)
+		if err != nil {
+			return nil, fmt.Errorf("检查技术标成品失败: %w", err)
+		}
+		req.Warnings = append(req.Warnings, findings...)
+	}
 	// 5. 保存为资产
 	fileName := buildFileName(req.ProjectName, req.DocumentType)
 	asset, err := s.artifacts.Put(ctx, artifact.PutRequest{
@@ -208,10 +219,11 @@ func (s *Service) ExportWord(ctx context.Context, req Request) (*Result, error) 
 	)
 
 	res := &Result{
-		AssetID:     asset.ID,
-		FileName:    fileName,
-		SizeBytes:   int64(len(data)),
-		DownloadURL: "/api/assets/" + asset.ID + "/download",
+		MeasuredPages: pages,
+		AssetID:       asset.ID,
+		FileName:      fileName,
+		SizeBytes:     int64(len(data)),
+		DownloadURL:   "/api/assets/" + asset.ID + "/download",
 	}
 
 	var details struct {

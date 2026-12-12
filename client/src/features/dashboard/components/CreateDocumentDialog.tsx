@@ -152,8 +152,8 @@ export default function CreateDocumentDialog({
       mode,
       name: trimmedName,
       docType,
-      bidFormatMode,
-      targetPages: Number.isFinite(parsedPages) && parsedPages > 0 ? parsedPages : 0,
+      bidFormatMode: docType === 'technical_plan' ? undefined : bidFormatMode,
+      targetPages: docType === 'technical_plan' ? undefined : Number.isFinite(parsedPages) && parsedPages > 0 ? parsedPages : 0,
       strategyNote: strategyNote.trim(),
       focusPrompt: strategyNote.trim(),
       activate: true,
@@ -224,7 +224,7 @@ export default function CreateDocumentDialog({
             }}
           >
             <strong>从已有方案克隆派生</strong>
-            <span>快速复制做明/暗标切换或策略对比版</span>
+            <span>沿用标段要求，复制为独立方案</span>
           </button>
         </div>
 
@@ -272,7 +272,7 @@ export default function CreateDocumentDialog({
                   onChange={() => setCopyContent(true)}
                 />
                 <span>
-                  <strong>复制完整目录与正文</strong>（适合微调改稿、明标转暗标或定向润色）
+                  <strong>复制完整目录与正文</strong>（适合微调改稿、调整侧重或定向润色）
                 </span>
               </label>
               <label className="mb-radio-row">
@@ -301,7 +301,7 @@ export default function CreateDocumentDialog({
           />
         </label>
 
-        {docType !== 'feasibility_report' ? (
+        {docType !== 'feasibility_report' && docType !== 'technical_plan' ? (
           <div className="mb-doc-row-2">
             <div className="mb-form-field">
               <span>版式模式</span>

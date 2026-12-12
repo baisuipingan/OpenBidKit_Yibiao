@@ -57,11 +57,25 @@ SET extra = extra || '{
   "globalFacts": [{"id":"duration","title":"承诺工期","content":"170 天"}]
 }' WHERE tenant_id = $1 AND project_id = $2`, tenant, project)
 
+	if first.State.OutlineMode != "standalone-technical" {
+		t.Fatal(first.State.OutlineMode)
+	}
+	if _, err := plan.SaveGenerationConfigPatch(ctx, tenant, project, map[string]any{"bidFormatMode": "blind", "targetPages": 100, "exportTemplateId": "first-template"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.SaveGenerationConfigPatch(ctx, tenant, project, map[string]any{"documentId": first.Document.ID, "schemeReview": map[string]any{"duration": 170, "focus": "基础工程"}}); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE bid_documents SET extra='{"deliveryCheck":{"assetId":"original"}}' WHERE id=$1`, first.Document.ID)
+	exec(`INSERT INTO project_engineering_charts(tenant_id,project_id,document_id,chart_type,title) VALUES($1,$2,$3,'schedule_gantt','进度图')`, tenant, project, first.Document.ID)
 	second, err := docs.Create(ctx, tenant, project, "", CreateRequest{DocType: DocTypeTechnicalPlan, Name: "方案二"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := second.State
+	if state.SchemeReview.Duration != 0 || state.TargetPages != 0 || state.ExportTemplateID != "" || state.BidFormatMode != "open" || state.OutlineWordControlOptions["minimumWords"] != int32(0) {
+		t.Fatalf("leaked document settings: %+v", state)
+	}
 	if state == nil || state.ProjectFoundation.Facts != "工期上限 180 天" ||
 		len(state.GlobalFacts) != 0 || state.DocumentFoundation.Revision != "" {
 		t.Fatalf("new document should inherit project facts only: %+v", state)
@@ -82,9 +96,25 @@ WHERE tenant_id = $1 AND project_id = $2`, tenant, project)
 			t.Fatal(err)
 		}
 		state := active.State
+		if doc.id == first.Document.ID && (state.SchemeReview.Duration != 170 || state.TargetPages != 100 || state.ExportTemplateID != "first-template" || state.BidFormatMode != "blind" || state.OutlineWordControlOptions["minimumWords"] != int32(59000)) {
+			t.Fatalf("settings lost: %+v", state)
+		}
 		if state.ProjectFoundation.Facts != "工期上限 180 天" || state.DocumentFoundation.Revision != doc.revision ||
 			len(state.GlobalFacts) != 1 || state.GlobalFacts[0].(map[string]any)["content"] != doc.duration {
 			t.Fatalf("switching document %s changed its scheme or project facts: %+v", doc.id, state)
 		}
+	}
+
+	copyBody := true
+	clone, err := docs.Create(ctx, tenant, project, "", CreateRequest{DocType: DocTypeTechnicalPlan, Mode: "clone", SourceDocID: first.Document.ID, CopyContent: &copyBody})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retained, clean, distinct bool
+	if err := pool.QueryRow(ctx, `SELECT
+        (SELECT extra->'deliveryCheck'->>'assetId'='original' FROM bid_documents WHERE id=$1),
+        (SELECT NOT (extra ? 'deliveryCheck') FROM bid_documents WHERE id=$2),
+        (SELECT COUNT(DISTINCT document_id)=2 FROM project_engineering_charts WHERE document_id IN ($1,$2))`, first.Document.ID, clone.Document.ID).Scan(&retained, &clean, &distinct); err != nil || !retained || !clean || !distinct {
+		t.Fatalf("switch/clone: %v %v %v %v", err, retained, clean, distinct)
 	}
 }

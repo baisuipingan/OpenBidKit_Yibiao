@@ -170,6 +170,18 @@ SELECT (SELECT count(*) FROM technical_plan_tasks WHERE project_id = $1 AND tena
 	if !confirmed.Ready() || confirmed.Facts != "工期上限 180 天" {
 		t.Fatalf("engineering facts were not confirmed: %+v", confirmed)
 	}
+	rules := &CompilationRules{Format: "blind", Monochrome: true, PageLimit: 80, Duration: 150, DurationLimit: true, Risks: []BidRisk{{Scope: "技术标", Text: "不得出现单位名称", Effect: "技术分归零"}}}
+	if err := svc.ConfirmCompilation(ctx, tenantID, projectID, confirmed.Revision, confirmed.Facts, rules); err != nil {
+		t.Fatal(err)
+	}
+	st := load()
+	if !st.ProjectFoundation.Ready() || st.ProjectFoundation.Revision == confirmed.Revision || st.BidFormatMode != "blind" || st.TargetPages != 80 || !st.Monochrome() || st.CheckDuration(151) == nil || st.CheckDuration(148) != nil {
+		t.Fatalf("effective compilation: %+v", st.ProjectFoundation)
+	}
+	if err := svc.ConfirmCompilation(ctx, tenantID, projectID, confirmed.Revision, "覆盖", rules); err == nil {
+		t.Fatal("stale confirmation accepted")
+	}
+	confirmed = st.ProjectFoundation
 	// The previous release only saved the combined confirmation.
 	if _, err := pool.Exec(ctx, "UPDATE technical_plan_meta SET extra = extra #- ARRAY['projectFoundation', '', 'analysisConfirmedRevision'] WHERE project_id = $1 AND tenant_id = $2",
 		projectID, tenantID); err != nil {

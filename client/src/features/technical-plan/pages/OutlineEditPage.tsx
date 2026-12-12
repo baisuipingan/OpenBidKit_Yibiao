@@ -47,6 +47,7 @@ interface OutlineEditPageProps {
   onConfirmAndStartContent?: () => void;
   onAiRefineChapter?: (chapter: OutlineItem, range: '3-5' | '6-10') => Promise<void> | void;
   onAiSupplementScoringPoint?: (point: ScoringPointItem) => Promise<void> | void;
+  onBindPoint?: (id: string, ids: string[]) => Promise<void>;
   onSaveScoringPoints?: (points: ScoringPointItem[]) => Promise<void> | void;
   onSortGuardChange?: (guard: OutlineSortGuard | null) => void;
 }
@@ -279,7 +280,7 @@ function OutlineEditPage({
   onConfirmAndStartContent,
   onAiRefineChapter,
   onAiSupplementScoringPoint,
-  onSaveScoringPoints,
+  onSaveScoringPoints, onBindPoint,
   onSortGuardChange,
 }: OutlineEditPageProps) {
   const isWebRuntime = window.milobid?.platform === 'web';
@@ -413,21 +414,14 @@ function OutlineEditPage({
   };
 
   const handleBindScoringPointToNode = async (point: ScoringPointItem, nodeId: string) => {
-    if (!nodeId || !onSaveScoringPoints) return;
+    if (!nodeId || !onBindPoint) return;
     setSavingPoint(true);
     try {
-      const nextPoints = effectiveScoringPoints.map((item) => {
-        if (item.id !== point.id) return item;
-        const existing = item.linkedNodeIds || [];
-        return {
-          ...item,
-          linkedNodeIds: existing.includes(nodeId) ? existing : [nodeId, ...existing],
-        };
-      });
-      await onSaveScoringPoints(nextPoints);
+      const current = point.linkedNodeIds || [];
+      await onBindPoint(point.id, current.includes(nodeId) ? current.filter(id => id !== nodeId) : [nodeId, ...current]);
       setLinkingPointId(null);
       jumpToOutlineNode(nodeId, point.id);
-      showToast(`已将评分点「${point.title}」关联至所选章节`, 'success');
+      showToast(`评分点「${point.title}」的关联已更新`, 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '关联章节失败', 'error');
     } finally {
@@ -1087,10 +1081,10 @@ function OutlineEditPage({
       <section className="outline-command-bar mb-outline-command-bar">
         <div>
           <span className="section-kicker">阶段 {stepNumber} · 评分大纲与版式预览</span>
-          <strong>评分点驱动大纲与实时版式预演</strong>
+          <strong>技术标大纲与版式示意</strong>
           {(!isWebRuntime || !panelBusy) && (
             <p>
-              {`编制范围：${outlineModeLabels[outlineMode]} · 格式：${bidFormatMode === 'blind' ? '暗标黑白合规' : '明标彩色图文'}`}
+              {`编制范围：${outlineModeLabels[outlineMode]} · 格式：${bidFormatMode === 'blind' ? '暗标模式' : '明标模式'}`}
               {totalOutlineStats.aiLeaves > 0 ? ` · 当前大纲预计约 ${totalOutlineStats.estimatedPages} 页（${formatWanWords(totalOutlineStats.estimatedWords)} 万字 / ${totalOutlineStats.aiLeaves} 个 AI 小节）` : ''}
             </p>
           )}
@@ -1152,14 +1146,14 @@ function OutlineEditPage({
             </button>
           ) : (
             <>
-              {/* 评分点覆盖雷达 */}
+              {/* 评分项与章节 */}
               <div className="mb-radar-section">
                 <div className="analysis-result-head mb-radar-heading">
                   <div>
-                    <strong>评分点覆盖雷达</strong>
+                    <strong>评分项与章节</strong>
                     <span>
                       {effectiveScoringPoints.length
-                        ? `${coveredScoringCount}/${effectiveScoringPoints.length} 已覆盖`
+                        ? `${coveredScoringCount}/${effectiveScoringPoints.length} 已匹配`
                         : '待解析'}
                     </span>
                   </div>
@@ -1174,7 +1168,7 @@ function OutlineEditPage({
                   </button>
                 </div>
                 <p className="mb-radar-guide">
-                  点选评分项可定位对应章节；未覆盖项支持一键 AI 增补章节或手动关联。
+                  关键词匹配仅供参考。可手动关联多章，选中已关联章节可解除。
                 </p>
                 {aiAdjustmentRunning && outlineAdjustmentTask && (
                   <div className="mb-radar-ai-progress" role="status">
@@ -1187,7 +1181,7 @@ function OutlineEditPage({
                 )}
                 {scoringCoverage.length > 0 ? (
                   <div className="mb-radar-list">
-                    {scoringCoverage.map(({ point, covered, matchedNodes }) => {
+                    {scoringCoverage.map(({ point, covered, matchedNodes, manualLinked }) => {
                       const isPointSelected = selectedRadarPointId === point.id;
                       const isTreeLinked = treeLinkedScoringIds.has(point.id);
                       const isEditingThis = editingPointId === point.id;
@@ -1266,7 +1260,7 @@ function OutlineEditPage({
 
                               <div className="mb-radar-item-foot">
                                 <span className={`mb-radar-status ${covered ? 'is-ok' : 'is-warn'}`}>
-                                  {covered ? '已覆盖' : '待补充'}
+                                  {manualLinked ? '已关联' : covered ? '可能相关' : '待安排'}
                                 </span>
                                 {matchedNodes.length > 0 ? (
                                   <div className="mb-radar-links">
@@ -1298,19 +1292,11 @@ function OutlineEditPage({
                                         {isSupplementingThis || aiAdjustmentRunning ? 'AI 增补中...' : '✨ AI 增补章节'}
                                       </button>
                                     )}
-                                    {onSaveScoringPoints && flatOutlineOptions.length > 0 && (
-                                      <button
-                                        type="button"
-                                        className="mb-radar-link-btn"
-                                        onClick={() => setLinkingPointId((prev) => (prev === point.id ? null : point.id))}
-                                      >
-                                        关联章节
-                                      </button>
-                                    )}
                                   </div>
                                 )}
                               </div>
 
+                              {onBindPoint && !!flatOutlineOptions.length && <button type="button" className="text-button" disabled={savingPoint} onClick={e => { e.stopPropagation(); setLinkingPointId(isLinkingThis ? null : point.id); }}>{isLinkingThis ? '收起' : '关联章节'}</button>}
                               {isLinkingThis && (
                                 <div className="mb-radar-link-picker" onClick={(e) => e.stopPropagation()}>
                                   <AppSelect
@@ -1327,7 +1313,7 @@ function OutlineEditPage({
                                     }}
                                   >
                                     {flatOutlineOptions.map((opt) => (
-                                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                                      <option key={opt.id} value={opt.id}>{point.linkedNodeIds?.includes(opt.id) ? '解除 · ' : ''}{opt.label}</option>
                                     ))}
                                   </AppSelect>
                                 </div>
@@ -1442,7 +1428,7 @@ function OutlineEditPage({
               className={`mb-right-pane-tab${rightPaneTab === 'preview' ? ' is-active' : ''}`}
               onClick={() => setRightPaneTab('preview')}
             >
-              版式效果实时预览
+              版式示意
             </button>
           </div>
 
@@ -1555,7 +1541,7 @@ function OutlineEditPage({
           ) : (!isWebRuntime || Boolean(activeOutlineData?.outline?.length)) && (
             <div className="markdown-empty-state outline-empty-state">
               <strong>选择一个目录项</strong>
-              <p>在中间目录树中选择章节后，可编辑编制思路、AI 细化子目，或切换上方标签实时预览明/暗标排版效果。</p>
+              <p>在中间目录树中选择章节后，可编辑编制思路、AI 细化子目，或查看版式示意。</p>
             </div>
           )}
         </aside>

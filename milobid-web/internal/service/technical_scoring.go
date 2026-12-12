@@ -281,8 +281,10 @@ func (st *PlanState) ReviewedTechnicalScoringPoints() []TechnicalScoringPoint {
 			continue
 		}
 		requirement, _ := row["requirement"].(string)
+		id, _ := row["id"].(string)
+		reference, _ := row["reference"].(string)
 		points = append(points, TechnicalScoringPoint{
-			Title: title, Requirement: strings.TrimSpace(requirement), Weight: scoringValue(fmt.Sprint(row["weight"])),
+			ID: id, Reference: reference, Title: title, Requirement: strings.TrimSpace(requirement), Weight: scoringValue(fmt.Sprint(row["weight"])),
 		})
 	}
 	return points

@@ -58,6 +58,7 @@ func (h *TechnicalPlan) Register(g *echo.Group) {
 	g.POST("/tasks/project-status", h.ProjectTaskStatus)
 	g.POST("/technical-plan/update-step", h.UpdateStep)
 	g.POST("/technical-plan/save-project-foundation", h.SaveProjectFoundation)
+	g.POST("/technical-plan/review-delivery", h.ReviewDelivery)
 	g.POST("/technical-plan/review-project-foundation", h.ReviewProjectFoundation)
 	g.POST("/technical-plan/import-tender-document", h.ImportTenderDocument)
 	g.POST("/technical-plan/read-tender-markdown", h.ReadTenderMarkdown)
@@ -98,6 +99,34 @@ func (h *TechnicalPlan) LoadState(c echo.Context) error {
 	return httpx.OK(c, state)
 }
 
+func (h *TechnicalPlan) ReviewDelivery(c echo.Context) error {
+	tenant, user := identity(c)
+	project, err := projectID(c)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		DocumentID string `json:"documentId"`
+		service.DeliveryConfirmation
+	}
+	if err = c.Bind(&req); err != nil {
+		return httpx.BadRequest("请检查方案编号")
+	}
+	req.Reviewer = user
+	if req.Asset != "" {
+		release, e := h.reserveTenderMutation(tenant, project)
+		if e != nil {
+			return e
+		}
+		defer release()
+	}
+	check, err := h.svc.ReviewDelivery(c.Request().Context(), tenant, project, req.DocumentID, req.DeliveryConfirmation)
+	if err != nil {
+		return err
+	}
+	return httpx.OK(c, check)
+}
+
 func (h *TechnicalPlan) SaveProjectFoundation(c echo.Context) error {
 	tenant, _ := identity(c)
 	project, err := projectID(c)
@@ -105,10 +134,11 @@ func (h *TechnicalPlan) SaveProjectFoundation(c echo.Context) error {
 		return err
 	}
 	var req struct {
-		Revision        string `json:"revision"`
-		Facts           string `json:"facts"`
-		Confirm         bool   `json:"confirm"`
-		ConfirmAnalysis bool   `json:"confirmAnalysis"`
+		Revision        string                    `json:"revision"`
+		Facts           string                    `json:"facts"`
+		Confirm         bool                      `json:"confirm"`
+		Rules           *service.CompilationRules `json:"rules"`
+		ConfirmAnalysis bool                      `json:"confirmAnalysis"`
 	}
 	if err := c.Bind(&req); err != nil || req.Revision == "" {
 		return httpx.BadRequest("缺少项目底料版本")
@@ -118,7 +148,9 @@ func (h *TechnicalPlan) SaveProjectFoundation(c echo.Context) error {
 		return err
 	}
 	defer release()
-	if req.ConfirmAnalysis {
+	if req.ConfirmAnalysis && req.Confirm {
+		err = h.svc.ConfirmCompilation(c.Request().Context(), tenant, project, req.Revision, req.Facts, req.Rules)
+	} else if req.ConfirmAnalysis {
 		err = h.svc.ConfirmProjectAnalysis(c.Request().Context(), tenant, project, req.Revision)
 	} else {
 		err = h.svc.SaveProjectFoundation(c.Request().Context(), tenant, project, req.Revision, req.Facts, req.Confirm)

@@ -1,6 +1,9 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import GlobalFactsPage from './GlobalFactsPage';
+import { getDocumentId } from '../../../shared/bridge/web';
+import DeliveryChecklist from '../components/DeliveryChecklist';
+import type { DeliveryCheck } from '../types';
 import QuickSetupCards from '../components/QuickSetupCards';
 import AdvancedSettingsDrawer from '../components/AdvancedSettingsDrawer';
 import { isProjectFoundationReady } from '../services/projectFoundation';
@@ -237,7 +240,6 @@ function TechnicalPlanHome({
   const [deliveringEmail, setDeliveringEmail] = useState(false);
   const [commercialAccount, setCommercialAccount] = useState<CommercialAccountView | null>(null);
   const [unlockingExport, setUnlockingExport] = useState(false);
-  const [showQuickSetup, setShowQuickSetup] = useState(false);
   const [reviewingFoundation, setReviewingFoundation] = useState(false);
   const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false);
   const [showSchemeFacts, setShowSchemeFacts] = useState(false);
@@ -269,6 +271,7 @@ function TechnicalPlanHome({
     taskType: 'section-adjustment' | 'bid-document-adjustment';
   } | null>(null);
   const [lastFixErrors, setLastFixErrors] = useState<Record<string, string>>({});
+  const [deliveryCheck, setDeliveryCheck] = useState<DeliveryCheck>();
   const [latestExportedAsset, setLatestExportedAsset] = useState<{ id: string; fileName?: string } | null>(null);
   const [engineeringCharts, setEngineeringCharts] = useState<EngineeringChartSummary[]>([]);
   const sortGuardRef = useRef<OutlineSortGuard | null>(null);
@@ -285,16 +288,18 @@ function TechnicalPlanHome({
       ? 'content-edit' : 'outline-generation';
   const isDeliveryStage = workbenchStep === 'review-delivery' || (workbenchStep === 'content-edit' && contentStageMode === 'delivery');
   const activeStageKey = workbenchStep === 'outline-generation' ? 'outline' : isDeliveryStage ? 'delivery' : 'content';
-  const activeStepNumber = activeStageKey === 'outline' ? '01' : activeStageKey === 'content' ? '02' : '03';
+  const activeStepNumber = activeStageKey === 'outline' ? '03' : activeStageKey === 'content' ? '04' : '05';
   const foundation = state.projectFoundation;
   const foundationReady = isProjectFoundationReady(foundation);
   const reference = state.documentFoundation;
-  const wrongLot = Boolean(reference?.revision && (reference.sectionId !== foundation?.sectionId || reference.sectionTitle !== foundation?.sectionTitle));
+  const wrongLot = Boolean((state.documentType === 'technical_plan' && ((state.documentLot || '') !== (foundation?.sectionId || '') || (state.documentLotTitle || '') !== (foundation?.sectionTitle || ''))) || reference?.revision && (reference.sectionId !== foundation?.sectionId || reference.sectionTitle !== foundation?.sectionTitle));
   const needsFoundationReview = reference?.revision
     ? reference.revision !== foundation?.revision
     : Boolean(state.outlineData && foundation?.materialsUpdatedForDrafts);
 
-  const effectiveScoringPoints = state.scoringPoints ?? state.technicalScoring?.points ?? [];
+  const effectiveScoringPoints = useMemo(() => (state.scoringPoints ?? state.technicalScoring?.points ?? []).map(point => ({
+    ...point, linkedNodeIds: state.schemeReview?.links?.[point.id] ?? point.linkedNodeIds,
+  })), [state.scoringPoints, state.technicalScoring, state.schemeReview]);
 
   const contentLeaves = useMemo(
     () => collectLeafItems(state.outlineData?.outline || []).filter((item) => item.content_mode === 'ai-generate'),
@@ -354,6 +359,13 @@ function TechnicalPlanHome({
   useEffect(() => {
     if (!isWebRuntime || !isDeliveryStage || !window.milobid?.assets?.list) return;
     let cancelled = false;
+    if (state.documentType === 'technical_plan' && state.documentId) {
+      setDeliveryCheck(undefined);
+      window.milobid.technicalPlan.reviewDelivery({ documentId: state.documentId }).then(result => {
+        if (!cancelled) setDeliveryCheck(result);
+      }).catch(() => { if (!cancelled) setDeliveryCheck(undefined); });
+      return () => { cancelled = true; };
+    }
     window.milobid.assets.list({ kind: 'export' }).then((res) => {
       if (cancelled) return;
       const latest = res?.assets?.[0];
@@ -364,7 +376,7 @@ function TechnicalPlanHome({
     return () => {
       cancelled = true;
     };
-  }, [isDeliveryStage, isWebRuntime]);
+  }, [isDeliveryStage, isWebRuntime, state.documentType, state.documentId, state.schemeReview, state.outlineData, state.exportTemplateId, state.exportTemplateScope, state.contentGenerationOptions, state.projectFoundation?.revision, state.documentFoundation?.revision, state.targetPages, state.outlineMode, state.bidFormatMode, exportProgress.assetId, engineeringCharts, latestExportedAsset?.id]);
 
   const scheduleChartCount = useMemo(
     () => engineeringCharts.filter((c) => c.chartType === 'schedule_gantt' || c.chartType === 'schedule_network').length,
@@ -393,9 +405,11 @@ function TechnicalPlanHome({
   }, [consistencyFallbackTexts, consistencyIssueDetails, resolvedConsistencyIssues]);
 
   const processSteps = [
+    { key: 'materials', label: '资料与标段', meta: foundation?.sectionTitle || '' },
+    { key: 'analysis', label: '核对招标要求', meta: foundationReady ? '已确认' : '待核对' },
     {
       key: 'outline',
-      label: '大纲与版式',
+      label: '技术标大纲',
       meta: state.outlineData ? countOutlineNodes(state.outlineData.outline) + ' 节点' : '待生成',
     },
     {
@@ -776,7 +790,12 @@ function TechnicalPlanHome({
   };
 
   const handleStageBarClick = (key: string) => {
-    const index = processSteps.findIndex(step => step.key === key);
+    if (key === 'materials' || key === 'analysis') {
+      sessionStorage.setItem('milobid.reviewTab', key);
+      onNavigateSection?.('dashboard');
+      return;
+    }
+    const index = processSteps.findIndex(step => step.key === key) - 2;
     if (index >= 0) void switchStep(technicalPlanSteps[index]);
   };
 
@@ -973,8 +992,8 @@ function TechnicalPlanHome({
   }, [showToast]);
 
   useEffect(() => {
-    if (showQuickSetup || advancedSettingsOpen) void loadExportTemplates();
-  }, [advancedSettingsOpen, loadExportTemplates, showQuickSetup]);
+    if (advancedSettingsOpen) void loadExportTemplates();
+  }, [advancedSettingsOpen, loadExportTemplates]);
 
   // 检查不通过时只提示转入正文修复，成功导出才提供文件入口。
   const runExportWord = async () => {
@@ -1099,8 +1118,8 @@ function TechnicalPlanHome({
   // 使用「导出模板」中保存的模板直接导出，不再临时改选。
   const exportWordWithConfiguredTemplate = async () => {
     const templateId = state.exportTemplateId.trim();
-    if (!templateId) {
-      showToast('请先到「生成设置 → 导出模板」选择模板', 'info');
+    if (!templateId && state.documentType !== 'technical_plan') {
+      showToast('请先到「编制方案 → 导出模板」选择模板', 'info');
       return;
     }
     await runExportWord();
@@ -1175,6 +1194,7 @@ function TechnicalPlanHome({
     setState((prev) => ({
       ...prev,
       outlineWordControlOptions: saved?.outlineWordControlOptions ?? outlineWordControlOptions,
+      targetPages: saved.targetPages,
     }));
   };
 
@@ -1202,20 +1222,15 @@ function TechnicalPlanHome({
     setState((prev) => ({ ...prev, exportTemplateScope: saved?.exportTemplateScope ?? exportTemplateScope }));
   };
 
-  const saveBidFormatMode = async (
-    bidFormatMode: BidFormatMode,
-    linkedPatch?: { exportTemplateId?: string; contentGenerationOptions?: ContentGenerationOptions },
-  ) => {
-    const patch: Record<string, unknown> = { bidFormatMode };
-    if (linkedPatch?.exportTemplateId !== undefined) patch.exportTemplateId = linkedPatch.exportTemplateId;
-    if (linkedPatch?.contentGenerationOptions) patch.contentGenerationOptions = linkedPatch.contentGenerationOptions;
-    const saved = await window.milobid!.technicalPlan.saveGenerationConfig(patch);
-    setState((prev) => ({
-      ...prev,
-      bidFormatMode: saved?.bidFormatMode ?? bidFormatMode,
-      exportTemplateId: saved?.exportTemplateId ?? linkedPatch?.exportTemplateId ?? prev.exportTemplateId,
-      contentGenerationOptions: saved?.contentGenerationOptions ?? linkedPatch?.contentGenerationOptions ?? prev.contentGenerationOptions,
-    }));
+  const saveBidFormatMode = async (bidFormatMode: BidFormatMode) => {
+    const saved = await window.milobid.technicalPlan.saveGenerationConfig({ bidFormatMode });
+    setState(prev => ({ ...prev, bidFormatMode: saved.bidFormatMode, contentGenerationOptions: saved.contentGenerationOptions }));
+  };
+
+  const saveScheme = async (change: Partial<NonNullable<TechnicalPlanState['schemeReview']>>) => {
+    const schemeReview = { duration: 0, focus: '', links: null, ...state.schemeReview, ...change };
+    await window.milobid.technicalPlan.saveGenerationConfig({ schemeReview, documentId: state.documentId || getDocumentId() || '' });
+    setState(prev => ({ ...prev, schemeReview }));
   };
 
   const saveTargetPages = async (targetPages: number, outlineWordControlOptions: OutlineWordControlOptions) => {
@@ -1596,7 +1611,8 @@ function TechnicalPlanHome({
     }
     setDeliveringEmail(true);
     try {
-      const assetId = exportProgress.assetId || repairedWordAssetId;
+      const assetId = currentReadyExportAssetId;
+      if (state.documentType === 'technical_plan' && (!deliveryCheck?.final || !assetId)) throw new Error('请先复核本版成品并定稿');
       const res = await window.milobid.commercial.deliverEmail({
         recipientEmail: deliveryEmail.trim(),
         ...(assetId ? { assetId } : {}),
@@ -1610,8 +1626,9 @@ function TechnicalPlanHome({
     }
   };
 
-  const currentReadyExportAssetId = exportProgress.assetId || repairedWordAssetId || latestExportedAsset?.id;
-  const currentReadyExportFileName = exportProgress.fileName || documentTaskDetails?.file_name || latestExportedAsset?.fileName;
+  const managedTechnical = state.documentType === 'technical_plan' && !!state.documentId;
+  const currentReadyExportAssetId = managedTechnical ? (deliveryCheck?.stale ? undefined : deliveryCheck?.assetId) : exportProgress.assetId || repairedWordAssetId || latestExportedAsset?.id;
+  const currentReadyExportFileName = managedTechnical ? deliveryCheck?.fileName : exportProgress.fileName || documentTaskDetails?.file_name || latestExportedAsset?.fileName;
 
   const handleDownloadWordFromStage5 = () => {
     if (currentReadyExportAssetId) {
@@ -1839,44 +1856,22 @@ function TechnicalPlanHome({
       {hydrated && (
         <section className="mb-content-extension-bar" aria-label="项目底料与编制设置">
           <div className="mb-ext-group">
-            <span className="mb-ext-label">{foundation?.sectionTitle || '项目共享底料'}</span>
+            <span className="mb-ext-label">{foundation?.sectionTitle || '编制依据'}</span>
             <span role="status">{wrongLot
-              ? '请在看板切回本方案的标段 ' + (reference?.sectionTitle || '')
-              : needsFoundationReview ? '项目底料有更新，请对照最新资料复核已有大纲和正文'
-                : foundationReady ? '底料已确认' : '请先在「工程项目」确认底料，再生成大纲'}</span>
+              ? '请在看板切回本方案的标段 ' + (state.documentLotTitle || reference?.sectionTitle || '')
+              : needsFoundationReview ? '招标要求有更新，请对照最新资料复核已有大纲和正文'
+                : foundationReady ? '招标要求已确认' : '请先在「工程项目」确认底料，再生成大纲'}</span>
           </div>
           <div className="mb-ext-group">
-            <button type="button" className="mb-ext-chip" onClick={() => onNavigateSection?.('dashboard')}>查看项目底料</button>
+            <span>{state.bidFormatMode === 'blind' ? '暗标' : '明标'}{foundation?.rules?.monochrome ? ' · 黑白' : ''}{state.targetPages ? ' · 目标 ' + state.targetPages + ' 页' : ''}{foundation?.rules?.pageLimit ? ' · 上限 ' + foundation.rules.pageLimit + ' 页' : ''}</span>
             {foundationReady && needsFoundationReview && !wrongLot && state.outlineData && (
               <button type="button" className="mb-ext-chip" disabled={reviewingFoundation} onClick={() => void reviewFoundation()}>
                 已核对本方案
               </button>
             )}
-            {workbenchStep === 'outline-generation' && (
-              <button type="button" className="mb-ext-chip" aria-expanded={showQuickSetup} onClick={() => setShowQuickSetup(open => !open)}>编制设置</button>
-            )}
+            <button type="button" className="mb-ext-chip" aria-expanded={advancedSettingsOpen} onClick={() => { setGenerationSettingsTab('content'); setAdvancedSettingsOpen(true); }}>编制方案</button>
           </div>
         </section>
-      )}
-
-      {workbenchStep === 'outline-generation' && showQuickSetup && (
-        <QuickSetupCards
-          bidFormatMode={state.bidFormatMode || 'open'}
-          outlineMode={state.outlineMode}
-          targetPages={state.targetPages || 0}
-          modelPresetId={state.modelPresetId || ''}
-          modelPresets={commercialAccount?.modelPresets || []}
-          outlineWordControlOptions={state.outlineWordControlOptions}
-          contentGenerationOptions={state.contentGenerationOptions}
-          exportTemplateId={state.exportTemplateId}
-          exportTemplates={exportTemplates}
-          configLocked={generationConfigLocked}
-          onSaveBidFormatMode={saveBidFormatMode}
-          onSaveOutlineMode={saveGenerationOutlineMode}
-          onSaveTargetPages={saveTargetPages}
-          onSaveModelPresetId={saveModelPresetId}
-          onOpenAdvancedDrawer={() => setAdvancedSettingsOpen(true)}
-        />
       )}
 
       <AdvancedSettingsDrawer
@@ -1884,6 +1879,11 @@ function TechnicalPlanHome({
         onOpenChange={setAdvancedSettingsOpen}
         settingsProps={{
           activeTab: generationSettingsTab,
+          pageCap: foundation?.rules?.pageLimit,
+          technical: state.documentType === 'technical_plan',
+          schemeControls: <QuickSetupCards state={state} configLocked={outlineConfigLocked}
+            modelPresets={commercialAccount?.modelPresets || []} onSaveBidFormatMode={saveBidFormatMode}
+            onSaveTargetPages={saveTargetPages} onSaveModelPresetId={saveModelPresetId} onSaveReview={saveScheme} />,
           onActiveTabChange: setGenerationSettingsTab,
           originalPlanFile: state.originalPlanFile,
           outlineMode: state.outlineMode,
@@ -1928,7 +1928,7 @@ function TechnicalPlanHome({
         <OutlineEditPage
           stepNumber={activeStepNumber}
           hasOriginalPlan={Boolean(state.originalPlanFile)}
-          projectOverview={state.projectOverview}
+          projectOverview={foundation?.facts || state.projectOverview || state.bidAnalysisTasks.projectOverview?.content || ''}
           scoringPoints={effectiveScoringPoints}
           bidFormatMode={state.bidFormatMode || 'open'}
           bidAnalysisReady={foundationReady && !wrongLot}
@@ -1952,6 +1952,7 @@ function TechnicalPlanHome({
             void switchStep('content-edit', { contentMode: 'writing' });
           }}
           onAiRefineChapter={handleAiRefineChapter}
+          onBindPoint={(id, ids) => saveScheme({ links: { ...state.schemeReview?.links, [id]: ids } })}
           onAiSupplementScoringPoint={handleAiSupplementScoringPoint}
           onSortGuardChange={(guard) => {
             sortGuardRef.current = guard;
@@ -1961,6 +1962,13 @@ function TechnicalPlanHome({
 
       {isDeliveryStage && (
         <ReviewAndDeliveryStage
+          monochrome={foundation?.rules?.monochrome ?? state.bidFormatMode === 'blind'}
+          emailDisabled={!!managedTechnical && !deliveryCheck?.final}
+          checklist={managedTechnical && <DeliveryChecklist
+            key={(deliveryCheck?.assetId || '') + String(deliveryCheck?.stale)}
+            check={deliveryCheck} state={state} points={effectiveScoringPoints} onUpdate={setDeliveryCheck}
+            disabled={!!exportBlockingTask || isExporting || totalConsistencyIssues > 0 || completedContentLeaves < contentLeaves.length}
+            onLocate={sectionId => { setSectionRepairRequest({ sectionId }); void switchStep('content-edit', { contentMode: 'writing' }); }} />}
           bidFormatMode={state.bidFormatMode || 'open'}
           modelPresetId={state.modelPresetId || ''}
           totalWords={totalContentWords}

@@ -78,6 +78,11 @@ func (s *Service) List(ctx context.Context, tenantID, projectID, docType, status
 			continue
 		}
 		summary := toDocumentSummary(row, activeID)
+		if row.DocType == DocTypeTechnicalPlan && row.Status == StatusFinal && row.ID == activeID {
+			if check, e := s.tpSvc.ReviewDelivery(ctx, tenantID, projectID, row.ID.String(), service.DeliveryConfirmation{}); e != nil || check.Stale {
+				summary.Status = StatusCandidate
+			}
+		}
 		if row.DocType == DocTypeFeasibilityReport && feasStats != nil {
 			summary.Step = feasStats.step
 			summary.OutlineNodeCount = feasStats.nodeCount
@@ -105,9 +110,7 @@ func (s *Service) List(ctx context.Context, tenantID, projectID, docType, status
 			if liveStats.serviceTier != "" {
 				summary.ServiceTier = liveStats.serviceTier
 			}
-			if liveStats.targetPages > 0 {
-				summary.TargetPages = liveStats.targetPages
-			}
+			summary.TargetPages = liveStats.targetPages
 			if liveStats.runningTasks > 0 {
 				summary.Status = StatusGenerating
 			}
@@ -173,9 +176,7 @@ func (s *Service) Create(ctx context.Context, tenantID, projectID, userID string
 
 	bidFormatMode := NormalizeFormatMode(req.BidFormatMode)
 	serviceTier := strings.TrimSpace(req.ServiceTier)
-	if serviceTier == "" {
-		serviceTier = "gold"
-	}
+
 	targetPages := max(int32(0), req.TargetPages)
 
 	if mode == "clone" {
@@ -196,6 +197,7 @@ func (s *Service) Create(ctx context.Context, tenantID, projectID, userID string
 		}
 
 		parentDocID = &srcDoc.ID
+		req.BidSectionID, req.BidSectionTitle = documentLot(srcDoc)
 		if strings.TrimSpace(req.DocType) == "" {
 			docType = srcDoc.DocType
 		}
@@ -226,6 +228,9 @@ func (s *Service) Create(ctx context.Context, tenantID, projectID, userID string
 			}
 		}
 		srcSnap.TargetPages = targetPages
+		if req.FocusPrompt != "" {
+			srcSnap.Review.Focus = req.FocusPrompt
+		}
 		if encoded, mErr := json.Marshal(srcSnap); mErr == nil {
 			snapRaw = encoded
 		}
@@ -266,7 +271,20 @@ func (s *Service) Create(ctx context.Context, tenantID, projectID, userID string
 		docStatus = StatusCandidate
 	}
 
-	created, err := s.q.CreateBidDocument(ctx, store.CreateBidDocumentParams{
+	if docType == DocTypeTechnicalPlan {
+		current, e := s.tpSvc.LoadState(ctx, tenantID, projectID)
+		if e != nil {
+			return nil, e
+		}
+		f := current.ProjectFoundation
+		if mode != "clone" && f.ScopeReady {
+			req.BidSectionID, req.BidSectionTitle = f.SectionID, f.SectionTitle
+		}
+		if f.SectionID == req.BidSectionID && f.SectionTitle == req.BidSectionTitle {
+			bidFormatMode, targetPages = f.ApplyFormat(bidFormatMode, targetPages)
+		}
+	}
+	params := store.CreateBidDocumentParams{
 		ProjectID:              pid,
 		TenantID:               tid,
 		Name:                   name,
@@ -292,6 +310,24 @@ func (s *Service) Create(ctx context.Context, tenantID, projectID, userID string
 		Extra:                  extraRaw,
 		OutlineSnapshot:        snapRaw,
 		CreatedBy:              createdBy,
+	}
+	var created store.BidDocument
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		row, e := s.q.WithTx(tx).CreateBidDocument(ctx, params)
+		if e != nil {
+			return e
+		}
+		created = row
+		if parentDocID == nil || !copyContent || docType != DocTypeTechnicalPlan {
+			return nil
+		}
+		// Clone the editable chart data. Rendered assets are immutable and can be reused.
+		_, e = tx.Exec(ctx, `INSERT INTO project_engineering_charts
+          (tenant_id,project_id,document_id,chart_type,title,section_id,grayscale,spec_json,rendered_asset,created_at)
+          SELECT tenant_id,project_id,$3,chart_type,title,section_id,grayscale,spec_json,rendered_asset,created_at
+          FROM project_engineering_charts WHERE tenant_id=$1 AND project_id=$2 AND
+          (document_id=$4 OR (document_id IS NULL AND $4=(SELECT active_document_id FROM technical_plan_meta WHERE tenant_id=$1 AND project_id=$2)))`, tid, pid, created.ID, *parentDocID)
+		return e
 	})
 	if err != nil {
 		return nil, fmt.Errorf("创建项目方案失败: %w", err)
@@ -398,6 +434,9 @@ func (s *Service) Activate(ctx context.Context, tenantID, projectID, docID strin
 			return err
 		}
 
+		if _, err := tx.Exec(ctx, `UPDATE project_engineering_charts SET document_id=COALESCE((SELECT active_document_id FROM technical_plan_meta WHERE project_id=$1 AND tenant_id=$2),$3) WHERE project_id=$1 AND tenant_id=$2 AND document_id IS NULL`, pid, tid, did); err != nil {
+			return err
+		}
 		if err := qt.DeleteContentSectionsByProject(ctx, store.DeleteContentSectionsByProjectParams{ProjectID: pid, TenantID: tid}); err != nil {
 			return err
 		}
@@ -500,6 +539,15 @@ ON CONFLICT (node_id) DO UPDATE SET document_id = EXCLUDED.document_id, status =
 		delete(extra, "globalFactsTask")
 		delete(extra, "globalFactsAdjustmentTask")
 		delete(extra, "documentFoundation")
+		delete(extra, "deliveryCheck")
+		delete(extra, "contentGenerationOptions")
+		if snap.Options != nil {
+			extra["contentGenerationOptions"] = snap.Options
+		}
+		if snap.Config == nil && snap.Review.Focus == "" {
+			snap.Review.Focus = targetDoc.FocusPrompt
+		}
+		extra["schemeReview"] = snap.Review
 		if snap.SchemeFacts == nil && snap.SchemeFactsMode == "" && len(targetDoc.GlobalFactsOverride) > 0 {
 			_ = json.Unmarshal(targetDoc.GlobalFactsOverride, &snap.SchemeFacts)
 		}
@@ -539,10 +587,11 @@ ON CONFLICT (node_id) DO UPDATE SET document_id = EXCLUDED.document_id, status =
 			delete(extra, "contentGenerationTask")
 		}
 		// 写入当前激活文档元信息，供前端与 Agent 感知当前方案策略
+		targetDoc.BidSectionID, targetDoc.BidSectionTitle = documentLot(targetDoc)
 		extra["activeDocument"] = map[string]any{
-			"id":           targetDoc.ID.String(),
-			"name":         targetDoc.Name,
-			"docType":      targetDoc.DocType,
+			"id":      targetDoc.ID.String(),
+			"name":    targetDoc.Name,
+			"docType": targetDoc.DocType, "sectionId": targetDoc.BidSectionID, "sectionTitle": targetDoc.BidSectionTitle,
 			"focusPrompt":  targetDoc.FocusPrompt,
 			"strategyNote": targetDoc.StrategyNote,
 		}
@@ -577,7 +626,7 @@ SET active_document_id = $3,
     step = $4,
     outline_project_name = $5,
     outline_project_overview = $6,
-    outline_word_control_snapshot = CASE WHEN $7::text = 'null' OR $7::text = '{}' THEN outline_word_control_snapshot ELSE $7::jsonb END,
+    outline_word_control_snapshot = CASE WHEN $7::text = 'null' OR $7::text = '{}' THEN '{}'::jsonb ELSE $7::jsonb END,
     content_generation_runtime = $8::jsonb,
     extra = $9::jsonb,
     updated_at = now()
@@ -593,7 +642,7 @@ WHERE tenant_id = $1 AND project_id = $2`,
 		if _, err := tx.Exec(ctx, `
 UPDATE technical_plan_generation_config
 SET document_id = $3,
-    service_tier = CASE WHEN $4 <> '' THEN $4 ELSE service_tier END,
+    service_tier = $4,
     bid_format_mode = CASE WHEN $5 <> '' THEN $5 ELSE bid_format_mode END,
     target_pages = $6,
     global_facts_mode = COALESCE(NULLIF($7, ''), 'omit'),
@@ -601,6 +650,9 @@ SET document_id = $3,
 WHERE tenant_id = $1 AND project_id = $2`,
 			tid, pid, did, targetDoc.ServiceTier, NormalizeFormatMode(targetDoc.BidFormatMode), targetDoc.TargetPages, snap.SchemeFactsMode,
 		); err != nil {
+			return err
+		}
+		if err := restoreScheme(ctx, tx, targetDoc, snap); err != nil {
 			return err
 		}
 
@@ -694,6 +746,12 @@ func (s *Service) Update(ctx context.Context, tenantID, projectID, docID string,
 		params.TargetPages = max(int32(0), *req.TargetPages)
 	}
 
+	if cur.DocType == DocTypeTechnicalPlan && params.Status == StatusFinal && cur.Status != StatusFinal {
+		return nil, httpx.BadRequest("请在技术标的检查与交付页复核成品后定稿")
+	}
+	if cur.DocType == DocTypeTechnicalPlan && params.Status == StatusFinal && (params.BidFormatMode != cur.BidFormatMode || params.TargetPages != cur.TargetPages || params.StrategyNote != cur.StrategyNote) {
+		params.Status = StatusCandidate
+	}
 	updated, err := s.q.UpdateBidDocumentMeta(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("更新方案失败: %w", err)
@@ -701,15 +759,15 @@ func (s *Service) Update(ctx context.Context, tenantID, projectID, docID string,
 
 	// 若修改的是当前活跃方案，同步版式与页数配置到当前工作副本
 	activeID, _ := s.q.GetActiveDocumentID(ctx, tid, pid)
-	if activeID != nil && *activeID == did && updated.DocType != DocTypeFeasibilityReport {
+	if activeID != nil && *activeID == did && updated.DocType != DocTypeFeasibilityReport && (req.BidFormatMode != nil || req.TargetPages != nil || req.ServiceTier != nil) {
 		_, _ = s.pool.Exec(ctx, `
 UPDATE technical_plan_generation_config
-SET bid_format_mode = $3,
-    service_tier = CASE WHEN $4 <> '' THEN $4 ELSE service_tier END,
-    target_pages = CASE WHEN $5 > 0 THEN $5 ELSE target_pages END,
+SET bid_format_mode = COALESCE($3,bid_format_mode),
+    service_tier = COALESCE($4,service_tier),
+    target_pages = COALESCE($5,target_pages),
     updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2`,
-			tid, pid, updated.BidFormatMode, updated.ServiceTier, updated.TargetPages,
+			tid, pid, req.BidFormatMode, req.ServiceTier, req.TargetPages,
 		)
 	}
 
@@ -859,6 +917,11 @@ func (s *Service) AutoSaveActiveDocument(ctx context.Context, tenantID, projectI
 	consRaw, _ := json.Marshal(consSum)
 
 	nextStatus := doc.Status
+	if nextStatus == StatusFinal && doc.DocType == DocTypeTechnicalPlan {
+		if check, e := s.tpSvc.ReviewDelivery(ctx, tenantID, projectID, docID.String(), service.DeliveryConfirmation{}); e == nil && check.Stale {
+			nextStatus = StatusCandidate
+		}
+	}
 	if contentCount > 0 && nextStatus == StatusDraft {
 		nextStatus = StatusCandidate
 	}
@@ -869,9 +932,9 @@ func (s *Service) AutoSaveActiveDocument(ctx context.Context, tenantID, projectI
 		DocumentID:                 docID,
 		Step:                       firstNonEmpty(meta.Step, doc.Step),
 		Status:                     nextStatus,
-		BidFormatMode:              NormalizeFormatMode(cfg.BidFormatMode),
+		BidFormatMode:              NormalizeFormatMode(state.BidFormatMode),
 		ServiceTier:                cfg.ServiceTier,
-		TargetPages:                cfg.TargetPages,
+		TargetPages:                state.TargetPages,
 		OutlineNodeCount:           outlineNodeCount,
 		AiSectionCount:             aiSectionCount,
 		ContentCount:               contentCount,
@@ -1149,7 +1212,20 @@ WHERE tenant_id = $1 AND project_id = $2`, tid, pid).Scan(&step, &outlineRaw)
 	return out
 }
 
+func documentLot(doc store.BidDocument) (string, string) {
+	if doc.BidSectionID == "" && doc.DocType == DocTypeTechnicalPlan {
+		var legacy struct {
+			Reference *service.FoundationReference `json:"foundationReference"`
+		}
+		if json.Unmarshal(doc.OutlineSnapshot, &legacy) == nil && legacy.Reference != nil {
+			return legacy.Reference.SectionID, legacy.Reference.SectionTitle
+		}
+	}
+	return doc.BidSectionID, doc.BidSectionTitle
+}
+
 func toDocumentSummary(row store.BidDocument, activeID uuid.UUID) DocumentSummary {
+	row.BidSectionID, row.BidSectionTitle = documentLot(row)
 	var cons ConsistencySummary
 	if len(row.ConsistencySummary) > 0 {
 		_ = json.Unmarshal(row.ConsistencySummary, &cons)
@@ -1265,6 +1341,8 @@ func buildSnapshotFromLive(
 	var schemeFacts []any
 	var schemeFactsMode string
 	var reference *service.FoundationReference
+	var review service.SchemeReview
+	var options map[string]any
 	if state != nil {
 		schemeFacts = state.GlobalFacts
 		schemeFactsMode = state.GlobalFactsMode
@@ -1272,11 +1350,14 @@ func buildSnapshotFromLive(
 			reference = &state.DocumentFoundation
 		}
 		sections = state.ContentGenerationSections
+		review = state.SchemeReview
+		options = state.ContentGenerationOptions
 		wordControl = state.OutlineWordControlSnapshot
 		tree = state.OutlineData
 	}
 
 	return OutlineSnapshot{
+		Config: &cfg, Options: options, Knowledge: meta.ReferenceKnowledgeDocumentIds, Review: review,
 		OutlineProjectName:     meta.OutlineProjectName,
 		OutlineProjectOverview: meta.OutlineProjectOverview,
 		TargetPages:            cfg.TargetPages,

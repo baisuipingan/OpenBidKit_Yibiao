@@ -19,7 +19,7 @@ import type {
   ProjectItem,
 } from '../../../shared/types/ipc';
 import type { SectionId } from '../../../shared/types/navigation';
-import type { TechnicalPlanStep } from '../../technical-plan/types';
+import type { TechnicalPlanStep, ProjectFoundation } from '../../technical-plan/types';
 import { estimatePagesFromWords, formatWanWords } from '../../technical-plan/services/milobidV2Helpers';
 import { AppDialog, AppInput, AppSelect, useToast } from '../../../shared/ui';
 import CreateDocumentDialog, {
@@ -402,7 +402,7 @@ export default function DashboardPage({
       await window.milobid.documents.update(editDocTarget.id, {
         name: trimmed,
         status: editDocStatus,
-        bidFormatMode: editDocFormat,
+        bidFormatMode: editDocTarget.docType === 'technical_plan' ? undefined : editDocFormat,
         strategyNote: editDocNote.trim(),
       });
       showToast('已更新方案信息', 'success');
@@ -455,12 +455,28 @@ export default function DashboardPage({
   const documentWithProgress = (doc: BidDocumentSummary) =>
     doc.outlineNodeCount > 0 || doc.contentCount > 0 || doc.hasExportedWord || doc.runningTasks > 0;
   const hasSavedWork = documents.some(documentWithProgress);
-  const startDoc = documents.find(doc => doc.isActive && doc.docType !== 'feasibility_report')
-    || documents.find(documentWithProgress)
-    || documents.find(doc => doc.docType !== 'feasibility_report' && doc.isPrimary);
-  const startWriting = () => {
-    if (startDoc) void handleOpenDocument(startDoc);
-    else openCreateDocModal('blank');
+  const findTechnical = (f: ProjectFoundation) => {
+    const candidates = documents.filter(doc => doc.docType === 'technical_plan' && doc.status !== 'archived'
+      && (doc.bidSectionId || '') === f.sectionId && (doc.bidSectionTitle || '') === f.sectionTitle);
+    return candidates.find(doc => doc.isActive) || candidates.find(doc => doc.isPrimary) || candidates[0];
+  };
+  const startWriting = async (f: ProjectFoundation) => {
+    if (busyId) return;
+    const doc = findTechnical(f);
+    if (doc) return handleOpenDocument(doc);
+    setBusyId('__technical__');
+    try {
+      if (!window.milobid.documents) throw new Error("项目文稿服务不可用");
+      const created = await window.milobid.documents.create({
+        name: (f.sectionTitle ? f.sectionTitle + ' · 技术标' : '技术标主方案').slice(0, 100),
+        mode: 'blank', docType: 'technical_plan', bidSectionId: f.sectionId, bidSectionTitle: f.sectionTitle,
+        bidFormatMode: f.rules?.format || 'open', targetPages: f.rules?.pageLimit || 0, activate: true,
+      });
+      handleDocumentCreated(created);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '新建技术标失败', 'error');
+      void loadDashboard(true);
+    } finally { setBusyId(''); }
   };
 
   const tenderFiles = activeProject?.tenderFileCount || (activeProject?.tenderFileName ? 1 : 0);
@@ -501,7 +517,7 @@ export default function DashboardPage({
       ) : !activeProject ? (
         <section className="mb-dash-panel mb-project-onboarding" aria-label="首次创建工程">
           <h1>新建你的第一个工程项目</h1>
-          <p>创建后上传主招标文件，核对评分办法、废标项和工程事实，再开始编制标书。</p>
+          <p>创建后上传主招标文件，核对本标段招标要求，再开始编制标书。</p>
           <button type="button" className="primary-action" onClick={openCreateProjectModal}>新建工程项目</button>
         </section>
       ) : activeTab === 'workspace' ? (
@@ -543,17 +559,17 @@ export default function DashboardPage({
             onMaterialsChanged={() => void loadDashboard(true)}
             onReadyChange={setFoundationReady}
             onStartWriting={startWriting}
-            startLabel={startDoc && documentWithProgress(startDoc) ? '继续编制' : '开始编制'}
+            startLabel={f => { const doc = findTechnical(f); return doc ? '继续技术标 · ' + doc.name : '开始编制技术标'; }}
             busy={Boolean(busyId)}
           />
 
-          {(hasSavedWork || (foundationReady && documents.length > 0)) && (
+          {(hasSavedWork || foundationReady) && (
           <section className="mb-dash-panel" aria-label="本项目方案与文本">
             <div className="mb-panel-head mb-doc-matrix-head">
               <div>
                 <h2>本项目方案与文本</h2>
                 <span>
-                  同一工程内可自由创建多套竞争方案与 6 类专业文本
+                  技术标可复制为多个方案，商务、专项等文稿按需创建
                   {documents.length >= 2 ? (
                     <>
                       {' · '}
@@ -574,7 +590,7 @@ export default function DashboardPage({
                   className="secondary-action"
                   onClick={() => openCreateDocModal('blank')}
                 >
-                  + 新建方案 / 文本
+                  ＋ 其他文稿或新方案
                 </button>
               </div>}
             </div>
@@ -999,7 +1015,7 @@ export default function DashboardPage({
         }}
         kicker="方案与文本设置"
         title="编辑方案信息"
-        description="调整方案名称、定稿状态、明/暗标模式或编写策略备注。"
+        description="管理名称、状态与备注。技术标请在检查与交付页定稿。"
         actions={
           <>
             <button type="button" className="secondary-action" onClick={() => setEditDocTarget(null)}>
@@ -1038,13 +1054,13 @@ export default function DashboardPage({
                 options={[
                   { value: 'draft', label: '草稿' },
                   { value: 'candidate', label: '候选方案' },
-                  { value: 'final', label: '已定稿' },
+                  { value: 'final', label: '已定稿', disabled: editDocTarget?.docType === 'technical_plan' },
                   { value: 'archived', label: '已归档' },
                 ]}
               />
             </label>
 
-            {editDocTarget?.docType !== 'feasibility_report' ? (
+            {editDocTarget?.docType !== 'feasibility_report' && editDocTarget?.docType !== 'technical_plan' ? (
               <div className="mb-form-field">
                 <span>版式模式</span>
                 <div className="mb-segmented">

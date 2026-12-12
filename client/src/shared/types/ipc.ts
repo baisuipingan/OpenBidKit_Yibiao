@@ -857,7 +857,8 @@ export interface MiloBidBridge {
     readTenderSourceMarkdown: (sourceId: string) => Promise<string>;
     updateTenderDocRole: (sourceId: string, docRole: 'tender' | 'boq' | 'drawing' | 'addendum') => Promise<TechnicalPlanState>;
     updateStep: (step: TechnicalPlanStep) => Promise<void>;
-    saveProjectFoundation: (request: { revision: string; facts?: string; confirm?: boolean; confirmAnalysis?: boolean }) => Promise<TechnicalPlanState>;
+    reviewDelivery: (request: { documentId: string; confirmAsset?: string; verified?: string[] }) => Promise<import('../../features/technical-plan/types').DeliveryCheck>;
+    saveProjectFoundation: (request: { revision: string; facts?: string; confirm?: boolean; confirmAnalysis?: boolean; rules?: import("../../features/technical-plan/types").CompilationRules }) => Promise<TechnicalPlanState>;
     reviewProjectFoundation: (request: { revision: string }) => Promise<TechnicalPlanState>;
     saveBidAnalysisConfig: (payload: { mode?: BidAnalysisMode; selectedTaskIds?: string[]; bidSectionMode?: BidSectionMode; bidSectionAutoEnabled?: boolean; scoringPoints?: ScoringPointItem[]; scoringRevision?: string }) => Promise<TechnicalPlanState>;
     saveResolvedConsistencyIssues?: (resolved: Record<string, unknown>) => Promise<TechnicalPlanState>;

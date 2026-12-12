@@ -42,6 +42,7 @@ const EXPLICIT: Record<string, unknown> = {
   'projects.list': { items: [], count: 0 },
   'technicalPlan.loadState': null,
   'technicalPlan.saveBidAnalysisConfig': null,
+  'technicalPlan.reviewDelivery': null,
   'technicalPlan.saveProjectFoundation': null,
   'technicalPlan.reviewProjectFoundation': null,
   'technicalPlan.loadGenerationConfig': null,

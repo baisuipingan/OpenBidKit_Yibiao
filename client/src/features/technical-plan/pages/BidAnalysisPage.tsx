@@ -37,6 +37,7 @@ interface BidAnalysisPageProps {
   onScoringDirtyChange?: (dirty: boolean) => void;
   needsScope?: boolean;
   nextAction?: ReactNode;
+  renderReview?: (scoring: ReactNode) => ReactNode;
 }
 
 const modeOptions: Array<{ id: 'key' | 'full'; title: string; badge: string }> = [
@@ -194,6 +195,7 @@ function BidAnalysisPage({
   onScoringDirtyChange,
   needsScope,
   nextAction,
+  renderReview,
 }: BidAnalysisPageProps) {
   const requiredTasks = useMemo(() => [
     ...getRequiredBidAnalysisTasks(outlineMode),
@@ -203,7 +205,7 @@ function BidAnalysisPage({
   const taskGroups = useMemo(() => buildTaskGroups(requiredTaskIds), [requiredTaskIds]);
   const [running, setRunning] = useState(false);
   const [fullRerunTaskId, setFullRerunTaskId] = useState<string | null>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState('projectOverview');
+  const [selectedTaskId, setSelectedTaskId] = useState('businessScoring');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [draftSelectedTaskIds, setDraftSelectedTaskIds] = useState<string[]>(() => getSelectedTaskIdsForMode(mode, selectedTaskIds, requiredTaskIds));
   const savedBidSectionChoice = bidSectionAutoEnabled ? 'auto' : bidSectionMode;
@@ -593,21 +595,21 @@ function BidAnalysisPage({
 
   return (
     <div className="plan-step-body bid-analysis-page">
-      <section className="bid-analysis-summary" aria-label="评分办法与关键条款">
+      <section className="bid-analysis-summary" aria-label="核对招标要求">
         <header className="bid-analysis-command-bar">
           <div>
-            <strong>评分办法与关键条款</strong>
-            <p>AI 提取后，请对照招标文件核对评分项和废标条款。</p>
+            <strong>核对招标要求</strong>
+            <p>对照原文确认本标段适用的评分、风险、格式和工程参数。</p>
           </div>
           <div className="bid-analysis-command-actions">
-            <button
+            {!renderReview && <button
               type="button"
               className="text-button"
               onClick={() => setScoringExpansion(!scoringExpanded)}
               aria-expanded={scoringExpanded}
             >
               {scoringExpanded ? '收起评分表' : draftScoringPoints.length ? '展开评分表' : '手动补充评分点'}
-            </button>
+            </button>}
             <button
               type="button"
               className="text-button"
@@ -641,7 +643,7 @@ function BidAnalysisPage({
           </section>
         )}
 
-        {scoringExpanded && (
+        {(renderReview ?? ((node: ReactNode) => node))((scoringExpanded || renderReview) && (
           <section className="mb-scoring-matrix-card" aria-label="技术评分点权重表">
             <div className="mb-scoring-matrix-head">
               <strong>
@@ -806,10 +808,12 @@ function BidAnalysisPage({
               </button>
             </div>
           </section>
-        )}
+        ))}
       </section>
 
       {showWorkspace && (
+        <details className="mb-analysis-details" open={!renderReview || Boolean(focusTaskRequest)}>
+          <summary>查看全部解析结果 · {doneCount}/{selectedTasks.length} 项</summary>
         <section className="bid-analysis-workspace">
           <aside className="bid-analysis-task-pane" aria-label="解析任务列表">
             <div className="analysis-result-head bid-analysis-task-head">
@@ -882,6 +886,7 @@ function BidAnalysisPage({
             )}
           </article>
         </section>
+        </details>
       )}
 
       <Dialog.Root open={settingsOpen} onOpenChange={setSettingsOpen}>

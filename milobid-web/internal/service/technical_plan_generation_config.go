@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"milobid-web/internal/http/httpx"
 	"milobid-web/internal/store"
 )
 
@@ -24,9 +25,10 @@ func (s *TechnicalPlanService) SaveGenerationConfigPatch(
 	if err := s.ensureProject(ctx, tid, pid); err != nil {
 		return nil, err
 	}
-	if _, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
+	meta, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
 		ProjectID: pid, TenantID: tid,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, fmt.Errorf("初始化技术方案失败: %w", err)
 	}
 	if _, err := s.q.EnsureGenerationConfig(ctx, store.EnsureGenerationConfigParams{
@@ -42,7 +44,25 @@ func (s *TechnicalPlanService) SaveGenerationConfigPatch(
 		return nil, fmt.Errorf("读取生成配置失败: %w", err)
 	}
 
+	if err := s.resolveLegacyDocument(ctx, tid, pid, &meta); err != nil {
+		return nil, err
+	}
+	var extra map[string]any
+	_ = json.Unmarshal(meta.Extra, &extra)
+	f := readProjectFoundation(meta, cfg, extra, parseTenderFiles(meta.TenderFiles, meta))
+	scope := PlanState{ProjectFoundation: f}
+	scope.readDocumentScope(extra)
+	if !scope.SameLot() || scope.DocumentType == "business_response" {
+		if _, ok := patch["schemeReview"]; ok {
+			return nil, httpx.BadRequest("请先打开对应标段的技术标方案")
+		}
+		f.Rules = nil
+	}
 	if v, ok := asString(patch["outlineMode"]); ok && v != "" {
+		active, _ := extra["activeDocument"].(map[string]any)
+		if active["docType"] == "technical_plan" && v == "standalone-business" && cfg.OutlineMode != v {
+			return nil, httpx.BadRequest("请单独创建商务文稿")
+		}
 		cfg.OutlineMode = v
 	}
 	if v, ok := asString(patch["outlineExpansionMode"]); ok && v != "" {
@@ -139,6 +159,48 @@ func (s *TechnicalPlanService) SaveGenerationConfigPatch(
 		}
 	}
 
+	if _, manual := patch["outlineWordControlOptions"]; manual && patch["targetPages"] == nil {
+		cfg.TargetPages = 0
+	}
+	if cfg.OutlineMode != "standalone-business" {
+		if r := f.Rules; r != nil {
+			if v, ok := asString(patch["bidFormatMode"]); ok && v != r.Format {
+				return nil, httpx.BadRequest("明暗标已在招标要求中确认，请先修正编制依据")
+			}
+			if n, ok := asInt32(patch["targetPages"]); ok && r.PageLimit > 0 && n > r.PageLimit {
+				return nil, httpx.BadRequest("目标页数超过本标段页数上限")
+			}
+		}
+		cfg.BidFormatMode, cfg.TargetPages = f.ApplyFormat(cfg.BidFormatMode, cfg.TargetPages)
+	}
+	if cfg.TargetPages > 0 {
+		cfg.MinimumWords, cfg.MaximumWords = PageBudget(cfg.TargetPages, cfg.SectionWords)
+	}
+	if raw, ok := patch["schemeReview"]; ok {
+		data, e := json.Marshal(raw)
+		var review SchemeReview
+		if e != nil || len(data) > 200000 || json.Unmarshal(data, &review) != nil || len(review.Focus) > 12000 {
+			return nil, httpx.BadRequest("请检查方案设置")
+		}
+		st := PlanState{ProjectFoundation: f}
+		if err := st.CheckDuration(review.Duration); err != nil {
+			return nil, err
+		}
+		id, _ := asString(patch["documentId"])
+		normalized, _ := json.Marshal(review)
+		tag, e := s.pool.Exec(ctx, `UPDATE technical_plan_meta SET extra=jsonb_set(extra,'{schemeReview}',$3::jsonb,true),updated_at=now() WHERE project_id=$1 AND tenant_id=$2 AND COALESCE(active_document_id::text,'')=$4`, pid, tid, normalized, id)
+		if e != nil {
+			return nil, e
+		}
+		if tag.RowsAffected() != 1 {
+			return nil, httpx.BadRequest("当前方案已切换，请刷新")
+		}
+		if len(patch) == 2 {
+			view := GenerationConfigView(cfg)
+			view["schemeReview"] = review
+			return view, nil
+		}
+	}
 	_, err = s.pool.Exec(ctx, `
 UPDATE technical_plan_generation_config SET
   bid_analysis_mode = $3,
@@ -246,6 +308,9 @@ FROM technical_plan_meta WHERE project_id = $1 AND tenant_id = $2
 		if err := json.Unmarshal(saved, &opts); err != nil {
 			return nil, fmt.Errorf("读取正文选项失败: %w", err)
 		}
+	}
+	if cfg.BidFormatMode == "blind" || (f.Rules != nil && f.Rules.Monochrome) {
+		opts["layoutCheck"] = true
 	}
 	view["contentGenerationOptions"] = opts
 	return view, nil

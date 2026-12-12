@@ -149,6 +149,8 @@ func (h *Export) ExportWord(c echo.Context) error {
 	var release func()
 	defer releaseUnlessStarted(&release)
 	var plan *service.PlanState
+	var basis string
+	var checkCharts []store.EngineeringChart
 	if req.SampleHTML != "" {
 		if err := validateTemplatePreview(req.SampleHTML, req.ExportFormat); err != nil {
 			return err
@@ -174,8 +176,17 @@ func (h *Export) ExportWord(c echo.Context) error {
 		if blocked := service.DocumentAdjustmentBlocker(state); blocked != "" {
 			return httpx.Conflict("TASK_RUNNING", blocked)
 		}
-		if len(req.ExportFormat) == 0 && len(req.NodeIDs) == 0 && (req.TargetID == "" || req.TargetID == "technical-plan") {
+		if state.DocumentType == "technical_plan" && !state.SameLot() {
+			return httpx.BadRequest("请切回本方案所属标段后再导出")
+		}
+		if len(req.ExportFormat) == 0 && len(req.NodeIDs) == 0 && (req.TemplateID == "" || req.TemplateID == state.ExportTemplateID) && (req.TargetID == "" || req.TargetID == "technical-plan") {
 			plan = state
+			if state.DocumentType == "technical_plan" && state.DocumentID != "" {
+				basis, checkCharts, err = h.planSvc.DeliveryBasis(c.Request().Context(), tenantID, projectID, state)
+				if err != nil {
+					return httpx.BadRequest("无法读取当前方案的图件或模板，请检查编制方案")
+				}
+			}
 		}
 		if err := h.prepareTechnicalExport(c.Request().Context(), &exportReq, req, state); err != nil {
 			return err
@@ -220,19 +231,39 @@ func (h *Export) ExportWord(c echo.Context) error {
 		downloadURL = "/api/assets/" + result.AssetID + "/download"
 	}
 	// 将导出的 Word 资产绑定至当前活跃方案/文本，方便产物中心按方案分组展示
-	if req.SampleHTML == "" && result.AssetID != "" && h.templates != nil {
+	if req.SampleHTML == "" && req.Feasibility == nil && result.AssetID != "" && h.templates != nil {
 		if tid, tErr := uuid.Parse(tenantID); tErr == nil {
 			if pid, pErr := uuid.Parse(projectID); pErr == nil {
 				if aid, aErr := uuid.Parse(result.AssetID); aErr == nil {
 					if activeID, gErr := h.templates.GetActiveDocumentID(c.Request().Context(), tid, pid); gErr == nil && activeID != nil {
 						_ = h.templates.TagAssetDocument(c.Request().Context(), tid, aid, *activeID)
-						_ = h.templates.UpdateBidDocumentLatestAsset(c.Request().Context(), tid, pid, *activeID, aid)
+						if plan != nil && (plan.DocumentID == "" || activeID.String() == plan.DocumentID) {
+							_ = h.templates.UpdateBidDocumentLatestAsset(c.Request().Context(), tid, pid, *activeID, aid)
+						}
 					}
 				}
 			}
 		}
 	}
 	msg := "Word 已导出，请打开文档核对图片、表格和版式。"
+	if basis != "" {
+		check := service.DeliveryCheck{Revision: basis, AssetID: result.AssetID, FileName: result.FileName, Pages: result.MeasuredPages}
+		if result.Warning != "" {
+			check.Warnings = strings.Split(result.Warning, "\n")
+		}
+		if plan.ExportTemplateID == "" {
+			check.Warnings = append(check.Warnings, "未选择专用模板，已使用默认排版叠加已确认的格式要求，请核对实际版式")
+		}
+		for _, ch := range checkCharts {
+			if ch.SectionID != "" && len(exportReq.FigureData[charts.ChartAssetRef(ch)]) == 0 {
+				check.Blockers = append(check.Blockers, "已绑定图件《"+ch.Title+"》未能插入，请核实关联章节和图件渲染")
+			}
+		}
+		if err := h.planSvc.RecordDelivery(c.Request().Context(), tenantID, projectID, plan, check, checkCharts); err != nil {
+			result.Warning += "\n检查结果未能关联到当前方案，请重新合成"
+		}
+		msg = "检查稿已合成，请在交付页复核本版文件。"
+	}
 	locked := false
 	previewPages := 0
 	if req.SampleHTML == "" && h.commercialSvc != nil {
@@ -316,17 +347,28 @@ func (h *Export) prepareTechnicalExport(ctx context.Context, exportReq *export.R
 	default:
 		exportReq.DocumentType = "技术方案"
 	}
+	if state.OutlineMode != "standalone-business" && state.DocumentType != "business_response" {
+		exportReq.Technical = &export.TechnicalCheck{Blind: state.BidFormatMode == "blind", Monochrome: state.Monochrome()}
+		if r := state.ProjectFoundation.Rules; r != nil {
+			exportReq.Technical.PageLimit = int(r.PageLimit)
+		}
+	}
 	exportReq.ProjectName = firstNonEmpty(state.OutlineProjectName, state.TenderFileName, exportReq.DocumentType)
 	templateID := firstNonEmpty(req.TemplateID, state.ExportTemplateID)
 	if len(exportReq.Format) > 0 && !isFormatObject(exportReq.Format) {
 		return httpx.BadRequest("排版配置格式错误")
 	}
-	if len(exportReq.Format) > 0 {
-		return nil
+	if len(exportReq.Format) == 0 {
+		format, err := h.technicalExportFormat(ctx, tenantID, templateID)
+		if err != nil {
+			return err
+		}
+		exportReq.Format = format
 	}
-	format, err := h.technicalExportFormat(ctx, tenantID, templateID)
-	exportReq.Format = format
-	return err
+	if exportReq.Technical != nil {
+		exportReq.Format = state.CompilationFormat(exportReq.Format)
+	}
+	return nil
 }
 
 func (h *Export) technicalExportFormat(ctx context.Context, tenantID, templateID string) (json.RawMessage, error) {

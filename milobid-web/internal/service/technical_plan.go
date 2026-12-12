@@ -164,7 +164,12 @@ func NormalizeDocRole(role string) (string, bool) {
 // 否则前端读不到值。这里只放已有数据对应的部分，
 // 后续字段随功能一起补。
 type PlanState struct {
-	Step string `json:"step"`
+	DocumentLot      string       `json:"documentLot,omitempty"`
+	DocumentLotTitle string       `json:"documentLotTitle,omitempty"`
+	DocumentID       string       `json:"documentId,omitempty"`
+	DocumentType     string       `json:"documentType,omitempty"`
+	SchemeReview     SchemeReview `json:"schemeReview"`
+	Step             string       `json:"step"`
 	// TenderFiles 是招标文件列表。
 	//
 	// **前端必须这个字段**（TechnicalPlanTenderSourceFile[]）：
@@ -337,7 +342,35 @@ func (s *TechnicalPlanService) LoadState(ctx context.Context, tenantID, projectI
 		return nil, fmt.Errorf("读取生成配置失败: %w", err)
 	}
 
+	if err := s.resolveLegacyDocument(ctx, tid, pid, &meta); err != nil {
+		return nil, err
+	}
 	return toPlanState(meta, nodes, sections, cfg), nil
+}
+
+func (s *TechnicalPlanService) resolveLegacyDocument(ctx context.Context, tid, pid uuid.UUID, meta *store.TechnicalPlanMetum) error {
+	// Early document snapshots did not include the active document identity in extra.
+	var extras map[string]any
+	_ = json.Unmarshal(meta.Extra, &extras)
+	active, _ := extras["activeDocument"].(map[string]any)
+	if active["docType"] == nil || active["sectionId"] == nil {
+		id, e := s.q.GetActiveDocumentID(ctx, tid, pid)
+		if e != nil {
+			return e
+		}
+		if id != nil {
+			doc, e := s.q.GetBidDocument(ctx, tid, pid, *id)
+			if e != nil {
+				return e
+			}
+			if extras == nil {
+				extras = map[string]any{}
+			}
+			extras["activeDocument"] = map[string]any{"id": id.String(), "docType": doc.DocType, "sectionId": doc.BidSectionID, "sectionTitle": doc.BidSectionTitle}
+			meta.Extra, _ = json.Marshal(extras)
+		}
+	}
+	return nil
 }
 
 // UpdateStep 更新当前步骤。
@@ -659,11 +692,12 @@ func toPlanState(
 	applyRulePageTaskState(st, meta.Extra)
 	st.TechnicalScoring = DeriveTechnicalScoring(st.BidAnalysisTasks)
 	st.ProjectFoundation = readProjectFoundation(meta, cfg, foundationExtra, tenderFiles)
-	if ref, ok := foundationExtra["documentFoundation"].(map[string]any); ok {
-		st.DocumentFoundation.Revision, _ = ref["revision"].(string)
-		st.DocumentFoundation.SectionID, _ = ref["sectionId"].(string)
-		st.DocumentFoundation.SectionTitle, _ = ref["sectionTitle"].(string)
+	if st.ProjectOverview == "" {
+		if task, ok := st.BidAnalysisTasks["projectOverview"].(map[string]any); ok {
+			st.ProjectOverview, _ = task["content"].(string)
+		}
 	}
+	st.applyCompilation(foundationExtra)
 	return st
 }
 

@@ -142,7 +142,7 @@ func (s *Service) Save(ctx context.Context, tenantID, projectID string, req Save
 		grayscale = *req.Grayscale
 	} else if s.tpSvc != nil {
 		if state, stErr := s.tpSvc.LoadState(ctx, tenantID, projectID); stErr == nil && state != nil {
-			grayscale = state.BidFormatMode == "blind"
+			grayscale = state.Monochrome()
 		}
 	}
 
@@ -337,21 +337,30 @@ func (s *Service) AIInitSchedule(ctx context.Context, tenantID, projectID string
 	)
 	if s.tpSvc != nil {
 		if state, stErr := s.tpSvc.LoadState(ctx, tenantID, projectID); stErr == nil && state != nil {
+			if err := state.ValidateCurrentDraft(); err != nil {
+				return nil, err
+			}
+			if err := state.CheckDuration(req.TotalDurationDays); err != nil {
+				return nil, err
+			}
 			lockedDuration = ExtractLockedDurationDays(state)
 			projectTitle = firstNonEmpty(state.OutlineProjectName, state.TenderFileName, "工程施工项目")
 			outlineSummary = summarizeOutlineForSchedule(state.Outline)
 			factsRaw, _ := json.Marshal(state.GlobalFacts)
-			factsSummary = textutil.Truncate(string(factsRaw), 2500)
+			factsSummary = textutil.Truncate(state.ProjectFoundation.Facts+"\n"+string(factsRaw), 3500) + state.CompilationInstructions()
 			boqHighlights = s.collectBOQAndDrawingHighlights(ctx, tenantID, projectID, state)
 		}
 	}
 
+	if lockedDuration > 0 && req.TotalDurationDays > 0 && req.TotalDurationDays != lockedDuration {
+		return nil, httpx.BadRequest("目标工期与已确认工期不一致，请刷新后重试")
+	}
 	targetDuration := req.TotalDurationDays
 	if targetDuration <= 0 {
 		targetDuration = lockedDuration
 	}
 	if targetDuration <= 0 {
-		targetDuration = 180
+		return nil, httpx.BadRequest("请先在招标要求中核实工期，或在编制方案中填写承诺工期")
 	}
 	startDate := strings.TrimSpace(req.StartDate)
 	if startDate == "" {
@@ -622,7 +631,7 @@ func (s *Service) ResolveBoundExportCharts(ctx context.Context, tenantID, projec
 			ChartType: chart.ChartType,
 			Title:     chart.Title,
 			SectionID: strings.TrimSpace(chart.SectionID),
-			AssetRef:  fmt.Sprintf("charts/%s-%s.png", chart.ChartType, chart.ID.String()),
+			AssetRef:  ChartAssetRef(chart),
 			PNGBytes:  pngBytes,
 			Width:     w,
 			Height:    h,
@@ -630,6 +639,10 @@ func (s *Service) ResolveBoundExportCharts(ctx context.Context, tenantID, projec
 		})
 	}
 	return out, nil
+}
+
+func ChartAssetRef(chart store.EngineeringChart) string {
+	return fmt.Sprintf("charts/%s-%s.png", chart.ChartType, chart.ID.String())
 }
 
 func (s *Service) renderChartToPNGBytes(
@@ -741,6 +754,18 @@ func ExtractLockedDurationDays(state *service.PlanState) int {
 	if state == nil {
 		return 0
 	}
+	if state.SchemeReview.Duration > 0 && state.CheckDuration(state.SchemeReview.Duration) == nil {
+		return state.SchemeReview.Duration
+	}
+	if r := state.ProjectFoundation.Rules; r != nil {
+		if r.DurationLimit {
+			return 0
+		}
+		return r.Duration
+	}
+	if days := describedDuration(state.ProjectFoundation.Facts); days > 0 {
+		return days
+	}
 	for _, raw := range state.GlobalFacts {
 		m, ok := raw.(map[string]any)
 		if !ok {
@@ -760,12 +785,21 @@ func ExtractLockedDurationDays(state *service.PlanState) int {
 			return days
 		}
 	}
-	for _, text := range []string{state.ProjectOverview, state.TechRequirements} {
-		if days := parseDurationDaysFromText(text); days > 0 {
-			return days
+	return describedDuration(state.ProjectOverview + "\n" + state.TechRequirements)
+}
+
+var describedDays = regexp.MustCompile(`(?:工期|施工周期)\s*(?:要求|为|共计|共|约|[:：])*\s*(\d{1,4})\s*(?:个)?(?:日历天|天)`)
+
+func describedDuration(text string) int {
+	days := 0
+	for _, match := range describedDays.FindAllStringSubmatch(text, -1) {
+		n, _ := strconv.Atoi(match[1])
+		if n <= 0 || n > 3650 || (days != 0 && n != days) {
+			return 0
 		}
+		days = n
 	}
-	return 0
+	return days
 }
 
 var durationPattern = regexp.MustCompile(`(\d{1,4})\s*(?:个)?(?:日历天|天|日)`)

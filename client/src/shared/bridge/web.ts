@@ -1558,6 +1558,7 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
    * 每次只传一个字段（referenceKnowledgeDocumentIds / globalFactsMode / ...）。
    * Web 后端按字段拆成不同接口。
    */
+  'technicalPlan.reviewDelivery': (payload: unknown) => request('/technical-plan/review-delivery', payload),
   'technicalPlan.saveGenerationConfig': (payload: unknown) => {
     const p = (payload || {}) as Record<string, any>;
     // 统一走后端 save-generation-config：局部字段合并后回传完整配置，

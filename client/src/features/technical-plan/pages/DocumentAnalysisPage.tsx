@@ -192,7 +192,7 @@ function DocumentAnalysisPage({
         note={hasMainTender
           ? '可拖入清单、图纸和补遗继续上传。'
           : hasMaterials
-            ? '请上传主招标文件，解析完成后即可核对评分与废标项。'
+            ? '请上传主招标文件，解析完成后即可核对招标要求。'
             : '请先上传主招标文件。工程量清单、施工图纸和补遗可一并拖入，也可稍后补充。'}
         onDropFiles={(files) => {
           const paths = resolveDroppedFilePaths(files);
@@ -211,7 +211,7 @@ function DocumentAnalysisPage({
             </button>
             {onProceedNext && (
               <button type="button" className="primary-action" disabled={isBusy} onClick={onProceedNext}>
-                核对评分与废标项
+                核对招标要求
               </button>
             )}
           </>

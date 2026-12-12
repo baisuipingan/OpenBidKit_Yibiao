@@ -9,7 +9,7 @@ interface AdvancedSettingsDrawerProps {
 }
 
 /**
- * 右侧滑出 720px 高级编制偏好抽屉：无损复用完整的 7 页签 GenerationSettingsPage。
+ * 右侧滑出 720px 编制方案抽屉：无损复用完整的 7 页签 GenerationSettingsPage。
  */
 export default function AdvancedSettingsDrawer({
   open,
@@ -23,15 +23,15 @@ export default function AdvancedSettingsDrawer({
         <Dialog.Content className="mb-drawer-panel" aria-describedby={undefined}>
           <div className="mb-drawer-header">
             <div>
-              <span className="section-kicker">专家级精细控制 · 全功能保留</span>
-              <Dialog.Title className="mb-drawer-title">高级编制偏好</Dialog.Title>
+              <span className="section-kicker">技术标</span>
+              <Dialog.Title className="mb-drawer-title">编制方案</Dialog.Title>
               <p className="mb-drawer-subtitle">
-                涵盖原方案扩写导入、知识库文档勾选、精确字数控制、配图比例与 1/2/3/4 图布局、方案口径策略及导出模板细选。
+                先确定篇幅与工期。参考资料、配图和排版可按需调整。
               </p>
             </div>
             <Dialog.Close asChild>
-              <button type="button" className="secondary-action mb-drawer-close" aria-label="关闭高级编制偏好">
-                完成并返回
+              <button type="button" className="secondary-action mb-drawer-close" aria-label="关闭编制方案">
+                返回工作台
               </button>
             </Dialog.Close>
           </div>

@@ -15,6 +15,9 @@ export interface ActiveConsistencyFixView {
 }
 
 interface ReviewAndDeliveryStageProps {
+  checklist?: React.ReactNode;
+  monochrome?: boolean;
+  emailDisabled?: boolean;
   bidFormatMode: BidFormatMode;
   modelPresetId: string;
   totalWords: number;
@@ -64,7 +67,7 @@ function formatResolvedTime(iso?: string) {
 }
 
 export default function ReviewAndDeliveryStage({
-  bidFormatMode,
+  bidFormatMode, checklist, emailDisabled, monochrome,
   modelPresetId,
   totalWords,
   completedLeaves,
@@ -191,9 +194,9 @@ export default function ReviewAndDeliveryStage({
       <section className="mb-stage-banner">
         <div>
           <span className="section-kicker">质检校对与交付</span>
-          <h2>成稿一致性风控、合规直检与一站式交付</h2>
+          <h2>检查与交付</h2>
           <p>
-            先完成左侧参数冲突的一键 AI 消缺，再在右侧交付中心合成标书成品包，即可在线预览排版与下载 Word。
+            先处理一致性问题，再合成检查稿。对照原文和实际成品复核后定稿。
           </p>
         </div>
         <div className="mb-stage-banner-actions">
@@ -217,14 +220,14 @@ export default function ReviewAndDeliveryStage({
           <span>一致性待核对项</span>
           <strong className={counts.high > 0 ? 'is-danger-text' : counts.all === 0 ? 'is-ok-text' : ''}>
             {counts.all === 0
-              ? (counts.resolved > 0 ? `已全部修复 (${counts.resolved} 项)` : '0 项冲突 · 通过')
+              ? (counts.resolved > 0 ? `已全部修复 (${counts.resolved} 项)` : '暂无待处理记录')
               : `${counts.all} 项待处理（高风险 ${counts.high}）`}
           </strong>
         </div>
         <div className="mb-kpi-tile">
           <span>编制模式与模型</span>
           <strong>
-            {bidFormatMode === 'blind' ? '暗标合规' : '明标彩图'} ·{' '}
+            {bidFormatMode === 'blind' ? '暗标模式' : '明标模式'} ·{' '}
             {commercialAccount?.modelPresets?.find((p) => p.id === modelPresetId)?.label || '默认模型'}
           </strong>
         </div>
@@ -411,7 +414,7 @@ export default function ReviewAndDeliveryStage({
                 </strong>
                 <p>
                   {counts.all === 0
-                    ? '全文工期、投资规模与技术参数口径已核验一致，可直接前往右侧交付中心合成并导出标书成品。'
+                    ? '未列出待处理问题。请对照最新招标要求复核成品。'
                     : '可切换上方筛选标签查看其他风险项或已修复记录。'}
                 </p>
               </div>
@@ -423,7 +426,7 @@ export default function ReviewAndDeliveryStage({
             <div className="mb-delivery-card-head">
               <div>
                 <span className="section-kicker">投前合规体检</span>
-                <h3>废标项检查 & 暗标合规直通</h3>
+                <h3>专项复核工具</h3>
               </div>
             </div>
             <div className="mb-compliance-grid">
@@ -431,7 +434,7 @@ export default function ReviewAndDeliveryStage({
                 <div className="mb-compliance-tile-head">
                   <strong>暗标合规检查</strong>
                   <span className={`mb-pill ${bidFormatMode === 'blind' ? 'is-dark' : 'is-neutral'}`}>
-                    {bidFormatMode === 'blind' ? '本项目必检' : '可选核验'}
+                    {bidFormatMode === 'blind' ? '需核对成品' : '可选核验'}
                   </span>
                 </div>
                 <p>
@@ -539,7 +542,7 @@ export default function ReviewAndDeliveryStage({
                 <h3>成品合成、排版预览与导出</h3>
               </div>
               <span className={`mb-pill ${hasExportedAsset ? 'is-stage-done' : 'is-neutral'}`}>
-                {hasExportedAsset ? '成品包已就绪' : '待合成成品'}
+                {checklist ? (hasExportedAsset ? (emailDisabled ? '检查稿待复核' : '已定稿') : '待合成检查稿') : (hasExportedAsset ? '成品包已就绪' : '待合成成品')}
               </span>
             </div>
 
@@ -550,7 +553,7 @@ export default function ReviewAndDeliveryStage({
                     <strong>施工图件嵌入状态</strong>
                     <span>
                       {boundChartCount > 0
-                        ? `已绑定 ${boundChartCount} 张图件，合成成品时自动插入对应章节（${bidFormatMode === 'blind' ? '暗标黑白' : '彩色高清'}）。`
+                        ? `已绑定 ${boundChartCount} 张图件，合成成品时自动插入对应章节（${monochrome ? '黑白或灰度' : '保留图件配色'}）。`
                         : '尚未绑定施工进度图或平面布置图，可在合成前快速编辑并绑定。'}
                     </span>
                   </div>
@@ -573,7 +576,7 @@ export default function ReviewAndDeliveryStage({
                 <>
                   <div className="mb-delivery-ready-box">
                     <div>
-                      <strong>✓ 最新标书成品包已生成</strong>
+                      <strong>{checklist && emailDisabled ? '检查稿已生成，请复核后定稿' : '标书成品已生成'}</strong>
                       <span>{exportedFileName || '完整投标文件.docx'} · 支持直接下载 Word 或在线预览整本 PDF 排版</span>
                     </div>
                     <button
@@ -629,18 +632,20 @@ export default function ReviewAndDeliveryStage({
                       ? '正在合成标书成品包（Word + PDF 预览）...'
                       : isLockedExport
                         ? `合成试看版成品（开放前 ${commercialAccount?.previewPageLimit ?? 15} 页预览）`
-                        : '一键合成标书成品（Word + PDF 排版预览）'}
+                        : checklist ? '合成检查稿（Word + PDF 排版预览）' : '一键合成标书成品（Word + PDF 排版预览）'}
                   </button>
                   <p className="mb-delivery-package-hint">
-                    一次合成同时生成可编辑 Word（.docx）与整本 PDF 排版预览，合成后可自由预览、下载或发邮箱，无需重复导出。
+                    {checklist ? "先预览或下载检查稿。未选专用模板时，使用默认排版叠加已确认的格式要求。定稿后可发送邮件。" : "合成后可预览 PDF 或下载可编辑 Word。"}
                   </p>
                 </>
               )}
 
+              {checklist}
               <div className="mb-delivery-secondary-grid">
                 <button
                   type="button"
                   className="secondary-action"
+                  disabled={emailDisabled} title={emailDisabled ? "请先复核本版成品并定稿" : undefined}
                   onClick={onOpenEmailDelivery}
                 >
                   发送成品至邮箱

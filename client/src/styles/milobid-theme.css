@@ -7285,7 +7285,7 @@
 
 .mb-foundation-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -8325,4 +8325,84 @@
 
 .mb-scoring-rules summary {
   cursor: pointer;
+}
+
+/* 技术标前两步与编制方案共用的核对表单 */
+.mb-requirements, .mb-risk-item, .mb-checklist {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--yb-border);
+  border-radius: var(--yb-radius-lg);
+  background-color: var(--yb-surface);
+  color: var(--yb-text);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.mb-requirements { grid-template-columns: minmax(0, 1fr); }
+.mb-requirements p, .mb-checklist p { margin: 0; color: var(--yb-text-soft); }
+.mb-risk-item { background-color: var(--yb-surface-subtle); padding: 12px; }
+.mb-review-line, .mb-review-tabs, .mb-review-alert {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.mb-review-line { color: var(--yb-text-soft); }
+.mb-review-line > :is(.app-field, .app-select, .app-input, input) { flex: 1 1 140px; min-width: 0; max-width: 100%; }
+.mb-review-line > label, .mb-checklist label { display: flex; align-items: center; gap: 8px; }
+.mb-review-tabs { border-bottom: 1px solid var(--yb-border); gap: 6px; }
+.mb-review-tabs button {
+  padding: 8px 14px;
+  background-color: transparent;
+  border: 0;
+  color: var(--yb-text-soft);
+  border-bottom: 2px solid transparent;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mb-review-tabs button:hover, .mb-review-tabs button[aria-pressed=true] {
+  border-color: var(--yb-primary);
+  color: var(--yb-primary);
+}
+.mb-review-tabs button:focus-visible { box-shadow: var(--yb-focus-ring); }
+.mb-review-alert {
+  padding: 10px 14px;
+  background-color: var(--yb-warning-soft, var(--yb-surface-subtle));
+  color: var(--yb-warning);
+  border-radius: var(--yb-control-radius);
+}
+.mb-review-footer { justify-content: space-between; }
+.mb-analysis-details { padding: 12px 0; min-width: 0; }
+.mb-analysis-details summary, .mb-requirements summary, .mb-checklist summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--yb-primary);
+  padding-block: 6px;
+}
+.mb-analysis-details[open] > .bid-analysis-workspace { margin-top: 12px; min-height: 340px; max-height: 640px; }
+.mb-requirements pre, .mb-checklist pre {
+  padding: 12px;
+  border-radius: var(--yb-control-radius);
+  background-color: var(--yb-surface-subtle);
+  max-height: 300px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.mb-requirements .mb-scoring-matrix-card { margin: 0; min-width: 0; }
+.mb-checklist { margin-bottom: 16px; }
+.mb-checklist details { min-width: 0; overflow-wrap: anywhere; }
+.mb-checklist label { margin-block: 8px; }
+.mb-checklist label .yb-switch { flex-shrink: 0; }
+
+.mb-drawer-body .generation-settings-shell { grid-template-rows: minmax(0, 1fr); grid-template-columns: 152px minmax(0, 1fr); }
+.mb-drawer-body .generation-settings-stack > details { margin-top: 16px; }
+.mb-drawer-body .generation-settings-stack > details > summary { cursor: pointer; color: var(--yb-primary); padding-block: 10px; }
+.mb-requirements .mb-scoring-matrix-card td:last-child button { white-space: nowrap; padding-inline: 5px; }
+@media (max-width: 760px) {
+  .mb-drawer-body .generation-settings-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .mb-drawer-body .generation-settings-rail { flex-direction: row; overflow-x: auto; }
 }

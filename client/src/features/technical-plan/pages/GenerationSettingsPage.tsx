@@ -19,6 +19,9 @@ import threeImagesLayoutExampleUrl from '../../../../assets/generate_img_example
 import fourImagesLayoutExampleUrl from '../../../../assets/generate_img_example/layout-four-images.webp';
 
 interface GenerationSettingsPageProps {
+  schemeControls?: React.ReactNode;
+  pageCap?: number;
+  technical?: boolean;
   activeTab: GenerationSettingsTab;
   onActiveTabChange: (tab: GenerationSettingsTab) => void;
   originalPlanFile: TechnicalPlanOriginalPlanFile | null;
@@ -257,7 +260,7 @@ function normalizeGlobalFactsMode(value: GlobalFactsMode | undefined): GlobalFac
 
 // 汇总生成前配置，并管理已有方案与参考知识库。
 function GenerationSettingsPage({
-  activeTab,
+  activeTab, schemeControls, pageCap, technical,
   onActiveTabChange,
   originalPlanFile,
   outlineMode,
@@ -364,7 +367,6 @@ function GenerationSettingsPage({
     appearance: Boolean(exportTemplateId),
   };
 
-  const configuredTabCount = tabs.filter((tab) => tabConfigured[tab.id]).length;
 
   const outlineModeImpact = outlineModeImpacts[outlineMode];
 
@@ -870,14 +872,6 @@ function GenerationSettingsPage({
   return (
     <div className="plan-step-body generation-settings-page">
       <section className="generation-settings-shell">
-        <header className="bid-analysis-command-bar generation-settings-command-bar">
-          <div>
-            <span className="section-kicker">STEP 02</span>
-            <strong>生成设置</strong>
-            <p>{generationConfigLocked ? '正文任务已开始，生成设置已锁定，仅可修改导出模板及模板样式范围。' : '配置修改后自动保存，正文任务开始后将锁定生成设置。'}</p>
-          </div>
-        </header>
-
         <div className="generation-settings-layout">
         <nav className="generation-settings-rail" role="tablist" aria-label="生成设置分类" aria-orientation="vertical">
           {tabs.map((tab, index) => {
@@ -902,17 +896,10 @@ function GenerationSettingsPage({
             );
           })}
 
-          {/* 完成度：7 项里配了几项，让用户知道还剩多少 */}
-          <div className="generation-settings-rail-progress">
-            <strong>{configuredTabCount} / {tabs.length} 已配置</strong>
-            <div className="rail-progress-bar">
-              <span style={{ width: `${(configuredTabCount / tabs.length) * 100}%` }} />
-            </div>
-          </div>
         </nav>
 
         <fieldset
-          disabled={generationConfigLocked && activeTab !== 'appearance'}
+          disabled={generationConfigLocked && activeTab !== 'appearance' && activeTab !== 'content'}
           style={{ border: 0, margin: 0, minWidth: 0 }}
           className="bid-analysis-workspace generation-settings-panel"
           id="generation-settings-panel"
@@ -920,9 +907,11 @@ function GenerationSettingsPage({
           role="tabpanel"
         >
           {activeTab === 'content' ? (
-            <fieldset className="generation-settings-option-grid" disabled={outlineModeBusy}>
+            <div className="generation-settings-stack">{schemeControls}
+            <details open={outlineMode !== 'standalone-technical'}><summary>分册方式 · {outlineModeSummaryLabels[outlineMode]}</summary>
+            <fieldset className="generation-settings-option-grid" disabled={outlineModeBusy || outlineConfigLocked}>
               <legend className="sr-only">选择投标文件生成范围</legend>
-              {documentOptions.map((option, index) => (
+              {documentOptions.filter(opt => !technical || opt.value !== 'standalone-business' || outlineMode === 'standalone-business').map((option, index) => (
                 <label
                   className={`generation-settings-option${outlineMode === option.value ? ' is-selected' : ''}`}
                   key={option.value}
@@ -969,7 +958,7 @@ function GenerationSettingsPage({
                   </li>
                 </ul>
               </div>
-            </fieldset>
+            </fieldset></details></div>
           ) : activeTab === 'existing-plan' ? (
             <div className="generation-settings-stack">
               <UploadRow
@@ -1034,11 +1023,11 @@ function GenerationSettingsPage({
             <section className="outline-word-control-section generation-settings-length-section">
               <div className="content-generation-config-row">
                 <span>
-                  <strong>全文字数/页数预设</strong>
-                  <small>在目录生成阶段，就要预设好全文生成的字数，默认0表示不控制</small>
+                  <strong>专业字数控制</strong>
+                  <small>{pageCap ? '已按招标页数上限控制，请在方案目标中调整目标页数。' : '手动设置字数将替代目标页数。已生成大纲需重新生成后生效。'}</small>
                 </span>
               </div>
-              <div className="outline-word-control-options">
+              <fieldset disabled={!!pageCap} className="outline-word-control-options">
                 <div className="outline-word-control-grid">
                   <label>
                     <span>最少字数（万）</span>
@@ -1089,7 +1078,7 @@ function GenerationSettingsPage({
                     {estimatedPages === null ? '请先设置总字数范围' : '页数和排版有关，无法精确预估'}
                   </div>
                 </div>
-              </div>
+              </fieldset>
               <div className="content-generation-config-group generation-settings-table-requirement">
                 <label className="content-generation-config-row">
                   <span>

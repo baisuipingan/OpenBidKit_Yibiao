@@ -18,19 +18,20 @@ import (
 )
 
 type ProjectFoundation struct {
-	Facts                     string `json:"facts"`
-	Revision                  string `json:"revision"`
-	ConfirmedRevision         string `json:"confirmedRevision"`
-	ConfirmedAt               string `json:"confirmedAt"`
-	SectionID                 string `json:"sectionId"`
-	SectionTitle              string `json:"sectionTitle"`
-	HasMaterials              bool   `json:"hasMaterials"`
-	ScopeReady                bool   `json:"scopeReady"`
-	AnalysisReady             bool   `json:"analysisReady"`
-	AnalysisRevision          string `json:"analysisRevision"`
-	AnalysisConfirmed         bool   `json:"analysisConfirmed"`
-	ReviewRequired            bool   `json:"reviewRequired"`
-	MaterialsUpdatedForDrafts bool   `json:"materialsUpdatedForDrafts"`
+	Rules                     *CompilationRules `json:"rules,omitempty"`
+	Facts                     string            `json:"facts"`
+	Revision                  string            `json:"revision"`
+	ConfirmedRevision         string            `json:"confirmedRevision"`
+	ConfirmedAt               string            `json:"confirmedAt"`
+	SectionID                 string            `json:"sectionId"`
+	SectionTitle              string            `json:"sectionTitle"`
+	HasMaterials              bool              `json:"hasMaterials"`
+	ScopeReady                bool              `json:"scopeReady"`
+	AnalysisReady             bool              `json:"analysisReady"`
+	AnalysisRevision          string            `json:"analysisRevision"`
+	AnalysisConfirmed         bool              `json:"analysisConfirmed"`
+	ReviewRequired            bool              `json:"reviewRequired"`
+	MaterialsUpdatedForDrafts bool              `json:"materialsUpdatedForDrafts"`
 
 	analysisConfirmedRevision string
 	MissingAnalysis           []string `json:"missingAnalysis"`
@@ -82,7 +83,7 @@ func (st *PlanState) ConfirmedBidRequirements() string {
 	if st.TechnicalScoring != nil && st.TechnicalScoring.Rules != "" {
 		fmt.Fprintf(&result, "\n## 技术评分扣分与归零规则\n\n%s\n", st.TechnicalScoring.Rules)
 	}
-	return result.String()
+	return result.String() + st.CompilationInstructions()
 }
 
 var foundationAnalysis = []string{
@@ -130,6 +131,10 @@ func readProjectFoundation(meta store.TechnicalPlanMetum, cfg store.TechnicalPla
 	}
 	bySection, _ := extra["projectFoundation"].(map[string]any)
 	saved, _ := bySection[f.sectionKey()].(map[string]any)
+	if val := saved["rules"]; val != nil {
+		raw, _ := json.Marshal(val)
+		_ = json.Unmarshal(raw, &f.Rules)
+	}
 	f.Facts, _ = saved["facts"].(string)
 	f.ConfirmedRevision, _ = saved["confirmedRevision"].(string)
 	f.ConfirmedAt, _ = saved["confirmedAt"].(string)
@@ -178,6 +183,9 @@ func (f *ProjectFoundation) refreshRevision(meta store.TechnicalPlanMetum, extra
 	}
 	analysis, _ := json.Marshal(basis)
 	f.AnalysisRevision = storage.HashBytes(analysis)
+	if f.Rules != nil {
+		basis = append(basis, f.Rules)
+	}
 	input, _ := json.Marshal(append(basis, f.Facts))
 	f.Revision = storage.HashBytes(input)
 	// A previously confirmed foundation already includes a review of the same analysis.
@@ -220,14 +228,21 @@ WHERE project_id = $1 AND tenant_id = $2`, scope.ProjectID, scope.TenantID, raw)
 }
 
 func (s *TechnicalPlanService) SaveProjectFoundation(ctx context.Context, tenantID, projectID, revision, facts string, confirm bool) error {
-	return s.saveProjectFoundation(ctx, tenantID, projectID, revision, facts, confirm, false)
+	return s.saveProjectFoundation(ctx, tenantID, projectID, revision, facts, confirm, false, nil)
 }
 
 func (s *TechnicalPlanService) ConfirmProjectAnalysis(ctx context.Context, tenantID, projectID, revision string) error {
-	return s.saveProjectFoundation(ctx, tenantID, projectID, revision, "", false, true)
+	return s.saveProjectFoundation(ctx, tenantID, projectID, revision, "", false, true, nil)
 }
 
-func (s *TechnicalPlanService) saveProjectFoundation(ctx context.Context, tenantID, projectID, revision, facts string, confirm, confirmAnalysis bool) error {
+func (s *TechnicalPlanService) ConfirmCompilation(ctx context.Context, tenantID, projectID, revision, facts string, rules *CompilationRules) error {
+	if err := rules.validate(); err != nil {
+		return err
+	}
+	return s.saveProjectFoundation(ctx, tenantID, projectID, revision, facts, true, true, rules)
+}
+
+func (s *TechnicalPlanService) saveProjectFoundation(ctx context.Context, tenantID, projectID, revision, facts string, confirm, confirmAnalysis bool, rules *CompilationRules) error {
 	facts = strings.TrimSpace(facts)
 	if utf8.RuneCountInString(facts) > 30000 {
 		return httpx.BadRequest("工程事实底账最多支持 30000 字")
@@ -246,7 +261,7 @@ func (s *TechnicalPlanService) saveProjectFoundation(ctx context.Context, tenant
 		files := parseTenderFiles(meta.TenderFiles, meta)
 		f := readProjectFoundation(meta, cfg, extra, files)
 		expected := f.Revision
-		if confirmAnalysis {
+		if confirmAnalysis && !confirm {
 			expected = f.AnalysisRevision
 		}
 		if revision != expected {
@@ -285,7 +300,10 @@ func (s *TechnicalPlanService) saveProjectFoundation(ctx context.Context, tenant
 		if confirmAnalysis || f.AnalysisConfirmed {
 			f.analysisConfirmedRevision = f.AnalysisRevision
 		}
-		if !confirmAnalysis {
+		if rules != nil {
+			f.Rules = rules
+		}
+		if !confirmAnalysis || confirm {
 			f.Facts = facts
 		}
 		if confirm {
@@ -297,7 +315,8 @@ func (s *TechnicalPlanService) saveProjectFoundation(ctx context.Context, tenant
 		if bySection == nil {
 			bySection = map[string]any{}
 		}
-		bySection[f.sectionKey()] = map[string]string{
+		bySection[f.sectionKey()] = map[string]any{
+			"rules": f.Rules,
 			"facts": f.Facts, "confirmedRevision": f.ConfirmedRevision, "confirmedAt": f.ConfirmedAt,
 			"analysisConfirmedRevision": f.analysisConfirmedRevision,
 		}
@@ -347,8 +366,21 @@ func (f ProjectFoundation) Reference() FoundationReference {
 	return FoundationReference{Revision: f.Revision, SectionID: f.SectionID, SectionTitle: f.SectionTitle}
 }
 
+func (st *PlanState) ValidateCurrentDraft() error {
+	if err := st.ValidateDocumentFoundation(); err != nil {
+		return err
+	}
+	if st.DocumentType == "technical_plan" && st.DocumentFoundation.Revision != "" && st.DocumentFoundation.Revision != st.ProjectFoundation.Revision {
+		return httpx.Conflict("FOUNDATION_CHANGED", "请先复核已有大纲和正文，再按最新要求继续生成")
+	}
+	return nil
+}
+
 func (st *PlanState) ValidateDocumentFoundation() error {
-	if !st.DocumentFoundation.Matches(st.ProjectFoundation) {
+	if err := st.CheckDuration(st.SchemeReview.Duration); err != nil {
+		return err
+	}
+	if !st.SameLot() {
 		return httpx.Conflict("DOCUMENT_SCOPE_CHANGED", "当前方案属于另一标段，请先在项目看板切回该标段")
 	}
 	if st.DocumentFoundation.Revision != "" && !st.ProjectFoundation.Ready() {
