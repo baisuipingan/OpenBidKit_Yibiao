@@ -1,8 +1,8 @@
 using System.Text.RegularExpressions;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>
 /// 文本内容：英文标点、多余空格、制表符、软回车、特殊字符。

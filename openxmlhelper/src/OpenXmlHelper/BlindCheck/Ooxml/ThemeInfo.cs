@@ -1,6 +1,6 @@
 using DocumentFormat.OpenXml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
 /// <summary>
 /// theme1.xml 的字体方案与配色方案。docDefaults 通常只写 eastAsiaTheme="minorEastAsia"，

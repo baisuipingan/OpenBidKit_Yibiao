@@ -1,7 +1,7 @@
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>
 /// 段落格式：对齐、行距、首行缩进、段前段后、段前分页。表格段落不查（表格另有配置）；

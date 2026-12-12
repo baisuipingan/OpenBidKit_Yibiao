@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using DocumentFormat.OpenXml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Model;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Model;
 
 /// <summary>
 /// 按文件头识别图片格式与尺寸，并提取暗标关心的两类隐藏信息：

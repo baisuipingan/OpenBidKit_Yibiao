@@ -35,7 +35,7 @@ export default function OfficialInvoiceAction({ order, isEmailAccount }: { isEma
     pending.current = true;
     setBusy(true);
     try {
-      const saved = await window.yibiao.officialAccount.getInvoiceInfo();
+      const saved = await window.milobid.officialAccount.getInvoiceInfo();
       if (!active.current) return;
       if (!saved.buyer.trim() || !saved.email.trim() || (saved.titleType === 'enterprise' && !saved.taxNumber.trim())) {
         showToast('请先在“开票信息”中填写完整的开票信息', 'info');
@@ -45,7 +45,7 @@ export default function OfficialInvoiceAction({ order, isEmailAccount }: { isEma
         showToast('开票信息格式不正确，请先在“开票信息”中检查购买方、公司税号和邮箱', 'error');
         return;
       }
-      const application = await window.yibiao.officialAccount.getInvoiceApplication(order.orderNo);
+      const application = await window.milobid.officialAccount.getInvoiceApplication(order.orderNo);
       if (!active.current) return;
       if (application?.status === 'PENDING') {
         showToast('该订单的开票申请正在处理，请耐心等待', 'info');
@@ -79,7 +79,7 @@ export default function OfficialInvoiceAction({ order, isEmailAccount }: { isEma
     setBusy(true);
     setSubmitError('');
     try {
-      await window.yibiao.officialAccount.createInvoiceApplication({
+      await window.milobid.officialAccount.createInvoiceApplication({
         orderNo: order.orderNo,
         titleType: info.titleType === 'enterprise' ? 'ENTERPRISE' : 'PERSONAL',
         invoiceTitle: info.buyer.trim(),

@@ -88,7 +88,7 @@
 
 .donation-amount-option:has(input:focus-visible),
 .official-recharge-product:has(input:focus-visible) {
-  outline: 3px solid rgba(33, 116, 253, 0.2);
+  outline: 3px solid rgba(79, 70, 229, 0.2);
   outline-offset: 2px;
 }
 

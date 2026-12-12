@@ -19,14 +19,6 @@ export function isMissingBidAnalysisResult(task: BidAnalysisTaskDefinition | und
   return task?.output === 'markdown' && String(content || '').trim() === BID_ANALYSIS_MISSING_RESULT;
 }
 
-// 按解析协议识别整项缺失或仅技术评分项缺失；与 Main 的同名判断保持一致。
-export function isMissingTechnicalScoreItems(content: string | undefined) {
-  const text = String(content || '').trim();
-  if (text === BID_ANALYSIS_MISSING_RESULT) return true;
-  const section = text.match(/^##[\t ]+技术评分项[\t ]*\r?\n([\s\S]*?)(?=^#{1,2}[\t ]|$(?![\s\S]))/m);
-  return section?.[1].trim() === '没有提及';
-}
-
 function jsonTask(title: string, goals: string, outputJson: string) {
   return `任务：${title}
 
@@ -68,30 +60,12 @@ export const bidAnalysisTasks: BidAnalysisTaskDefinition[] = [
   },
   {
     id: 'techRequirements',
-    label: '技术评分要求',
-    description: '提取技术评分项、权重分值、评分标准和原文位置。',
+    label: '技术需求',
+    description: '提取技术规格、工程要求、验收条件和关键指标。',
     required: false,
     requiredIn: ['response-file', 'standalone-technical'],
     output: 'markdown',
-    buildTaskPrompt: () => `任务：提取技术评分要求。
-
-目标定位：
-1. 重点识别与“技术评分”“评标方法”“评分标准”“技术参数”“技术要求”“技术方案”“技术部分”“评审要素”相关的章节。
-2. 不要提取商务、价格、资质等与技术类评分项无关的条目。
-
-每一项按以下结构输出，信息缺失时标注“没有提及”：
-【评分项名称】：<原文描述，保留专业术语>
-【权重/分值】：<具体分值或占比>
-【评分标准】：<详细规则>
-【数据来源】：<章节、条款、页码或表格位置>
-
-处理规则：
-1. 若没有明确“技术评分表”，根据上下文判断技术评分相关内容。
-2. 若评分项以表格形式呈现，按行提取，并标注“[表格数据]”。
-3. 若存在二级评分项，用缩进或编号体现层级关系。
-4. 单位尽量统一为“分”或“%”，必要时注明原文单位。
-
-直接返回提取结果，除此之外不输出任何其他内容。`,
+    buildTaskPrompt: () => '提取招标文件中的技术规格、功能要求、性能指标和验收条件，保留关键数值与条款号。',
   },
   {
     id: 'projectInfo',
@@ -274,30 +248,12 @@ export const bidAnalysisTasks: BidAnalysisTaskDefinition[] = [
   },
   {
     id: 'businessScoring',
-    label: '商务评分要求',
-    description: '提取技术评分以外的评分项、分值、评分标准和原文位置。',
+    label: '评分标准',
+    description: '按技术、商务和价格整理评标标准，保留原文分值、评分细则和出处。',
     required: false,
-    requiredIn: ['response-file', 'standalone-business'],
+    requiredIn: ['response-file', 'standalone-technical', 'standalone-business'],
     output: 'markdown',
-    buildTaskPrompt: () => `任务：提取技术评分以外的评分信息（商务、资信、业绩、服务承诺、价格等），并按语义区分“商务评分项”和“商务评分要求”。
-
-分类原则：
-1. 商务评分项：评分表中技术评分以外的每一个具体评分项，例如价格、业绩、资质证书、人员资格、服务承诺、商务条款偏离等。
-2. 商务评分要求：约束上述评分的通用规则或说明，例如证明材料要求、扣分或判定口径、计分方法、表后说明等。
-3. 技术评分项和只适用于技术评分的规则不在本项提取。
-
-每一项按以下结构输出，信息缺失时标注“没有提及”：
-## 商务评分项
-【评分项名称】：<原文描述>
-【权重/分值】：<具体分值或占比>
-【评分标准】：<详细规则>
-【数据来源】：<章节、条款、页码或表格位置>
-
-## 商务评分要求
-【评分要求名称】：<要求或规则名称>
-【适用范围】：<适用于哪些评分项或评审环节>
-【要求/判定口径】：<具体要求、解释、扣分或判定规则>
-【数据来源】：<章节、条款、页码或表格位置>`,
+    buildTaskPrompt: () => '从当前标段的评标办法提取技术、商务和价格评分，保留原文分值、细则和条款位置。',
   },
   {
     id: 'discardedBids',

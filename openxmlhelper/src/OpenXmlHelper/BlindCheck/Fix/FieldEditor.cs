@@ -1,9 +1,9 @@
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 /// <summary>一个域：简单域是 w:fldSimple；复杂域由 begin / separate / end 三个 fldChar 和中间的文本块组成。</summary>
 sealed class FieldInstance

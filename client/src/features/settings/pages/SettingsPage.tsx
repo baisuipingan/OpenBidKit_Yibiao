@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import jevDefaults from '../../../../electron/shared/jevDefaults.json';
+import type { KeyboardEvent } from 'react';
 import { trackConfigUsage } from '../../../shared/analytics/analytics';
-import { AppDialog, AppSwitch, DetailHelpLink, FloatingToolbar, InlineSpinner, InputWithAction, useAutoAnswer, useToast } from '../../../shared/ui';
+import { isDemoAuthBypass, logoutWeb } from '../../../shared/bridge/web';
+import WebSourceLink from '../../../shared/ui/WebSourceLink';
+import { AppDialog, AppSelect, AppSwitch, DetailHelpLink, FloatingToolbar, InlineSpinner, InputWithAction, OfflineLicenseActivationDialog, useAutoAnswer, useToast } from '../../../shared/ui';
 import { showUpdateReadyToast } from '../../../shared/updateToast';
 import type { FloatingToolbarGroup } from '../../../shared/ui';
-import type { AgentSelfCheckResult, AgentSelfCheckStepStatus, AiRequestMode, ClientConfig, ComponentsConfig, FileParserProvider, ImageModelConfig, ImageModelProfiles, ImageModelProvider, ImageModelRatio, ImageModelSize, ImageModelStatus, TextModelConfig, TextModelProfiles, TextModelProvider, UpdateChannel } from '../../../shared/types';
+import type { AgentSelfCheckResult, AgentSelfCheckStepStatus, AiRequestMode, ClientConfig, ComponentsConfig, FileParserProvider, ImageModelConfig, ImageModelProfiles, ImageModelProvider, ImageModelRatio, ImageModelSize, ImageModelStatus, LicenseRuntimeStatus, ModelPreset, TextModelConfig, TextModelProfiles, TextModelProvider, UpdateChannel } from '../../../shared/types';
 import type { SettingsPageRequest, SettingsPageState, SettingsTab } from '../types';
-import ChangelogDialog from '../../changelog/components/ChangelogDialog';
-import { useChangelogUnread } from '../../changelog/hooks/useChangelogUnread';
-import OfficialApiPanel from '../components/OfficialApiPanel';
-import type { OfficialApiTab } from '../components/OfficialApiPanel';
+import WebChangelogDialog from '../../changelog/WebChangelogDialog';
+import CommercialOperationsPanel from '../components/CommercialOperationsPanel';
+import OfficialAccountControls from '../components/OfficialAccountControls';
+import OfficialInvoicePanel from '../components/OfficialInvoicePanel';
+import OfficialOrdersPanel from '../components/OfficialOrdersPanel';
+import OfficialTransactionsPanel from '../components/OfficialTransactionsPanel';
 import StorageSpaceDialog from '../components/StorageSpaceDialog';
 
 type UpdateStatus = 'idle' | 'checking' | 'downloading' | 'downloaded' | 'error' | 'disabled';
@@ -21,6 +25,7 @@ const settingsTabs: Array<{ id: SettingsTab; label: string }> = [
   { id: 'image-model', label: '生图模型' },
   { id: 'components', label: '组件设置' },
   { id: 'agent', label: '智能体配置' },
+  { id: 'service-orders', label: '服务工单' },
   { id: 'about', label: '关于' },
 ];
 
@@ -54,13 +59,31 @@ function normalizeUpdateChannel(value?: string): UpdateChannel {
   return 'atomgit';
 }
 
+function getLicenseSourceLabel(status: LicenseRuntimeStatus | null) {
+  if (!status) return '读取中';
+  return status.sourceTrusted ? '官方发行版' : '不可信的客户端来源';
+}
+
+const MILOROUTER_BASE_URL = 'https://milorouter.com/v1';
+const CONFIGURED_API_KEY_PLACEHOLDER = '__CONFIGURED__';
+
 const textModelProviders: Array<{ value: TextModelProvider; label: string }> = [
+  { value: 'official', label: 'milobid 官方 API' },
   { value: 'milorouter', label: 'MiloRouter中转站' },
-  { value: 'volcengine', label: '火山方舟' },
-  { value: 'deepseek', label: 'DeepSeek' },
-  { value: 'agnes', label: 'Agnes AI' },
   { value: 'custom', label: '自定义' },
 ];
+
+const presetProviderOptions: Array<{ value: 'milorouter' | 'custom'; label: string }> = [
+  { value: 'milorouter', label: 'MiloRouter中转站' },
+  { value: 'custom', label: '自定义' },
+];
+
+const officialApiTabs = [
+  { id: 'statement', label: '声明' },
+  { id: 'orders', label: '订单' },
+  { id: 'transactions', label: '流水' },
+  { id: 'invoice', label: '开票信息' },
+] as const;
 
 const aiRequestModeOptions: Array<{ value: AiRequestMode; label: string }> = [
   { value: 'normal', label: '普通请求' },
@@ -73,7 +96,7 @@ const DEFAULT_TEXT_CONCURRENCY_LIMIT = 10;
 const DEFAULT_TEXT_TEMPERATURE = 0.7;
 
 const textProviderDefaults: Record<TextModelProvider, TextModelConfig> = {
-  official: { api_key: '', base_url: '', model_name: 'TEXT_GENERATION', multimodal_enabled: true, reasoning_effort: '', context_length_limit: 258000, output_token_limit: 128000, concurrency_limit: 50, temperature_enabled: false, temperature: DEFAULT_TEXT_TEMPERATURE, request_mode: 'stream' },
+  official: { api_key: '', base_url: 'https://v3.yibiao.pro/qhp-ai/anonymous/openai/v1', model_name: 'TEXT_GENERATION', multimodal_enabled: true, reasoning_effort: '', context_length_limit: 258000, output_token_limit: 128000, concurrency_limit: 50, temperature_enabled: false, temperature: DEFAULT_TEXT_TEMPERATURE, request_mode: 'stream' },
   jinlong: { api_key: '', base_url: 'https://jlaudeapi.com/v1', model_name: 'gpt-3.5-turbo', multimodal_enabled: false, reasoning_effort: '', context_length_limit: DEFAULT_TEXT_CONTEXT_LENGTH_LIMIT, output_token_limit: DEFAULT_TEXT_OUTPUT_TOKEN_LIMIT, concurrency_limit: DEFAULT_TEXT_CONCURRENCY_LIMIT, temperature_enabled: false, temperature: DEFAULT_TEXT_TEMPERATURE, request_mode: 'stream' },
   milorouter: { api_key: '', base_url: 'https://milorouter.com/v1', model_name: 'deepseek-v4.1-flash', multimodal_enabled: true, reasoning_effort: 'high', context_length_limit: 1048576, output_token_limit: 393216, concurrency_limit: DEFAULT_TEXT_CONCURRENCY_LIMIT, temperature_enabled: false, temperature: DEFAULT_TEXT_TEMPERATURE, request_mode: 'stream' },
   volcengine: { api_key: '', base_url: 'https://ark.cn-beijing.volces.com/api/v3', model_name: '', multimodal_enabled: false, reasoning_effort: '', context_length_limit: DEFAULT_TEXT_CONTEXT_LENGTH_LIMIT, output_token_limit: DEFAULT_TEXT_OUTPUT_TOKEN_LIMIT, concurrency_limit: DEFAULT_TEXT_CONCURRENCY_LIMIT, temperature_enabled: false, temperature: DEFAULT_TEXT_TEMPERATURE, request_mode: 'stream' },
@@ -86,7 +109,7 @@ const textProviderDefaults: Record<TextModelProvider, TextModelConfig> = {
 async function persistSettingsConfig(config: ClientConfig) {
   const { api_key, ...fields } = config;
   const { api_key: officialApiKey, ...official } = config.text_model_profiles.official;
-  return window.yibiao.config.save({
+  return window.milobid.config.save({
     ...fields,
     ...(config.text_model_provider === 'official' ? {} : { api_key }),
     text_model_profiles: { ...config.text_model_profiles, official },
@@ -161,10 +184,9 @@ function parseTextTemperatureInput(value: string): number {
 
 function normalizeTextModelProfile(provider: TextModelProvider, profile?: Partial<TextModelConfig>): TextModelConfig {
   const defaults = textProviderDefaults[provider];
-  const baseUrl = provider === 'custom' ? profile?.base_url ?? defaults.base_url : defaults.base_url;
   return {
     api_key: profile?.api_key ?? defaults.api_key,
-    base_url: baseUrl,
+    base_url: profile?.base_url ?? defaults.base_url,
     model_name: profile?.model_name ?? defaults.model_name,
     multimodal_enabled: profile?.multimodal_enabled ?? defaults.multimodal_enabled,
     reasoning_effort: profile?.reasoning_effort?.trim() ?? defaults.reasoning_effort,
@@ -180,9 +202,9 @@ function normalizeTextModelProfile(provider: TextModelProvider, profile?: Partia
 function normalizeTextModelProfiles(
   profiles?: Partial<Record<TextModelProvider, TextModelConfig>>,
 ): TextModelProfiles {
-  return textModelProviders.reduce((normalizedProfiles, provider) => ({
+  return (Object.keys(textProviderDefaults) as TextModelProvider[]).reduce((normalizedProfiles, provider) => ({
     ...normalizedProfiles,
-    [provider.value]: normalizeTextModelProfile(provider.value, profiles?.[provider.value]),
+    [provider]: normalizeTextModelProfile(provider, profiles?.[provider]),
   }), {} as TextModelProfiles);
 }
 
@@ -190,7 +212,7 @@ function textProfileFromState(textModel: SettingsPageState['textModel']): TextMo
   const defaults = textProviderDefaults[textModel.provider];
   return {
     api_key: textModel.api_key,
-    base_url: textModel.provider === 'custom' ? textModel.base_url : defaults.base_url,
+    base_url: textModel.base_url,
     model_name: textModel.model_name,
     multimodal_enabled: textModel.multimodal_enabled,
     reasoning_effort: textModel.reasoning_effort.trim(),
@@ -204,7 +226,9 @@ function textProfileFromState(textModel: SettingsPageState['textModel']): TextMo
 }
 
 const imageProviders: Array<{ value: ImageModelProvider; label: string }> = [
-  { value: 'milorouter', label: 'MiloRouter中转站' },
+  { value: 'official', label: 'milobid 官方 API' },
+  { value: 'jinlong', label: '金龙中转站【推荐】' },
+  { value: 'milorouter', label: 'MiloRouter 中转站' },
   { value: 'volcengine', label: '火山方舟' },
   { value: 'google-ai-studio', label: 'Google AI Studio' },
   { value: 'agnes', label: 'Agnes AI' },
@@ -279,27 +303,13 @@ function normalizeImageSize(provider: ImageModelProvider, value?: string): Image
 const imageProviderDefaults: ImageModelProfiles = {
   official: {
     provider: 'official',
-    base_url: textProviderDefaults.official.base_url,
+    base_url: 'https://v3.yibiao.pro/qhp-ai/anonymous/openai/v1',
     api_key: '',
     model_name: 'IMAGE_GENERATION',
     image_size: '1024x1024',
     request_mode: 'stream',
     concurrency_limit: 50,
     status: 'untested',
-    tested_at: '',
-    last_error: '',
-  },
-  milorouter: {
-    provider: 'milorouter',
-    base_url: 'https://milorouter.com/v1',
-    api_key: '',
-    model_name: 'gpt-image-2',
-    image_size: '1024x1024',
-    request_mode: 'normal',
-    concurrency_limit: DEFAULT_IMAGE_CONCURRENCY_LIMIT,
-    status: 'untested',
-    tested_at: '',
-    last_error: '',
   },
   jinlong: {
     provider: 'jinlong',
@@ -313,13 +323,23 @@ const imageProviderDefaults: ImageModelProfiles = {
     tested_at: '',
     last_error: '',
   },
+  milorouter: {
+    provider: 'milorouter',
+    base_url: 'https://milorouter.com/v1',
+    api_key: '',
+    model_name: 'gpt-image-2',
+    image_size: '1024x1024',
+    request_mode: 'normal',
+    concurrency_limit: DEFAULT_IMAGE_CONCURRENCY_LIMIT,
+    status: 'untested',
+  },
   volcengine: {
     provider: 'volcengine',
     base_url: 'https://ark.cn-beijing.volces.com/api/v3',
     api_key: '',
     model_name: '',
     image_size: '1024x1024',
-    image_watermark: false,
+    image_watermark: true,
     request_mode: 'stream',
     concurrency_limit: DEFAULT_IMAGE_CONCURRENCY_LIMIT,
     status: 'untested',
@@ -380,8 +400,8 @@ const imageProviderDefaults: ImageModelProfiles = {
 
 const imageProviderApiKeyUrls: Record<ImageModelProvider, string> = {
   official: '',
-  jinlong: 'https://s.markup.com.cn/jl',
   milorouter: '',
+  jinlong: 'https://s.markup.com.cn/jl',
   volcengine: 'https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey',
   'google-ai-studio': 'https://aistudio.google.com/api-keys',
   agnes: 'https://platform.agnes-ai.com/settings/apiKeys',
@@ -390,9 +410,9 @@ const imageProviderApiKeyUrls: Record<ImageModelProvider, string> = {
 };
 
 const imageProviderLabels: Record<ImageModelProvider, string> = {
-  official: '标书工作台官方API',
+  official: 'milobid 官方 API',
+  milorouter: 'MiloRouter 中转站',
   jinlong: '金龙中转站',
-  milorouter: 'MiloRouter中转站',
   volcengine: '火山方舟',
   'google-ai-studio': 'Google AI Studio',
   agnes: 'Agnes AI',
@@ -401,17 +421,19 @@ const imageProviderLabels: Record<ImageModelProvider, string> = {
 };
 
 function getImageBaseUrlDescription(provider: ImageModelProvider) {
-  if (provider === 'milorouter') return 'MiloRouter 中转站 OpenAI 兼容接口地址';
+  if (provider === 'official' || provider === 'milorouter') return imageProviderLabels[provider] + ' 生图接口地址';
   if (provider === 'jinlong') return '金龙中转站 OpenAI 兼容接口地址';
   if (provider === 'volcengine') return '火山方舟 OpenAI 兼容接口地址';
   if (provider === 'agnes') return 'Agnes AI OpenAI 兼容接口地址';
   if (provider === 'custom') return '填写兼容 OpenAI /images/generations 的接口地址';
-  if (provider === 'comfyui') return 'ComfyUI 服务地址，例如 http://127.0.0.1:8188 或局域网地址';
+  if (provider === 'comfyui') return window.milobid?.platform === 'web'
+    ? '填写 Web 服务端可访问的 ComfyUI 地址'
+    : 'ComfyUI 服务地址，例如 http://127.0.0.1:8188 或局域网地址';
   return 'Google Gemini API REST 地址';
 }
 
 function getImageApiKeyDescription(provider: ImageModelProvider) {
-  if (provider === 'milorouter') return '用于调用 MiloRouter 中转站图片生成 API';
+  if (provider === 'official' || provider === 'milorouter') return '用于调用' + imageProviderLabels[provider] + '生图接口';
   if (provider === 'jinlong') return '用于调用金龙中转站图片生成 API';
   if (provider === 'volcengine') return '用于调用火山方舟图片生成 API';
   if (provider === 'agnes') return '用于调用 Agnes AI 图片生成 API';
@@ -421,17 +443,17 @@ function getImageApiKeyDescription(provider: ImageModelProvider) {
 }
 
 function getImageModelDescription(provider: ImageModelProvider) {
-  if (provider === 'milorouter') return '填写 MiloRouter 中转站已开通的生图模型名称';
+  if (provider === 'official' || provider === 'milorouter') return '填写已开通的生图模型名称';
   if (provider === 'jinlong') return '填写金龙中转站已开通的生图模型名称';
   if (provider === 'volcengine') return '填写火山方舟控制台中已开通的模型或推理接入点 ID';
   if (provider === 'agnes') return '填写 Agnes AI 已开通的生图模型名称';
   if (provider === 'custom') return '填写自定义接口支持的生图模型名称';
-  if (provider === 'comfyui') return '可选：粘贴 ComfyUI「Save (API Format)」导出的工作流 JSON；留空则自动复用服务器上最近成功运行的文生图工作流';
+  if (provider === 'comfyui') return '可选：粘贴 ComfyUI「Save (API Format)」导出的工作流 JSON；留空时尝试复用最近成功的文生图工作流，或使用服务器已安装的模型';
   return '选择或填写支持图片生成的 Gemini 模型';
 }
 
 function getImageModelPlaceholder(provider: ImageModelProvider) {
-  if (provider === 'milorouter') return '例如 gpt-image-2';
+  if (provider === 'official' || provider === 'milorouter') return imageProviderDefaults[provider].model_name;
   if (provider === 'jinlong') return '请输入已开通的生图模型名称';
   if (provider === 'volcengine') return '请输入已开通的模型或推理接入点 ID';
   if (provider === 'agnes') return '请输入 Agnes AI 生图模型名称';
@@ -441,32 +463,23 @@ function getImageModelPlaceholder(provider: ImageModelProvider) {
 }
 
 function createDefaultImageModelProfiles(): ImageModelProfiles {
-  return (Object.keys(imageProviderDefaults) as ImageModelProvider[]).reduce((profiles, provider) => ({
+  return imageProviders.reduce((profiles, provider) => ({
     ...profiles,
-    [provider]: { ...imageProviderDefaults[provider] },
+    [provider.value]: { ...imageProviderDefaults[provider.value] },
   }), {} as ImageModelProfiles);
 }
 
-// 固定官方生图运行参数，并保留档案中的测试结果。
 function normalizeImageModelProfile(provider: ImageModelProvider, profile?: Partial<ImageModelConfig>): ImageModelConfig {
   const defaults = imageProviderDefaults[provider];
-  if (provider === 'official') {
-    return {
-      ...defaults,
-      status: profile?.status ?? defaults.status,
-      tested_at: profile?.tested_at ?? defaults.tested_at,
-      last_error: profile?.last_error ?? defaults.last_error,
-    };
-  }
   const useProviderDefaultImageModel = provider === 'jinlong' && !String(profile?.model_name ?? '').trim();
   return {
     provider,
-    base_url: provider === 'custom' || provider === 'comfyui' ? profile?.base_url ?? defaults.base_url : defaults.base_url,
+    base_url: profile?.base_url ?? defaults.base_url,
     api_key: profile?.api_key ?? defaults.api_key,
     model_name: useProviderDefaultImageModel ? defaults.model_name : profile?.model_name ?? defaults.model_name,
     image_size: normalizeImageSize(provider, useProviderDefaultImageModel ? defaults.image_size : profile?.image_size ?? defaults.image_size),
     ...(provider === 'agnes' ? { image_ratio: profile?.image_ratio ?? defaults.image_ratio ?? '1:1' } : {}),
-    ...(provider === 'volcengine' ? { image_watermark: profile?.image_watermark ?? defaults.image_watermark } : {}),
+    ...(provider === 'volcengine' ? { image_watermark: profile?.image_watermark ?? defaults.image_watermark ?? true } : {}),
     request_mode: normalizeAiRequestMode(useProviderDefaultImageModel ? defaults.request_mode : profile?.request_mode ?? defaults.request_mode),
     concurrency_limit: normalizeImageConcurrencyLimit(profile?.concurrency_limit ?? defaults.concurrency_limit),
     comfyui_workflow: profile?.comfyui_workflow ?? defaults.comfyui_workflow ?? '',
@@ -490,6 +503,20 @@ function parseImageConcurrencyLimitInput(value: string): number | '' {
 const DEFAULT_COMPONENT_CONCURRENCY_LIMIT = 5;
 const MIN_COMPONENT_CONCURRENCY_LIMIT = 1;
 const MAX_COMPONENT_CONCURRENCY_LIMIT = 20;
+const jevDefaults = {
+  baseUrl: 'https://api.typesafe.ai/v1/systemone',
+  modelName: 'jev-latest',
+};
+const configuredJevKey = '__CONFIGURED__';
+
+function readJevConfig(components?: ComponentsConfig) {
+  return {
+    baseUrl: components?.jev_base_url ?? jevDefaults.baseUrl,
+    modelName: components?.jev_model_name ?? jevDefaults.modelName,
+    apiKey: components?.has_jev_api_key || components?.jev_api_key === configuredJevKey ? configuredJevKey : '',
+    maskedApiKey: components?.masked_jev_api_key ?? '',
+  };
+}
 
 // 归一化组件转换并发量。
 function normalizeComponentConcurrencyLimit(value?: number | string): number {
@@ -515,9 +542,6 @@ function normalizeComponentsState(components?: Partial<ComponentsConfig>): Setti
     },
     mermaid_concurrency_limit: normalizeComponentConcurrencyLimit(components?.mermaid_concurrency_limit),
     html_concurrency_limit: normalizeComponentConcurrencyLimit(components?.html_concurrency_limit),
-    jev_base_url: components?.jev_base_url ?? '',
-    jev_model_name: components?.jev_model_name ?? jevDefaults.modelName,
-    jev_api_key: components?.jev_api_key ?? '',
   };
 }
 
@@ -530,9 +554,6 @@ function componentsFromState(components: SettingsPageState['components']): Compo
     },
     mermaid_concurrency_limit: normalizeComponentConcurrencyLimit(components.mermaid_concurrency_limit),
     html_concurrency_limit: normalizeComponentConcurrencyLimit(components.html_concurrency_limit),
-    jev_base_url: components.jev_base_url.trim(),
-    jev_model_name: components.jev_model_name.trim(),
-    jev_api_key: components.jev_api_key.trim(),
   };
 }
 
@@ -543,23 +564,15 @@ function normalizeImageModelProfiles(profiles?: Partial<ImageModelProfiles>): Im
   }), {} as ImageModelProfiles);
 }
 
-// 从设置草稿生成待保存档案，官方服务使用固定配置。
 function imageProfileFromState(imageModel: SettingsPageState['imageModel']): ImageModelConfig {
-  if (imageModel.provider === 'official') {
-    return normalizeImageModelProfile('official', {
-      status: imageModel.status,
-      tested_at: imageModel.tested_at,
-      last_error: imageModel.last_error,
-    });
-  }
   return {
     provider: imageModel.provider,
-    base_url: imageModel.provider === 'custom' || imageModel.provider === 'comfyui' ? imageModel.base_url || '' : imageProviderDefaults[imageModel.provider].base_url,
+    base_url: imageModel.base_url || '',
     api_key: imageModel.api_key,
     model_name: imageModel.model_name,
     image_size: normalizeImageSize(imageModel.provider, imageModel.image_size),
     ...(imageModel.provider === 'agnes' ? { image_ratio: imageModel.image_ratio || '1:1' } : {}),
-    ...(imageModel.provider === 'volcengine' ? { image_watermark: imageModel.image_watermark === true } : {}),
+    ...(imageModel.provider === 'volcengine' ? { image_watermark: imageModel.image_watermark !== false } : {}),
     request_mode: imageModel.request_mode,
     concurrency_limit: normalizeImageConcurrencyLimit(imageModel.concurrency_limit),
     comfyui_workflow: imageModel.comfyui_workflow || '',
@@ -657,18 +670,157 @@ const parserOptions = [
   },
 ];
 
+function createDefaultModelPreset(
+  provider: 'milorouter' | 'custom',
+  index: number,
+  overrides: Partial<ModelPreset> = {},
+): ModelPreset {
+  const defaults = textProviderDefaults[provider];
+  const id = (overrides.id || `preset-${Date.now().toString(36).slice(-4)}-${index}`).trim();
+  const baseUrl = provider === 'milorouter'
+    ? MILOROUTER_BASE_URL
+    : (overrides.baseUrl ?? defaults.base_url).trim();
+  return {
+    id,
+    label: overrides.label ?? `模型预设 ${index}`,
+    description: overrides.description ?? '',
+    profileId: provider,
+    modelName: overrides.modelName ?? '',
+    isDefault: Boolean(overrides.isDefault),
+    baseUrl,
+    apiKey: overrides.apiKey ?? '',
+    hasApiKey: overrides.hasApiKey,
+    maskedApiKey: overrides.maskedApiKey,
+    multimodalEnabled: overrides.multimodalEnabled ?? defaults.multimodal_enabled,
+    reasoningEffort: overrides.reasoningEffort ?? defaults.reasoning_effort,
+    contextLengthLimit: normalizeTextContextLengthLimit(overrides.contextLengthLimit, defaults.context_length_limit),
+    outputTokenLimit: normalizeTextOutputTokenLimit(overrides.outputTokenLimit, defaults.output_token_limit),
+    concurrencyLimit: normalizeTextConcurrencyLimit(overrides.concurrencyLimit, defaults.concurrency_limit),
+    temperatureEnabled: overrides.temperatureEnabled ?? defaults.temperature_enabled,
+    temperature: normalizeTextTemperature(overrides.temperature, defaults.temperature),
+    requestMode: normalizeAiRequestMode(overrides.requestMode ?? defaults.request_mode),
+  };
+}
+
+function normalizeModelPresets(presets?: ModelPreset[], fallbackConfig?: ClientConfig): ModelPreset[] {
+  const list = Array.isArray(presets) ? presets : [];
+  if (list.length === 0) {
+    if (fallbackConfig && (fallbackConfig.api_key || fallbackConfig.model_name || fallbackConfig.base_url)) {
+      const provider: 'milorouter' | 'custom' = fallbackConfig.text_model_provider === 'milorouter' ? 'milorouter' : 'custom';
+      const fallbackLabel = fallbackConfig.model_name?.trim() || (provider === 'milorouter' ? 'MiloRouter 默认模型' : '自定义默认模型');
+      return [
+        createDefaultModelPreset(provider, 1, {
+          id: 'default-preset',
+          label: fallbackLabel,
+          isDefault: true,
+          baseUrl: provider === 'milorouter' ? MILOROUTER_BASE_URL : (fallbackConfig.base_url || ''),
+          apiKey: fallbackConfig.api_key || '',
+          hasApiKey: Boolean(fallbackConfig.api_key),
+          modelName: fallbackConfig.model_name || '',
+          multimodalEnabled: fallbackConfig.multimodal_enabled,
+          reasoningEffort: fallbackConfig.reasoning_effort || '',
+          contextLengthLimit: fallbackConfig.context_length_limit,
+          outputTokenLimit: fallbackConfig.output_token_limit,
+          concurrencyLimit: fallbackConfig.concurrency_limit,
+          temperatureEnabled: fallbackConfig.temperature_enabled,
+          temperature: fallbackConfig.temperature,
+          requestMode: fallbackConfig.request_mode,
+        }),
+      ];
+    }
+    return [];
+  }
+
+  let hasDefault = false;
+  const normalized = list.map((item, idx) => {
+    const provider: 'milorouter' | 'custom' = item?.profileId === 'milorouter' ? 'milorouter' : 'custom';
+    const defaults = textProviderDefaults[provider];
+    const isDefault = Boolean(item?.isDefault) && !hasDefault;
+    if (isDefault) hasDefault = true;
+    const rawKey = typeof item?.apiKey === 'string'
+      ? item.apiKey
+      : item?.hasApiKey
+        ? CONFIGURED_API_KEY_PLACEHOLDER
+        : '';
+    return {
+      id: (item?.id || `preset-${idx + 1}`).trim(),
+      label: item?.label ?? '',
+      description: item?.description ?? '',
+      profileId: provider,
+      modelName: item?.modelName ?? '',
+      isDefault,
+      baseUrl: provider === 'milorouter' ? MILOROUTER_BASE_URL : (item?.baseUrl ?? ''),
+      apiKey: rawKey,
+      hasApiKey: Boolean(item?.hasApiKey || rawKey === CONFIGURED_API_KEY_PLACEHOLDER),
+      maskedApiKey: item?.maskedApiKey || '',
+      multimodalEnabled: item?.multimodalEnabled ?? defaults.multimodal_enabled,
+      reasoningEffort: item?.reasoningEffort ?? defaults.reasoning_effort,
+      contextLengthLimit: normalizeTextContextLengthLimit(item?.contextLengthLimit, defaults.context_length_limit),
+      outputTokenLimit: normalizeTextOutputTokenLimit(item?.outputTokenLimit, defaults.output_token_limit),
+      concurrencyLimit: normalizeTextConcurrencyLimit(item?.concurrencyLimit, defaults.concurrency_limit),
+      temperatureEnabled: item?.temperatureEnabled ?? defaults.temperature_enabled,
+      temperature: normalizeTextTemperature(item?.temperature, defaults.temperature),
+      requestMode: normalizeAiRequestMode(item?.requestMode ?? defaults.request_mode),
+    };
+  });
+  if (normalized.length > 0 && !hasDefault) {
+    normalized[0] = { ...normalized[0], isDefault: true };
+  }
+  return normalized;
+}
+
+function serializePresetsForCompare(presets: ModelPreset[]) {
+  return presets.map((item) => ({
+    id: item.id.trim(),
+    label: (item.label || '').trim(),
+    description: (item.description || '').trim(),
+    profileId: item.profileId === 'milorouter' ? 'milorouter' : 'custom',
+    modelName: (item.modelName || '').trim(),
+    isDefault: Boolean(item.isDefault),
+    baseUrl: item.profileId === 'milorouter' ? MILOROUTER_BASE_URL : (item.baseUrl || '').trim(),
+    apiKey: (item.apiKey || '').trim(),
+    multimodalEnabled: Boolean(item.multimodalEnabled),
+    reasoningEffort: (item.reasoningEffort || '').trim(),
+    contextLengthLimit: Number(item.contextLengthLimit || 0),
+    outputTokenLimit: Number(item.outputTokenLimit || 0),
+    concurrencyLimit: Number(item.concurrencyLimit || 0),
+    temperatureEnabled: Boolean(item.temperatureEnabled),
+    temperature: Number(item.temperature ?? DEFAULT_TEXT_TEMPERATURE),
+    requestMode: normalizeAiRequestMode(item.requestMode),
+  }));
+}
+
+function buildSavedPresetKeyMap(presets: ModelPreset[]): Record<string, { hasApiKey: boolean; maskedApiKey: string }> {
+  const map: Record<string, { hasApiKey: boolean; maskedApiKey: string }> = {};
+  for (const preset of presets) {
+    const hasKey = Boolean(preset.hasApiKey || preset.apiKey === CONFIGURED_API_KEY_PLACEHOLDER);
+    if (hasKey) {
+      map[preset.id] = { hasApiKey: true, maskedApiKey: preset.maskedApiKey || '' };
+    }
+  }
+  return map;
+}
+
 const initialState: SettingsPageState = {
   textModel: {
-    provider: 'milorouter',
-    ...textProviderDefaults.milorouter,
+    provider: 'official',
+    ...textProviderDefaults.official,
   },
   textModelProfiles: createDefaultTextModelProfiles(),
+  modelPresets: [],
   officialApiModelType: 'cost-effective',
   imageModel: {
-    ...imageProviderDefaults.milorouter,
+    ...imageProviderDefaults.jinlong,
   },
   imageModelProfiles: createDefaultImageModelProfiles(),
-  components: normalizeComponentsState(),
+  components: {
+    file_parser: {
+      provider: 'local',
+      mineru_token: '',
+    },
+    mermaid_concurrency_limit: DEFAULT_COMPONENT_CONCURRENCY_LIMIT,
+    html_concurrency_limit: DEFAULT_COMPONENT_CONCURRENCY_LIMIT,
+  },
   general: {
     developer_mode: false,
     developer_token_stats_auto_open: false,
@@ -686,13 +838,19 @@ interface SettingsPageProps {
   registerLeaveGuard?: (guard: ((nextSection?: string) => Promise<boolean>) | null) => void;
 }
 
-// 管理设置草稿、模型配置和文本与生图共用的官方账户面板。
+// 管理设置草稿，并在离开文本模型设置时提示尚未填写的上下文长度。
 function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, registerLeaveGuard }: SettingsPageProps) {
-  const [state, setState] = useState<SettingsPageState>(initialState);
+  const isWebBridge = window.milobid?.platform === 'web';
+  const [state, setState] = useState<SettingsPageState>(() => isWebBridge ? {
+    ...initialState,
+    textModel: { provider: 'custom', ...textProviderDefaults.custom },
+    imageModel: { ...imageProviderDefaults.custom },
+  } : initialState);
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => request?.tab ?? 'general');
-  const textProviderRef = useRef<HTMLSelectElement>(null);
+  const [rechargeRequested, setRechargeRequested] = useState(false);
   const [savedConfig, setSavedConfig] = useState<ClientConfig | null>(null);
-  const [officialApiTab, setOfficialApiTab] = useState<OfficialApiTab>('statement');
+  const accountTabs = officialApiTabs;
+  const [officialApiTab, setOfficialApiTab] = useState<typeof officialApiTabs[number]['id']>(accountTabs[0].id);
   const [textModels, setTextModels] = useState<string[]>([]);
   const [reasoningEfforts, setReasoningEfforts] = useState<string[]>([]);
   const [imageModels, setImageModels] = useState<string[]>([]);
@@ -700,34 +858,43 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
   const [loadingModelInfo, setLoadingModelInfo] = useState(false);
   const [testingTextModel, setTestingTextModel] = useState(false);
   const [testingImageModel, setTestingImageModel] = useState(false);
+  const [presetFetchedModels, setPresetFetchedModels] = useState<Record<string, string[]>>({});
+  const [presetLoadingModelsId, setPresetLoadingModelsId] = useState<string | null>(null);
+  const [presetTestingId, setPresetTestingId] = useState<string | null>(null);
+  const [expandedPresetAdvanced, setExpandedPresetAdvanced] = useState<Record<string, boolean>>({});
+  const [savedPresetKeys, setSavedPresetKeys] = useState<Record<string, { hasApiKey: boolean; maskedApiKey: string }>>({});
+  const [jevDraft, setJevDraft] = useState(() => readJevConfig());
+  const [savedJev, setSavedJev] = useState(() => readJevConfig());
   const [testingJev, setTestingJev] = useState(false);
+  const [savingComponents, setSavingComponents] = useState(false);
   const textModelBusy = loadingModels === 'text' || loadingModelInfo || testingTextModel;
   const [imageTestPreview, setImageTestPreview] = useState<{ src: string; title: string } | null>(null);
   const [appVersion, setAppVersion] = useState('');
+  const [changelogOpen, setChangelogOpen] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
   const [updatePercent, setUpdatePercent] = useState(0);
   const [updateVersion, setUpdateVersion] = useState('');
   const [updateError, setUpdateError] = useState('');
+  const [licenseStatus, setLicenseStatus] = useState<LicenseRuntimeStatus | null>(null);
+  const [offlineLicenseDialogOpen, setOfflineLicenseDialogOpen] = useState(false);
   const [storageDialogOpen, setStorageDialogOpen] = useState(false);
   const [agentSelfCheckStatus, setAgentSelfCheckStatus] = useState<AgentSelfCheckUiStatus>('untested');
   const [agentSelfCheckResult, setAgentSelfCheckResult] = useState<AgentSelfCheckResult | null>(null);
   const [exportingAgentSelfCheckReport, setExportingAgentSelfCheckReport] = useState(false);
   const [agentAutoAnswerDraft, setAgentAutoAnswerDraft] = useState(false);
   const [contextLengthDialogOpen, setContextLengthDialogOpen] = useState(false);
-  const [changelogOpen, setChangelogOpen] = useState(false);
-  const { hasUnread: changelogUnread, markSeen: markChangelogSeen } = useChangelogUnread();
   const contextLengthLeaveResolverRef = useRef<((allowed: boolean) => void) | null>(null);
   const { showToast } = useToast();
   const { enabled: agentAutoAnswerEnabled } = useAutoAnswer();
 
   // 上下文长度为空时等待用户确认建议，不要求填写或修改配置。
   const confirmContextLengthLeave = useCallback(async () => {
-    if (activeTab !== 'text-model' || state.textModel.context_length_limit !== '') return true;
+    if (isWebBridge || activeTab !== 'text-model' || state.textModel.context_length_limit !== '') return true;
     setContextLengthDialogOpen(true);
     return new Promise<boolean>((resolve) => {
       contextLengthLeaveResolverRef.current = resolve;
     });
-  }, [activeTab, state.textModel.context_length_limit]);
+  }, [isWebBridge, activeTab, state.textModel.context_length_limit]);
 
   // 按用户选择继续离开，或取消跳转并留在文本模型设置页。
   const resolveContextLengthReminder = (allowed: boolean) => {
@@ -751,17 +918,19 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
   useEffect(() => {
     void loadTextConfig();
-    void window.yibiao?.getVersion().then(setAppVersion);
+    void window.milobid?.getVersion().then(setAppVersion);
+    if (isWebBridge) return;
+    void window.milobid?.license?.getStatus().then(setLicenseStatus).catch(() => setLicenseStatus(null));
 
     const unsubs: Array<() => void> = [];
     unsubs.push(
-      window.yibiao?.onUpdateProgress(({ percent }) => {
+      window.milobid?.onUpdateProgress(({ percent }) => {
         setUpdateStatus('downloading');
         setUpdatePercent(Math.round(percent));
       }) ?? (() => {})
     );
     unsubs.push(
-      window.yibiao?.onUpdateDownloaded(({ version }) => {
+      window.milobid?.onUpdateDownloaded(({ version }) => {
         if (version) {
           setUpdateVersion(version);
         }
@@ -769,25 +938,25 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       }) ?? (() => {})
     );
     unsubs.push(
-      window.yibiao?.onUpdateError(({ message }) => {
+      window.milobid?.onUpdateError(({ message }) => {
         setUpdateStatus('error');
         setUpdateError(message);
       }) ?? (() => {})
     );
 
     return () => { unsubs.forEach((unsub) => unsub()); };
-  }, []);
+  }, [isWebBridge]);
 
   // 复用账户通知同步自动保存的 Key，只更新该字段，不覆盖页面其他草稿。
   const configLoaded = savedConfig !== null;
   useEffect(() => {
-    if (!configLoaded) return;
+    if (isWebBridge || !configLoaded) return;
     let disposed = false;
     let revision = 0;
     const syncOfficialKey = async () => {
       const currentRevision = ++revision;
       try {
-        const config = await window.yibiao.config.load();
+        const config = await window.milobid.config.load();
         if (disposed || currentRevision !== revision) return;
         const apiKey = config.text_model_profiles.official.api_key;
         setState((prev) => ({
@@ -810,28 +979,25 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
         if (!disposed && currentRevision === revision) showToast(error instanceof Error ? error.message : '同步官方 API Key 失败', 'error');
       }
     };
-    const unsubscribe = window.yibiao.officialAccount.onStateChanged(() => { void syncOfficialKey(); });
+    const unsubscribe = window.milobid.officialAccount.onStateChanged(() => { void syncOfficialKey(); });
     void syncOfficialKey();
     return () => { disposed = true; unsubscribe(); };
-  }, [configLoaded]);
+  }, [configLoaded, isWebBridge]);
 
-  // 设置分类就绪后再打开订单或聚焦服务商，并消费本次跳转请求。
+  // 应用级跳转请求只消费一次，之后重新进入设置页或切换分类不会再次触发。
   useEffect(() => {
     if (!request) return;
-    if (request.tab !== activeTab) {
-      void changeSettingsTab(request.tab);
-      return;
-    }
-    if (request.showOfficialOrders) setOfficialApiTab('orders');
-    if (request.focusTextProvider) {
-      const frame = requestAnimationFrame(() => {
-        textProviderRef.current?.focus();
-        onRequestHandled?.();
-      });
-      return () => cancelAnimationFrame(frame);
-    }
+    void changeSettingsTab(request.tab);
+    if (!isWebBridge && request.openRecharge) setRechargeRequested(true);
     onRequestHandled?.();
-  }, [request, activeTab, onRequestHandled, changeSettingsTab]);
+  }, [request, onRequestHandled, changeSettingsTab, isWebBridge]);
+
+  // 充值只在官方文本模型页打开；已切走或当前不是官方服务商时放弃本次请求。
+  useEffect(() => {
+    if (rechargeRequested && configLoaded && (activeTab !== 'text-model' || state.textModel.provider !== 'official')) {
+      setRechargeRequested(false);
+    }
+  }, [activeTab, configLoaded, rechargeRequested, state.textModel.provider]);
 
   // 弹窗中的自动确认开关实时保存后，同步刷新设置页草稿和已保存基准。
   useEffect(() => {
@@ -843,24 +1009,34 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
   const loadTextConfig = async () => {
     try {
-      const config = await window.yibiao?.config.load();
+      const config = await window.milobid?.config.load();
       if (!config) {
         return;
       }
 
       const textModelProfiles = normalizeTextModelProfiles(config.text_model_profiles);
-      const activeTextProfile = normalizeTextModelProfile(config.text_model_provider, textModelProfiles[config.text_model_provider]);
+      const textProvider = isWebBridge && config.text_model_provider === 'official' ? 'custom' : config.text_model_provider;
+      const activeTextProfile = normalizeTextModelProfile(textProvider, textModelProfiles[textProvider]);
       const imageModelProfiles = normalizeImageModelProfiles(config.image_model_profiles);
-      const activeImageProfile = normalizeImageModelProfile(config.image_model.provider, config.image_model);
+      const activeImageProfile = isWebBridge && config.image_model.provider === 'official'
+        ? imageModelProfiles.custom
+        : normalizeImageModelProfile(config.image_model.provider, config.image_model);
       imageModelProfiles[activeImageProfile.provider] = activeImageProfile;
+      const jevConfig = readJevConfig(config.components);
+      setJevDraft(jevConfig);
+      setSavedJev(jevConfig);
+
+      const loadedPresets = normalizeModelPresets(config.model_presets, isWebBridge ? config : undefined);
+      setSavedPresetKeys(buildSavedPresetKeyMap(loadedPresets));
 
       setState((prev) => ({
         ...prev,
         textModel: {
-          provider: config.text_model_provider,
+          provider: textProvider,
           ...activeTextProfile,
         },
         textModelProfiles,
+        modelPresets: loadedPresets,
         officialApiModelType: config.official_api_model_type,
         imageModel: activeImageProfile,
         imageModelProfiles,
@@ -903,6 +1079,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       text_model_provider: state.textModel.provider,
       official_api_model_type: state.officialApiModelType,
       text_model_profiles: textModelProfiles,
+      model_presets: normalizeModelPresets(state.modelPresets),
       api_key: activeTextProfile.api_key,
       base_url: activeTextProfile.base_url,
       model_name: activeTextProfile.model_name,
@@ -938,7 +1115,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       setUpdateStatus('checking');
       setUpdatePercent(0);
       setUpdateError('');
-      const result = await window.yibiao?.checkUpdate();
+      const result = await window.milobid?.checkUpdate();
       if (!result?.enabled) {
         setUpdateStatus('disabled');
         showToast('开发调试模式不执行自动更新', 'info');
@@ -977,7 +1154,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
   const installDownloadedUpdate = async () => {
     try {
-      const result = await window.yibiao?.quitAndInstall();
+      const result = await window.milobid?.quitAndInstall();
       if (result && !result.success) {
         showToast(result.message || '安装更新失败', 'error');
       }
@@ -1037,8 +1214,154 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
   };
 
-  const saveTextConfig = async () => {
-    await saveClientConfig(createClientConfig());
+  const saveWebSettings = async (
+    patch: Parameters<typeof window.milobid.config.save>[0],
+    apply: (current: ClientConfig) => ClientConfig,
+    showSuccess = true,
+  ) => {
+    try {
+      const result = await window.milobid.config.save(patch);
+      if (!result?.success) throw new Error(result?.message || '配置保存失败');
+      setSavedConfig((current) => current ? apply(current) : current);
+      if (typeof patch.developer_mode === 'boolean') onDeveloperModeChange?.(patch.developer_mode);
+      if (showSuccess) showToast('配置已保存', 'success');
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '配置保存失败', 'error');
+      return false;
+    }
+  };
+
+  const saveWebGeneral = () => {
+    const patch = { developer_mode: state.general.developer_mode };
+    return saveWebSettings(patch, (current) => ({ ...current, ...patch }));
+  };
+
+  const saveTextConfig = async (config: ClientConfig, showSuccess = true) => {
+    if (!isWebBridge) return saveClientConfig(config);
+    const normalizedPresets = normalizeModelPresets(state.modelPresets);
+    for (const preset of normalizedPresets) {
+      const displayName = preset.label.trim() || preset.modelName?.trim() || '未命名预设';
+      if (preset.profileId === 'custom' && !preset.baseUrl?.trim() && preset.apiKey?.trim()) {
+        showToast(`「${displayName}」请填写有效的自定义 Base URL`, 'info');
+        return false;
+      }
+    }
+    try {
+      const result = await window.milobid.config.save({
+        model_presets: normalizedPresets,
+      });
+      if (!result?.success) throw new Error(result?.message || '配置保存失败');
+      const reloaded = await window.milobid.config.load().catch(() => null);
+      if (reloaded) {
+        const syncedPresets = normalizeModelPresets(reloaded.model_presets, reloaded);
+        setSavedPresetKeys(buildSavedPresetKeyMap(syncedPresets));
+        setState((prev) => ({ ...prev, modelPresets: syncedPresets }));
+        setSavedConfig(reloaded);
+      } else {
+        const syncedPresets = result.model_presets ? normalizeModelPresets(result.model_presets) : normalizedPresets;
+        setSavedPresetKeys(buildSavedPresetKeyMap(syncedPresets));
+        setState((prev) => ({ ...prev, modelPresets: syncedPresets }));
+        setSavedConfig((current) => current ? { ...current, model_presets: syncedPresets } : current);
+      }
+      if (showSuccess) showToast('配置已保存', 'success');
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '配置保存失败', 'error');
+      return false;
+    }
+  };
+
+  const fetchPresetModels = async (preset: ModelPreset) => {
+    const provider: 'milorouter' | 'custom' = preset.profileId === 'milorouter' ? 'milorouter' : 'custom';
+    const baseUrl = provider === 'milorouter' ? MILOROUTER_BASE_URL : (preset.baseUrl || '').trim();
+    const apiKey = (preset.apiKey || '').trim();
+    if (!baseUrl) {
+      showToast('请先填写 Base URL', 'info');
+      return;
+    }
+    if (!apiKey) {
+      showToast('请先填写 API Key', 'info');
+      return;
+    }
+    try {
+      setPresetLoadingModelsId(preset.id);
+      const result = await window.milobid?.config.listModels({
+        model_list_kind: 'text',
+        preset_id: preset.id,
+        text_model_provider: provider,
+        base_url: baseUrl,
+        api_key: apiKey,
+      });
+      const models = result?.models || [];
+      setPresetFetchedModels((prev) => ({ ...prev, [preset.id]: models }));
+      if (result?.success && models.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          modelPresets: prev.modelPresets.map((item) => {
+            if (item.id !== preset.id) return item;
+            const currentModel = (item.modelName || '').trim();
+            if (currentModel && models.includes(currentModel)) return item;
+            if (!currentModel) {
+              return { ...item, modelName: models[0] };
+            }
+            return item;
+          }),
+        }));
+      }
+      showToast(result?.message || `获取到 ${models.length} 个可用模型`, result?.success ? 'success' : 'info');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '获取模型列表失败', 'error');
+    } finally {
+      setPresetLoadingModelsId(null);
+    }
+  };
+
+  const testPresetConfig = async (preset: ModelPreset) => {
+    const provider: 'milorouter' | 'custom' = preset.profileId === 'milorouter' ? 'milorouter' : 'custom';
+    const baseUrl = provider === 'milorouter' ? MILOROUTER_BASE_URL : (preset.baseUrl || '').trim();
+    const apiKey = (preset.apiKey || '').trim();
+    const modelName = (preset.modelName || '').trim();
+    if (!baseUrl) {
+      showToast('请先填写 Base URL', 'info');
+      return;
+    }
+    if (!apiKey) {
+      showToast('请先填写 API Key', 'info');
+      return;
+    }
+    if (!modelName) {
+      showToast('请先填写或选择模型名称', 'info');
+      return;
+    }
+    try {
+      setPresetTestingId(preset.id);
+      const content = await window.milobid?.ai.chat({
+        messages: [{ role: 'user', content: 'hi' }],
+        provider: {
+          baseUrl,
+          apiKey,
+          model: modelName,
+          presetId: preset.id,
+          profileId: provider,
+          requestMode: normalizeAiRequestMode(preset.requestMode),
+          reasoningEffort: (preset.reasoningEffort || '').trim(),
+        },
+        ...(preset.temperatureEnabled ? { temperature: normalizeTextTemperature(preset.temperature) } : {}),
+        timeout_ms: 30000,
+        timeout_message: '模型测试超时，请检查 Base URL、API Key 或模型名称',
+        logTitle: `模型预设测试 · ${preset.label.trim() || modelName}`,
+      });
+      const reply = (content || '').trim();
+      if (!reply) {
+        throw new Error('模型测试失败：未返回有效内容');
+      }
+      showToast(`测试成功：${reply.slice(0, 160)}`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '模型测试失败', 'error');
+    } finally {
+      setPresetTestingId(null);
+    }
   };
 
   const updateDeveloperMode = (developerMode: boolean) => {
@@ -1106,6 +1429,21 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }));
   };
 
+  // 用方向键及首尾键切换官方账户页签，并同步键盘焦点。
+  const handleOfficialApiTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = accountTabs.findIndex((tab) => tab.id === officialApiTab);
+    const nextIndex = event.key === 'ArrowRight' ? (index + 1) % accountTabs.length
+      : event.key === 'ArrowLeft' ? (index + accountTabs.length - 1) % accountTabs.length
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? accountTabs.length - 1
+      : -1;
+    if (nextIndex === -1) return;
+    event.preventDefault();
+    const nextTab = accountTabs[nextIndex].id;
+    setOfficialApiTab(nextTab);
+    event.currentTarget.querySelector<HTMLButtonElement>(`#official-api-tab-${nextTab}`)?.focus();
+  };
+
   const updateTextModelConfig = (partial: Partial<Omit<SettingsPageState['textModel'], 'provider'>>, options: { clearModels?: boolean } = {}) => {
     if (options.clearModels) {
       setTextModels([]);
@@ -1144,15 +1482,18 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     });
   };
 
+  const textProviderKeyUrl = isWebBridge && state.textModel.provider === 'jinlong' ? '' : textProviderApiKeyUrls[state.textModel.provider];
+  const imageProviderKeyUrl = isWebBridge && state.imageModel.provider === 'jinlong' ? '' : imageProviderApiKeyUrls[state.imageModel.provider];
+
   const openTextProviderApiKeyPage = async () => {
-    const url = textProviderApiKeyUrls[state.textModel.provider];
+    const url = textProviderKeyUrl;
     if (!url) {
       showToast('自定义服务商没有预置 API Key 获取页面', 'info');
       return;
     }
 
     try {
-      const result = await window.yibiao?.openExternal(url);
+      const result = await window.milobid?.openExternal(url);
       if (result && !result.success) {
         showToast(result.message || '打开 API Key 获取页面失败', 'error');
       }
@@ -1162,14 +1503,14 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
   };
 
   const openImageProviderApiKeyPage = async () => {
-    const url = imageProviderApiKeyUrls[state.imageModel.provider];
+    const url = imageProviderKeyUrl;
     if (!url) {
       showToast('自定义生图服务没有预置 API Key 获取页面', 'info');
       return;
     }
 
     try {
-      const result = await window.yibiao?.openExternal(url);
+      const result = await window.milobid?.openExternal(url);
       if (result && !result.success) {
         showToast(result.message || '打开生图服务 API Key 获取页面失败', 'error');
       }
@@ -1178,41 +1519,18 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
   };
 
-  // 用系统浏览器打开 Jev 的密钥管理页。
-  const openJevApiKeyPage = async () => {
-    try {
-      const result = await window.yibiao?.openExternal('https://console.typesafe.ai/keys');
-      if (result && !result.success) {
-        showToast(result.message || '打开 Jev API Key 获取页面失败', 'error');
-      }
-    } catch {
-      showToast('打开 Jev API Key 获取页面失败', 'error');
-    }
-  };
-
-  // 测试当前 Jev 配置草稿，不保存配置。
-  const testJevConfig = async () => {
-    const { jev_base_url: baseUrl, jev_model_name: modelName, jev_api_key: apiKey } = state.components;
-    setTestingJev(true);
-    try {
-      await window.yibiao!.ai.testJev({ baseUrl, modelName, apiKey });
-      showToast('Jev 测试成功', 'success');
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Jev 测试失败', 'error');
-    } finally {
-      setTestingJev(false);
-    }
-  };
-
   const testTextConfig = async () => {
     try {
       setTestingTextModel(true);
       const config = createClientConfig();
-      const result = await persistSettingsConfig(config);
-      if (result?.success) {
+      if (isWebBridge) {
+        if (!await saveTextConfig(config, false)) return;
+      } else {
+        const result = await persistSettingsConfig(config);
+        if (!result?.success) throw new Error(result?.message || '配置保存失败');
         setSavedConfig(config);
       }
-      const content = await window.yibiao?.ai.chat({
+      const content = await window.milobid?.ai.chat({
         messages: [{ role: 'user', content: 'hi' }],
         timeout_ms: 30000,
         timeout_message: '文本模型测试超时，请检查 Base URL、API Key 或模型名称',
@@ -1237,7 +1555,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       setAgentSelfCheckStatus('checking');
       setAgentSelfCheckResult(null);
 
-      const result = await window.yibiao?.agent.selfCheck();
+      const result = await window.milobid?.agent.selfCheck();
       if (!result) {
         throw new Error('智能体自检未返回结果');
       }
@@ -1282,7 +1600,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
     try {
       setExportingAgentSelfCheckReport(true);
-      const result = await window.yibiao?.agent.exportSelfCheckReport(agentSelfCheckResult);
+      const result = await window.milobid?.agent.exportSelfCheckReport(agentSelfCheckResult);
       if (!result) {
         throw new Error('导出智能体自检报告失败');
       }
@@ -1301,15 +1619,59 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
   };
 
+  const refreshSavedImageConfig = async () => {
+    const next = await window.milobid.config.load();
+    if (!next) return;
+    const imageModelProfiles = normalizeImageModelProfiles(next.image_model_profiles);
+    setState((prev) => ({
+      ...prev,
+      imageModel: isWebBridge && next.image_model.provider === 'official' ? imageModelProfiles.custom : normalizeImageModelProfile(next.image_model.provider, next.image_model),
+      imageModelProfiles,
+    }));
+    setSavedConfig(next);
+    trackConfigUsage({}, next);
+  };
+
   const saveImageConfig = async () => {
-    await saveClientConfig(createClientConfig());
+    const config = createClientConfig();
+    if (window.milobid?.platform !== 'web') {
+      await saveClientConfig(config);
+      return;
+    }
+    try {
+      const result = await window.milobid.config.save({ image_model: config.image_model, image_model_profiles: config.image_model_profiles });
+      if (!result?.success) throw new Error(result?.message || '生图配置保存失败');
+      await refreshSavedImageConfig();
+      showToast('配置已保存', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '生图配置保存失败', 'error');
+    }
   };
 
   const testImageConfig = async () => {
     try {
       setTestingImageModel(true);
       const config = createClientConfig();
-      const result = await window.yibiao?.ai.testImageModel(config);
+      if (window.milobid?.platform === 'web') {
+        const saved = await window.milobid.config.save({ image_model: config.image_model, image_model_profiles: config.image_model_profiles });
+        if (!saved?.success) throw new Error(saved?.message || '生图配置保存失败');
+        try {
+          const result = await window.milobid.ai.testImageModel(config);
+          if (!result?.success || !result.image_data) throw new Error(result?.message || '生图接口未返回可预览的图片');
+          setImageTestPreview({
+            src: `data:${result.mime_type || 'image/png'};base64,${result.image_data}`,
+            title: `${imageProviderLabels[state.imageModel.provider]} 测试图片`,
+          });
+          showToast(result.message || '生图模型测试成功', 'success');
+        } catch (error) {
+          setImageTestPreview(null);
+          showToast(error instanceof Error ? error.message : '生图模型测试失败', 'error');
+        } finally {
+          await refreshSavedImageConfig();
+        }
+        return;
+      }
+      const result = await window.milobid?.ai.testImageModel(config);
       if (!result?.success) {
         throw new Error(result?.message || '生图模型测试失败');
       }
@@ -1347,6 +1709,11 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       showToast(result?.message || '生图模型测试成功', result?.success ? 'success' : 'error');
     } catch (error) {
       const message = error instanceof Error ? error.message : '生图模型测试失败';
+      if (window.milobid?.platform === 'web') {
+        setImageTestPreview(null);
+        showToast(message, 'error');
+        return;
+      }
       const config = createClientConfig();
       const failedImageModel: ImageModelConfig = {
         ...config.image_model,
@@ -1379,13 +1746,77 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
   };
 
+  const jevConfig = {
+    baseUrl: jevDraft.baseUrl.trim(),
+    modelName: jevDraft.modelName.trim(),
+    apiKey: jevDraft.apiKey.trim(),
+  };
+  const jevDirty = jevConfig.baseUrl !== savedJev.baseUrl
+    || jevConfig.modelName !== savedJev.modelName
+    || jevConfig.apiKey !== savedJev.apiKey;
+  const jevBusy = testingJev || savingComponents;
+
+  const openJevApiKeyPage = async () => {
+    try {
+      const result = await window.milobid.openExternal('https://console.typesafe.ai/keys');
+      if (!result.success) throw new Error(result.message || '打开 Jev 密钥页面失败');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '打开 Jev 密钥页面失败', 'error');
+    }
+  };
+
+  const testJevConfig = async () => {
+    setTestingJev(true);
+    try {
+      await window.milobid.ai.testJev(jevConfig);
+      showToast('Jev 测试成功', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Jev 测试失败', 'error');
+    } finally {
+      setTestingJev(false);
+    }
+  };
+
   const saveComponentsConfig = async () => {
-    await saveClientConfig(createClientConfig());
+    if (jevBusy) return;
+    setSavingComponents(true);
+    try {
+      const components = componentsFromState(state.components);
+      const result = await window.milobid.config.save({
+        components: {
+          ...components,
+          ...(jevDirty ? {
+            jev_base_url: jevConfig.baseUrl,
+            jev_model_name: jevConfig.modelName,
+            jev_api_key: jevConfig.apiKey,
+          } : {}),
+        },
+      });
+      if (!result.success) throw new Error(result.message || '配置保存失败');
+
+      setSavedConfig((current) => current && { ...current, components });
+      if (jevDirty) {
+        const config = await window.milobid.config.load().catch(() => null);
+        const nextJev = config ? readJevConfig(config.components) : {
+          baseUrl: jevConfig.baseUrl || jevDefaults.baseUrl,
+          modelName: jevConfig.modelName || jevDefaults.modelName,
+          apiKey: jevConfig.apiKey ? configuredJevKey : '',
+          maskedApiKey: jevConfig.apiKey === configuredJevKey ? savedJev.maskedApiKey : '',
+        };
+        setJevDraft(nextJev);
+        setSavedJev(nextJev);
+      }
+      showToast('配置已保存', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '配置保存失败', 'error');
+    } finally {
+      setSavingComponents(false);
+    }
   };
 
   const openConfigFolder = async () => {
     try {
-      await window.yibiao?.config.openConfigFolder();
+      await window.milobid?.config.openConfigFolder();
       showToast('已打开配置文件夹', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开配置文件夹失败', 'error');
@@ -1396,7 +1827,8 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     try {
       setLoadingModels('text');
       setReasoningEfforts([]);
-      const result = await window.yibiao?.config.listModels(createClientConfig());
+      const config = { ...createClientConfig(), model_list_kind: 'text' };
+      const result = await window.milobid?.config.listModels(config);
       const models = result?.models || [];
       setTextModels(models);
       if (result?.success && models.length > 0) {
@@ -1434,7 +1866,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
     try {
       setLoadingModelInfo(true);
-      const result = await window.yibiao?.config.getModelInfo(modelName);
+      const result = await window.milobid?.config.getModelInfo(modelName);
       if (!result?.success || !result.model) {
         showToast(result?.message || '未获取到模型信息', 'info');
         return;
@@ -1477,7 +1909,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
   const fetchImageModels = async () => {
     try {
       setLoadingModels('image');
-      if (state.imageModel.provider === 'jinlong' || state.imageModel.provider === 'volcengine' || state.imageModel.provider === 'agnes' || state.imageModel.provider === 'custom') {
+      if (state.imageModel.provider === 'jinlong' || state.imageModel.provider === 'milorouter' || state.imageModel.provider === 'volcengine' || state.imageModel.provider === 'agnes' || state.imageModel.provider === 'custom') {
         const providerLabel = imageProviderLabels[state.imageModel.provider];
         const baseUrl = state.imageModel.provider === 'custom'
           ? state.imageModel.base_url || ''
@@ -1495,13 +1927,14 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
           return;
         }
 
-        const config = createClientConfig();
-        const result = await window.yibiao?.config.listModels({
-          ...config,
+        const config = {
+          ...createClientConfig(),
           api_key: state.imageModel.api_key,
           base_url: baseUrl,
           model_name: state.imageModel.model_name,
-        });
+          model_list_kind: 'image',
+        };
+        const result = await window.milobid?.config.listModels(config);
         const models = result?.models || [];
         setImageModels(models);
         if (result?.success && models.length > 0) {
@@ -1564,14 +1997,20 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
 
     if (activeTab === 'text-model') {
+      if (isWebBridge) {
+        return JSON.stringify(serializePresetsForCompare(state.modelPresets))
+          !== JSON.stringify(serializePresetsForCompare(normalizeModelPresets(savedConfig.model_presets, savedConfig)));
+      }
       return JSON.stringify({
         provider: state.textModel.provider,
         profiles: getCurrentTextModelProfiles(),
         officialApiModelType: state.officialApiModelType,
+        modelPresets: normalizeModelPresets(state.modelPresets),
       }) !== JSON.stringify({
         provider: savedConfig.text_model_provider,
         profiles: normalizeTextModelProfiles(savedConfig.text_model_profiles),
         officialApiModelType: savedConfig.official_api_model_type,
+        modelPresets: normalizeModelPresets(savedConfig.model_presets),
       });
     }
 
@@ -1604,7 +2043,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
 
     if (activeTab === 'components') {
-      return JSON.stringify(componentsFromState(state.components)) !== JSON.stringify(normalizeComponentsState(savedConfig.components));
+      return jevDirty || JSON.stringify(componentsFromState(state.components)) !== JSON.stringify(normalizeComponentsState(savedConfig.components));
     }
 
     if (activeTab === 'agent') {
@@ -1622,14 +2061,14 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
 
     if (!savedConfig?.developer_mode || isActiveTabDirty()) {
-      const saved = await saveClientConfig(nextConfig);
+      const saved = isWebBridge ? await saveWebGeneral() : await saveClientConfig(nextConfig);
       if (!saved) {
         return;
       }
     }
 
     try {
-      const result = await window.yibiao?.developerTokenStats.openWindow();
+      const result = await window.milobid?.developerTokenStats.openWindow();
       showToast(result?.success ? '已打开 Token 统计小窗' : '打开 Token 统计小窗失败', result?.success ? 'success' : 'error');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开 Token 统计小窗失败', 'error');
@@ -1645,14 +2084,14 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     }
 
     if (!savedConfig?.developer_mode || isActiveTabDirty()) {
-      const saved = await saveClientConfig(nextConfig);
+      const saved = isWebBridge ? await saveWebGeneral() : await saveClientConfig(nextConfig);
       if (!saved) {
         return;
       }
     }
 
     try {
-      const result = await window.yibiao?.developerAgentMonitor.openWindow();
+      const result = await window.milobid?.developerAgentMonitor.openWindow();
       showToast(result?.success ? '已打开 Pi Agent 执行监视器' : '打开 Pi Agent 执行监视器失败', result?.success ? 'success' : 'error');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开 Pi Agent 执行监视器失败', 'error');
@@ -1661,6 +2100,10 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
   const saveActiveTabConfig = async () => {
     if (activeTab === 'general') {
+      if (isWebBridge) {
+        await saveWebGeneral();
+        return;
+      }
       const nextConfig = createClientConfig();
       const previousGpuEnabled = Boolean(savedConfig?.gpu_hardware_acceleration_enabled);
       const nextGpuEnabled = Boolean(state.general.gpu_hardware_acceleration_enabled);
@@ -1673,7 +2116,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
         });
         if (saved) {
           try {
-            const result = await window.yibiao?.startGpuHardwareAccelerationTrial();
+            const result = await window.milobid?.startGpuHardwareAccelerationTrial();
             if (!result?.success) {
               throw new Error('GPU 硬件加速试启用失败');
             }
@@ -1701,7 +2144,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       return;
     }
     if (activeTab === 'text-model') {
-      await saveTextConfig();
+      await saveTextConfig(createClientConfig());
       return;
     }
     if (activeTab === 'image-model') {
@@ -1713,7 +2156,12 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       return;
     }
     if (activeTab === 'agent') {
-      await saveClientConfig(createClientConfig({ includeAgentAutoAnswer: true }));
+      if (isWebBridge) {
+        const patch = { agent_auto_answer_enabled: agentAutoAnswerDraft };
+        await saveWebSettings(patch, (current) => ({ ...current, ...patch }));
+      } else {
+        await saveClientConfig(createClientConfig({ includeAgentAutoAnswer: true }));
+      }
     }
   };
 
@@ -1745,7 +2193,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
               id: 'save',
               label: '保存',
               variant: 'primary',
-              disabled: !activeTabDirty,
+              disabled: !activeTabDirty || (activeTab === 'components' && jevBusy),
               tooltip: activeTabDirty ? '保存当前设置' : '当前设置已保存',
               onClick: saveActiveTabConfig,
             },
@@ -1763,6 +2211,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
     if (updateStatus === 'disabled') return '开发调试模式不执行自动更新';
     return '启动后自动检查，每 30 分钟轮询';
   })();
+  const licenseSourceLabel = getLicenseSourceLabel(licenseStatus);
   const currentImageSizeOptions = getImageSizeOptions(state.imageModel.provider, state.imageModel.model_name);
   const currentImageSizeSupported = currentImageSizeOptions.some((option) => option.value === state.imageModel.image_size);
 
@@ -1793,45 +2242,49 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <strong>显示语言</strong>
                 <span>选择界面的显示语言</span>
               </div>
-              <select value="zh-CN" disabled>
+              <AppSelect value="zh-CN" onValueChange={() => {}} disabled aria-label="显示语言">
                 <option value="zh-CN">简体中文</option>
-              </select>
+              </AppSelect>
             </div>
             <div className="settings-row">
               <div className="settings-row-copy">
                 <strong>应用主题</strong>
                 <span>切换深色或浅色模式</span>
               </div>
-              <select value="system" disabled>
+              <AppSelect value="system" onValueChange={() => {}} disabled aria-label="应用主题">
                 <option value="system">跟随系统</option>
-              </select>
+              </AppSelect>
             </div>
             <div className="settings-row">
               <div className="settings-row-copy">
                 <strong>侧边栏布局</strong>
                 <span>保持当前经典布局，后续可扩展为紧凑布局</span>
               </div>
-              <select value="classic" disabled>
+              <AppSelect value="classic" onValueChange={() => {}} disabled aria-label="侧边栏布局">
                 <option value="classic">经典布局</option>
-              </select>
+              </AppSelect>
             </div>
           </div>
 
-          <div className="settings-group-title">更新与系统</div>
-          <div className="settings-list">
+          {/* 更新与系统：桌面版专属。
+              Web 版通过浏览器访问，没有自动更新和 GPU 加速的概念，
+              展示了反而让用户困惑「点了为什么没反应」。 */}
+          {!isWebBridge && <div className="settings-group-title">更新与系统</div>}
+          {!isWebBridge && <div className="settings-list">
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>自动更新渠道</strong>
                 <span>{updateChannelOptions.find((option) => option.value === state.general.update_channel)?.description || '选择自动检查更新和下载客户端安装包的来源'}</span>
               </div>
-              <select
+              <AppSelect
+                aria-label="自动更新渠道"
                 value={state.general.update_channel}
-                onChange={(event) => updateUpdateChannel(event.target.value as UpdateChannel)}
+                onValueChange={(val) => updateUpdateChannel(val as UpdateChannel)}
               >
                 {updateChannelOptions.map((option) => (
                   <option value={option.value} key={option.value}>{option.label}</option>
                 ))}
-              </select>
+              </AppSelect>
             </label>
             <label className="settings-row">
               <div className="settings-row-copy">
@@ -1840,14 +2293,16 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
               </div>
               <AppSwitch checked={state.general.gpu_hardware_acceleration_enabled} onCheckedChange={(checked) => updateGpuHardwareAcceleration(checked)} />
             </label>
-          </div>
+          </div>}
 
           <div className="settings-group-title">存储</div>
           <div className="settings-list">
             <div className="settings-row">
               <div className="settings-row-copy">
                 <strong>存储空间</strong>
-                <span>查看本机数据占用，清理历史遗留文件以及临时、缓存、日志等文件</span>
+                <span>{isWebBridge
+                  ? '查看业务文件和任务占用，清理过期的上传、样张配图及任务工作区'
+                  : '查看本机数据占用，清理历史遗留文件以及临时、缓存、日志等文件'}</span>
               </div>
               <div className="settings-action-cell">
                 <button type="button" className="inline-action" onClick={() => setStorageDialogOpen(true)}>
@@ -1862,30 +2317,32 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>开发者模式</strong>
-                <span>会改变部分工作流，<strong>非专业人士请勿开启</strong></span>
+                <span>会打乱既有工作流，生成大量日志占用磁盘空间，<strong>非专业人士请勿开启</strong></span>
               </div>
               <AppSwitch checked={state.general.developer_mode} onCheckedChange={(checked) => updateDeveloperMode(checked)} />
             </label>
             {state.general.developer_mode && (
               <>
-                <label className="settings-row">
+                {!isWebBridge && <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>默认打开 Token 统计小窗</strong>
                     <span>开启后，应用下次启动时自动打开开发者 Token 统计悬浮窗</span>
                   </div>
                   <AppSwitch checked={state.general.developer_token_stats_auto_open} onCheckedChange={(checked) => updateDeveloperTokenStatsAutoOpen(checked)} />
-                </label>
-                <label className="settings-row">
+                </label>}
+                {!isWebBridge && <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>默认打开 Pi Agent 执行监视器</strong>
                     <span>开启后，应用下次启动时自动打开 Pi Agent 执行监视器</span>
                   </div>
                   <AppSwitch checked={state.general.developer_agent_monitor_auto_open} onCheckedChange={(checked) => updateDeveloperAgentMonitorAutoOpen(checked)} />
-                </label>
+                </label>}
                 <div className="settings-row">
                   <div className="settings-row-copy">
                     <strong>Token 统计小窗</strong>
-                    <span>半透明悬浮展示文本模型输入、输出、总量、缓存命中和请求次数</span>
+                    <span>{isWebBridge
+                      ? '查看本次服务启动以来的文本模型用量'
+                      : '半透明悬浮展示文本模型输入、输出、总量、缓存命中和请求次数'}</span>
                   </div>
                   <div className="settings-action-cell">
                     <button type="button" className="inline-action" onClick={openDeveloperTokenStatsWindow}>
@@ -1896,7 +2353,9 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <div className="settings-row">
                   <div className="settings-row-copy">
                     <strong>Pi Agent 执行监视器</strong>
-                    <span>只读查看窗口打开后的任务输入、助手输出、工具调用和最终结果；关闭后立即停止采集</span>
+                    <span>{isWebBridge
+                    ? '查看当前项目的 Pi Agent 运行状态、活动会话和近期任务'
+                    : '只读查看窗口打开后的任务输入、助手输出、工具调用和最终结果；关闭后立即停止采集'}</span>
                   </div>
                   <div className="settings-action-cell">
                     <button type="button" className="inline-action" onClick={openDeveloperAgentMonitorWindow}>
@@ -1904,24 +2363,475 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                     </button>
                   </div>
                 </div>
-                <div className="settings-row">
+                {!isWebBridge && <div className="settings-row">
                   <div className="settings-row-copy">
                     <strong>配置文件夹</strong>
-                    <span>打开本机配置、工作区缓存和诊断日志所在目录</span>
+                    <span>打开本机配置、工作区缓存和开发者日志所在目录</span>
                   </div>
                   <div className="settings-action-cell">
                     <button type="button" className="inline-action" onClick={openConfigFolder}>
                       打开配置文件夹
                     </button>
                   </div>
-                </div>
+                </div>}
               </>
             )}
           </div>
         </section>
       )}
 
-      {activeTab === 'text-model' && (
+      {activeTab === 'text-model' && isWebBridge && (
+        <section className="settings-page-section">
+          <div className="settings-group-title mb-model-presets-head">
+            <div>
+              <span>文本模型预设</span>
+              <small>每条预设独立配置接口类型、API Key、模型名称与高级参数；点击「设为默认」可指定工作区默认文本模型，项目与多方案生成时可自由切换任意预设。</small>
+            </div>
+            <button
+              type="button"
+              className="secondary-action"
+              disabled={state.modelPresets.length >= 20}
+              onClick={() => {
+                const nextIndex = state.modelPresets.length + 1;
+                const newPreset = createDefaultModelPreset('milorouter', nextIndex, {
+                  isDefault: state.modelPresets.length === 0,
+                });
+                setState((prev) => ({
+                  ...prev,
+                  modelPresets: [...prev.modelPresets, newPreset],
+                }));
+              }}
+            >
+              + 添加模型预设
+            </button>
+          </div>
+          <div className="settings-list mb-model-presets-list">
+            {(() => {
+              if (state.modelPresets.length === 0) {
+                return (
+                  <div className="mb-model-presets-empty">
+                    <span>暂未配置任何文本模型预设。</span>
+                    <span>点击右上角「+ 添加模型预设」配置 MiloRouter 或自定义接口模型，系统将自动将首条设为工作区默认模型。</span>
+                  </div>
+                );
+              }
+
+              const movePreset = (fromIndex: number, delta: number) => {
+                const toIndex = fromIndex + delta;
+                setState((prev) => {
+                  if (toIndex < 0 || toIndex >= prev.modelPresets.length) return prev;
+                  const next = [...prev.modelPresets];
+                  const [moved] = next.splice(fromIndex, 1);
+                  next.splice(toIndex, 0, moved);
+                  return { ...prev, modelPresets: next };
+                });
+              };
+
+              const updatePreset = (index: number, patch: Partial<ModelPreset>) => {
+                setState((prev) => ({
+                  ...prev,
+                  modelPresets: prev.modelPresets.map((item, idx) => (idx === index ? { ...item, ...patch } : item)),
+                }));
+              };
+
+              const setDefaultPreset = (index: number) => {
+                setState((prev) => ({
+                  ...prev,
+                  modelPresets: prev.modelPresets.map((item, idx) => ({ ...item, isDefault: idx === index })),
+                }));
+              };
+
+              const removePreset = (index: number) => {
+                const target = state.modelPresets[index];
+                if (target) {
+                  setPresetFetchedModels((prev) => {
+                    const next = { ...prev };
+                    delete next[target.id];
+                    return next;
+                  });
+                }
+                setState((prev) => {
+                  const next = prev.modelPresets.filter((_, idx) => idx !== index);
+                  if (next.length > 0 && !next.some((item) => item.isDefault)) {
+                    next[0] = { ...next[0], isDefault: true };
+                  }
+                  return { ...prev, modelPresets: next };
+                });
+              };
+
+              const clearPresetModels = (presetId: string) => {
+                setPresetFetchedModels((prev) => {
+                  if (!(presetId in prev)) return prev;
+                  const next = { ...prev };
+                  delete next[presetId];
+                  return next;
+                });
+              };
+
+              const switchPresetProvider = (index: number, preset: ModelPreset, nextProvider: 'milorouter' | 'custom') => {
+                if (preset.profileId === nextProvider) return;
+                clearPresetModels(preset.id);
+                const defaults = textProviderDefaults[nextProvider];
+                const nextBaseUrl = nextProvider === 'milorouter'
+                  ? MILOROUTER_BASE_URL
+                  : preset.baseUrl === MILOROUTER_BASE_URL ? '' : (preset.baseUrl || '');
+                const nextApiKey = preset.apiKey === CONFIGURED_API_KEY_PLACEHOLDER ? '' : (preset.apiKey || '');
+                const patch: Partial<ModelPreset> = {
+                  profileId: nextProvider,
+                  baseUrl: nextBaseUrl,
+                  apiKey: nextApiKey,
+                };
+                if (
+                  nextProvider === 'milorouter'
+                  && preset.contextLengthLimit === DEFAULT_TEXT_CONTEXT_LENGTH_LIMIT
+                  && preset.outputTokenLimit === DEFAULT_TEXT_OUTPUT_TOKEN_LIMIT
+                ) {
+                  patch.contextLengthLimit = defaults.context_length_limit;
+                  patch.outputTokenLimit = defaults.output_token_limit;
+                  patch.multimodalEnabled = defaults.multimodal_enabled;
+                  patch.reasoningEffort = defaults.reasoning_effort;
+                }
+                updatePreset(index, patch);
+              };
+
+              return state.modelPresets.map((preset, index) => {
+                const provider: 'milorouter' | 'custom' = preset.profileId === 'milorouter' ? 'milorouter' : 'custom';
+                const defaults = textProviderDefaults[provider];
+                const fetchedModels = presetFetchedModels[preset.id] || [];
+                const isLoadingModels = presetLoadingModelsId === preset.id;
+                const isTesting = presetTestingId === preset.id;
+                const isAdvancedOpen = Boolean(expandedPresetAdvanced[preset.id]);
+                const savedKeyInfo = savedPresetKeys[preset.id];
+                const isPlaceholderKey = preset.apiKey === CONFIGURED_API_KEY_PLACEHOLDER;
+                const hasKeyConfigured = Boolean(preset.apiKey?.trim());
+                const modelOptions = fetchedModels.length > 0 && preset.modelName?.trim() && !fetchedModels.includes(preset.modelName.trim())
+                  ? [preset.modelName.trim(), ...fetchedModels]
+                  : fetchedModels;
+
+                return (
+                  <div className={`mb-model-preset-card${preset.isDefault ? ' is-default' : ''}`} key={preset.id || index}>
+                    <div className="mb-model-preset-card-head">
+                      <div className="mb-model-preset-title-group">
+                        <strong>预设 #{index + 1}{preset.label.trim() ? ` · ${preset.label.trim()}` : ''}</strong>
+                        {preset.isDefault ? (
+                          <span className="mb-pill is-accent">默认模型</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="mb-inline-btn is-default-action"
+                            onClick={() => setDefaultPreset(index)}
+                          >
+                            设为默认
+                          </button>
+                        )}
+                        <span className={`mb-pill ${hasKeyConfigured ? 'is-ready' : 'is-neutral'}`}>
+                          {hasKeyConfigured ? '已填 Key' : '未配 Key'}
+                        </span>
+                      </div>
+                      <div className="mb-model-preset-actions">
+                        <button
+                          type="button"
+                          className="mb-inline-btn"
+                          disabled={index === 0}
+                          onClick={() => movePreset(index, -1)}
+                        >
+                          上移
+                        </button>
+                        <button
+                          type="button"
+                          className="mb-inline-btn"
+                          disabled={index === state.modelPresets.length - 1}
+                          onClick={() => movePreset(index, 1)}
+                        >
+                          下移
+                        </button>
+                        <button
+                          type="button"
+                          className="mb-inline-btn is-danger"
+                          onClick={() => removePreset(index)}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mb-model-preset-fields">
+                      <label>
+                        <span>展示名称 *</span>
+                        <input
+                          type="text"
+                          maxLength={48}
+                          placeholder="例如：DeepSeek 快速模型 / 旗舰深度模型"
+                          value={preset.label}
+                          onChange={(event) => updatePreset(index, { label: event.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>简短说明（可选）</span>
+                        <input
+                          type="text"
+                          maxLength={160}
+                          placeholder="例如：响应速度快、成本低，适合初稿与多方案对比"
+                          value={preset.description || ''}
+                          onChange={(event) => updatePreset(index, { description: event.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>接口类型 *</span>
+                        <AppSelect
+                          aria-label={`预设 ${index + 1} 接口类型`}
+                          value={provider}
+                          onValueChange={(val) => switchPresetProvider(index, preset, val === 'milorouter' ? 'milorouter' : 'custom')}
+                        >
+                          {presetProviderOptions.map((opt) => (
+                            <option value={opt.value} key={opt.value}>{opt.label}</option>
+                          ))}
+                        </AppSelect>
+                      </label>
+                      <label>
+                        <span>Base URL *</span>
+                        <input
+                          type="text"
+                          value={provider === 'milorouter' ? MILOROUTER_BASE_URL : (preset.baseUrl || '')}
+                          placeholder={provider === 'milorouter' ? MILOROUTER_BASE_URL : '例如 https://api.openai.com/v1'}
+                          disabled={provider === 'milorouter'}
+                          onChange={(event) => {
+                            clearPresetModels(preset.id);
+                            updatePreset(index, { baseUrl: event.target.value });
+                          }}
+                        />
+                      </label>
+                      <label className="is-full-span">
+                        <span>API Key *（每条预设独立加密保存）</span>
+                        <div className="mb-model-preset-control-row">
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={isPlaceholderKey ? '' : (preset.apiKey || '')}
+                            placeholder={isPlaceholderKey
+                              ? (savedKeyInfo?.maskedApiKey ? `已配置（${savedKeyInfo.maskedApiKey}），输入新 Key 可替换` : '已配置，输入新 Key 可替换')
+                              : '请输入该预设的 API Key'}
+                            onChange={(event) => {
+                              clearPresetModels(preset.id);
+                              updatePreset(index, { apiKey: event.target.value });
+                            }}
+                          />
+                          {savedKeyInfo?.hasApiKey && (
+                            <button
+                              type="button"
+                              className="inline-action"
+                              onClick={() => {
+                                clearPresetModels(preset.id);
+                                updatePreset(index, {
+                                  apiKey: preset.apiKey ? '' : CONFIGURED_API_KEY_PLACEHOLDER,
+                                });
+                              }}
+                            >
+                              {preset.apiKey ? '清除' : '恢复'}
+                            </button>
+                          )}
+                        </div>
+                      </label>
+                      <label className="is-full-span">
+                        <span>模型名称 *（支持获取列表后选择或手动输入）</span>
+                        <div className="mb-model-preset-control-row">
+                          {modelOptions.length > 0 ? (
+                            <AppSelect
+                              aria-label={`预设 ${index + 1} 模型名称`}
+                              searchable={modelOptions.length > 8}
+                              searchPlaceholder="搜索可用模型..."
+                              value={preset.modelName || ''}
+                              onValueChange={(val) => updatePreset(index, { modelName: val })}
+                            >
+                              {modelOptions.map((model) => (
+                                <option value={model} key={model}>{model}</option>
+                              ))}
+                            </AppSelect>
+                          ) : (
+                            <input
+                              type="text"
+                              placeholder={provider === 'milorouter' ? '例如 deepseek-v4.1-flash，或点击右侧「获取」' : '例如 deepseek-chat，或点击右侧「获取」'}
+                              value={preset.modelName || ''}
+                              onChange={(event) => updatePreset(index, { modelName: event.target.value })}
+                            />
+                          )}
+                          {modelOptions.length > 0 && (
+                            <button
+                              type="button"
+                              className="inline-action"
+                              onClick={() => clearPresetModels(preset.id)}
+                            >
+                              手输
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="inline-action"
+                            onClick={() => { void fetchPresetModels(preset); }}
+                            disabled={isLoadingModels || isTesting}
+                          >
+                            {isLoadingModels && <InlineSpinner />}
+                            {isLoadingModels ? '获取中' : '获取'}
+                          </button>
+                          <button
+                            type="button"
+                            className="inline-action"
+                            onClick={() => { void testPresetConfig(preset); }}
+                            disabled={isTesting || isLoadingModels}
+                          >
+                            {isTesting && <InlineSpinner />}
+                            {isTesting ? '测试中' : '测试'}
+                          </button>
+                        </div>
+                      </label>
+                    </div>
+
+                    <div className="mb-model-preset-advanced">
+                      <button
+                        type="button"
+                        className="mb-model-preset-advanced-toggle"
+                        aria-expanded={isAdvancedOpen}
+                        onClick={() => setExpandedPresetAdvanced((prev) => ({ ...prev, [preset.id]: !prev[preset.id] }))}
+                      >
+                        <span>高级参数</span>
+                        <small>
+                          上下文 {preset.contextLengthLimit || defaults.context_length_limit}
+                          {' · '}输出 {preset.outputTokenLimit || defaults.output_token_limit}
+                          {' · '}并发 {preset.concurrencyLimit || defaults.concurrency_limit}
+                          {' · '}{normalizeAiRequestMode(preset.requestMode) === 'stream' ? '流式' : '普通'}
+                          {' · '}{preset.multimodalEnabled ? '多模态开' : '多模态关'}
+                        </small>
+                        <em>{isAdvancedOpen ? '收起' : '展开'}</em>
+                      </button>
+
+                      {isAdvancedOpen && (
+                        <div className="mb-model-preset-advanced-grid">
+                          <div className="mb-preset-switch-field">
+                            <div>
+                              <strong>支持多模态</strong>
+                              <span>开启后允许文本模型接收图片</span>
+                            </div>
+                            <AppSwitch
+                              aria-label={`预设 ${index + 1} 支持多模态`}
+                              checked={Boolean(preset.multimodalEnabled)}
+                              onCheckedChange={(checked) => updatePreset(index, { multimodalEnabled: checked })}
+                            />
+                          </div>
+                          <label>
+                            <span>模型思考强度</span>
+                            <input
+                              type="text"
+                              value={preset.reasoningEffort || ''}
+                              placeholder="例如 high / medium；留空则使用默认"
+                              onChange={(event) => updatePreset(index, { reasoningEffort: event.target.value })}
+                            />
+                          </label>
+                          <label>
+                            <span>上下文长度限制</span>
+                            <input
+                              type="number"
+                              min={1}
+                              step={1}
+                              value={preset.contextLengthLimit ? preset.contextLengthLimit : ''}
+                              placeholder={String(defaults.context_length_limit)}
+                              onChange={(event) => {
+                                const parsed = parseTextContextLengthInput(event.target.value);
+                                updatePreset(index, { contextLengthLimit: parsed === '' ? 0 : parsed });
+                              }}
+                              onBlur={() => {
+                                if (!preset.contextLengthLimit) {
+                                  updatePreset(index, { contextLengthLimit: defaults.context_length_limit });
+                                }
+                              }}
+                            />
+                          </label>
+                          <label>
+                            <span>输出 token 上限</span>
+                            <input
+                              type="number"
+                              min={1}
+                              step={1}
+                              value={preset.outputTokenLimit ? preset.outputTokenLimit : ''}
+                              placeholder={String(defaults.output_token_limit)}
+                              onChange={(event) => {
+                                const parsed = parseTextOutputTokenLimitInput(event.target.value);
+                                updatePreset(index, { outputTokenLimit: parsed === '' ? 0 : parsed });
+                              }}
+                              onBlur={() => {
+                                if (!preset.outputTokenLimit) {
+                                  updatePreset(index, { outputTokenLimit: defaults.output_token_limit });
+                                }
+                              }}
+                            />
+                          </label>
+                          <label>
+                            <span>并发上限</span>
+                            <input
+                              type="number"
+                              min={1}
+                              step={1}
+                              value={preset.concurrencyLimit ? preset.concurrencyLimit : ''}
+                              placeholder={String(defaults.concurrency_limit)}
+                              onChange={(event) => {
+                                const parsed = parseTextConcurrencyLimitInput(event.target.value);
+                                updatePreset(index, { concurrencyLimit: parsed === '' ? 0 : parsed });
+                              }}
+                              onBlur={() => {
+                                if (!preset.concurrencyLimit) {
+                                  updatePreset(index, { concurrencyLimit: defaults.concurrency_limit });
+                                }
+                              }}
+                            />
+                          </label>
+                          <label>
+                            <span>请求方式</span>
+                            <AppSelect
+                              aria-label={`预设 ${index + 1} 请求方式`}
+                              value={normalizeAiRequestMode(preset.requestMode)}
+                              onValueChange={(val) => updatePreset(index, { requestMode: val as AiRequestMode })}
+                            >
+                              {aiRequestModeOptions.map((option) => (
+                                <option value={option.value} key={option.value}>{option.label}</option>
+                              ))}
+                            </AppSelect>
+                          </label>
+                          <div className="mb-preset-temp-field is-full-span">
+                            <div>
+                              <strong>模型温度</strong>
+                              <span>默认关闭以兼容不支持温度参数的模型；开启后数值越低输出越稳定</span>
+                            </div>
+                            <div className={`settings-temperature-control ${preset.temperatureEnabled ? '' : 'is-disabled'}`}>
+                              <AppSwitch
+                                aria-label={`预设 ${index + 1} 启用模型温度`}
+                                checked={Boolean(preset.temperatureEnabled)}
+                                onCheckedChange={(checked) => updatePreset(index, { temperatureEnabled: checked })}
+                              />
+                              <input
+                                className="settings-temperature-slider"
+                                type="range"
+                                aria-label={`预设 ${index + 1} 模型温度`}
+                                min={0}
+                                max={2}
+                                step={0.1}
+                                value={normalizeTextTemperature(preset.temperature)}
+                                disabled={!preset.temperatureEnabled}
+                                onChange={(event) => updatePreset(index, { temperature: parseTextTemperatureInput(event.target.value) })}
+                              />
+                              <output>{normalizeTextTemperature(preset.temperature).toFixed(1)}</output>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'text-model' && !isWebBridge && (
         <section className={`settings-page-section${state.textModel.provider === 'official' ? ' settings-official-api' : ''}`}>
           <div className="settings-group-title">服务商配置</div>
           <div className="settings-list">
@@ -1930,37 +2840,90 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <strong>服务提供商</strong>
                 {state.textModel.provider !== 'official' && <span>选择服务商会自动使用预置 Base URL；只有自定义服务商允许修改</span>}
               </div>
-              <select
-                ref={textProviderRef}
+              <AppSelect
+                aria-label="文本模型服务提供商"
                 value={state.textModel.provider}
-                onChange={(event) => updateTextModelProvider(event.target.value as TextModelProvider)}
+                onValueChange={(val) => updateTextModelProvider(val as TextModelProvider)}
               >
-                {!textModelProviders.some((item) => item.value === state.textModel.provider) && (
-                  <option value={state.textModel.provider}>{state.textModel.provider}（当前配置）</option>
-                )}
                 {textModelProviders.map((provider) => (
                   <option value={provider.value} key={provider.value}>{provider.label}</option>
                 ))}
-              </select>
+              </AppSelect>
             </label>
           </div>
-          {state.textModel.provider === 'official' ? (
-            <OfficialApiPanel
-              tab={officialApiTab}
-              onTabChange={setOfficialApiTab}
-              modelControls={(
+          {!isWebBridge && state.textModel.provider === 'official' ? (
+            <>
+              <div className="settings-list">
                 <label className="settings-row">
                   <div className="settings-row-copy"><strong>模型类型</strong></div>
-                  <select
+                  <AppSelect
+                    aria-label="官方 API 模型类型"
                     value={state.officialApiModelType}
-                    onChange={(event) => updateOfficialApiModelType(event.target.value as ClientConfig['official_api_model_type'])}
+                    onValueChange={(val) => updateOfficialApiModelType(val as ClientConfig['official_api_model_type'])}
                   >
                     <option value="cost-effective">性价比优先</option>
                     <option value="high-quality">高质量优先</option>
-                  </select>
+                  </AppSelect>
                 </label>
-              )}
-            />
+                <OfficialAccountControls
+                  onViewOrders={() => setOfficialApiTab('orders')}
+                  rechargeRequested={configLoaded && rechargeRequested}
+                  onRechargeRequestHandled={() => setRechargeRequested(false)}
+                />
+              </div>
+              <div className="official-api-details">
+                <div className="official-api-tabs" role="tablist" aria-label="官方账户信息" onKeyDown={handleOfficialApiTabKeyDown}>
+                  {accountTabs.map((tab) => (
+                    <button
+                      type="button"
+                      className={`official-api-tab${officialApiTab === tab.id ? ' is-active' : ''}`}
+                      role="tab"
+                      id={`official-api-tab-${tab.id}`}
+                      aria-controls={`official-api-panel-${tab.id}`}
+                      aria-selected={officialApiTab === tab.id}
+                      tabIndex={officialApiTab === tab.id ? 0 : -1}
+                      key={tab.id}
+                      onClick={() => setOfficialApiTab(tab.id)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  className="official-api-tab-content"
+                  role="tabpanel"
+                  id={`official-api-panel-${officialApiTab}`}
+                  aria-labelledby={`official-api-tab-${officialApiTab}`}
+                  tabIndex={0}
+                >
+                  {officialApiTab === 'statement' ? (
+                    <div className="settings-row">
+                      <div className="settings-row-copy official-api-statement" style={{ gridColumn: '1 / -1' }}>
+                        <strong>充值即代表您认可以下协议</strong>
+                        <ul>
+                          <li>为简化操作流程，允许无账号充值（最多100元），但该模式一旦您的电脑出现故障，换设备、重装软件、清理缓存等，会导致余额无法找回，<strong>长期使用一定要绑定邮箱</strong>！</li>
+                          <li>官方API特色：为保证高可用，<strong>彻底解决模型报错、标书生成一半就失败的问题</strong>。官方API采用多供应商、多模型路由的模式，故成本不确定，具体费用取决于您当时被路由到的模型服务商。</li>
+                          <li>关于计费：我们会在您被路由到的模型<strong>成本上额外增加30%</strong>，用作服务器运维、税费、利润等。milobid 会甄选优质服务商，并大批量采购以拿到更优惠的成本价，可以确定的是即使增加了30%，性价比优先模式下，也<strong>比DeepSeek官网的价格更低。</strong></li>
+                          <li>
+                            模型类型：
+                            <ul>
+                              <li>性价比优先：会优选价格最低的模型，当低价模型不可用时按价格由低到高排序逐个重试</li>
+                              <li>高质量优先：会优选质量更高的模型，当高质量模型不可用时，按性能从高到低逐个重试</li>
+                            </ul>
+                          </li>
+                        </ul>
+                      </div>
+                    </div>
+                  ) : officialApiTab === 'orders' ? (
+                    <OfficialOrdersPanel />
+                  ) : officialApiTab === 'invoice' ? (
+                    <OfficialInvoicePanel />
+                  ) : (
+                    <OfficialTransactionsPanel />
+                  )}
+                </div>
+              </div>
+            </>
           ) : (
             <>
               <div className="settings-list">
@@ -1980,18 +2943,23 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>API Key</strong>
-                    <span>仅保存在本机配置文件中，不暴露给 Renderer 以外的原始能力</span>
+                    <span>{isWebBridge ? '由服务器加密保存' : '仅保存在本机配置文件中，不暴露给 Renderer 以外的原始能力'}</span>
                   </div>
-                  <InputWithAction
+                  {isWebBridge && !textProviderKeyUrl ? <input
+                    type="password"
+                    value={state.textModel.api_key}
+                    placeholder="请输入文本模型 API Key"
+                    onChange={(event) => updateTextModelConfig({ api_key: event.target.value }, { clearModels: true })}
+                  /> : <InputWithAction
                     type="password"
                     value={state.textModel.api_key}
                     placeholder="请输入文本模型 API Key"
                     onChange={(event) => updateTextModelConfig({ api_key: event.target.value }, { clearModels: true })}
                     actionLabel="获取"
                     actionTitle="打开当前服务商的 API Key 获取页面"
-                    actionDisabled={!textProviderApiKeyUrls[state.textModel.provider]}
+                    actionDisabled={!textProviderKeyUrl}
                     onAction={() => { void openTextProviderApiKeyPage(); }}
-                  />
+                  />}
                 </label>
                 <label className="settings-row">
                   <div className="settings-row-copy">
@@ -2000,12 +2968,15 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                   </div>
                   <div className="settings-control-with-action">
                     {textModels.length > 0 ? (
-                      <select
+                      <AppSelect
+                        aria-label="文本模型名称"
+                        searchable={textModels.length > 8}
+                        searchPlaceholder="搜索可用模型..."
                         value={state.textModel.model_name}
-                        onChange={(event) => updateTextModelName(event.target.value)}
+                        onValueChange={(val) => updateTextModelName(val)}
                       >
                         {textModels.map((model) => <option value={model} key={model}>{model}</option>)}
-                      </select>
+                      </AppSelect>
                     ) : (
                       <input
                         type="text"
@@ -2033,10 +3004,10 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
 
               <div className="settings-group-title settings-group-title-with-action">
                 <span>高级参数</span>
-                <button type="button" className="inline-action settings-group-action" onClick={fetchTextModelInfo} disabled={loadingModelInfo}>
+                {!isWebBridge && <button type="button" className="inline-action settings-group-action" onClick={fetchTextModelInfo} disabled={loadingModelInfo}>
                   {loadingModelInfo && <InlineSpinner />}
                   {loadingModelInfo ? '填充中' : '自动填充高级参数'}
-                </button>
+                </button>}
               </div>
               <div className="settings-list">
                 <div className="settings-row">
@@ -2051,16 +3022,17 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>模型思考强度</strong>
-                    <span>可手动录入，自动填充后可选择模型明确支持的档位；选择默认时不发送参数</span>
+                    <span>{isWebBridge ? '填写模型支持的思考强度，留空时使用模型默认值' : '可手动录入，自动填充后可选择模型明确支持的档位；选择默认时不发送参数'}</span>
                   </div>
                   {reasoningEfforts.length > 0 ? (
-                    <select
+                    <AppSelect
+                      aria-label="模型思考强度"
                       value={state.textModel.reasoning_effort}
-                      onChange={(event) => updateTextModelConfig({ reasoning_effort: event.target.value })}
+                      onValueChange={(val) => updateTextModelConfig({ reasoning_effort: val })}
                     >
                       <option value="">默认</option>
                       {reasoningEfforts.map((effort) => <option value={effort} key={effort}>{effort}</option>)}
-                    </select>
+                    </AppSelect>
                   ) : (
                     <input
                       type="text"
@@ -2073,7 +3045,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>上下文长度限制</strong>
-                    <span>可手动录入或自动填充；处理长文本时会自动截断并分批处理</span>
+                    <span>{isWebBridge ? '按所选模型填写；处理长文本时会自动分批' : '可手动录入或自动填充；处理长文本时会自动截断并分批处理'}</span>
                   </div>
                   <input
                     type="number"
@@ -2087,7 +3059,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <label className="settings-row">
                   <div className="settings-row-copy">
                     <strong>输出token上限</strong>
-                    <span>可手动录入或自动填充；留空时使用默认值 {currentTextProviderDefault.output_token_limit}</span>
+                    <span>{isWebBridge ? '留空时使用默认值' : '可手动录入或自动填充；留空时使用默认值'} {currentTextProviderDefault.output_token_limit}</span>
                   </div>
                   <input
                     type="number"
@@ -2138,15 +3110,175 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                     <strong>请求方式</strong>
                     <span>流式请求只影响后端调用方式，应用仍等待完整结果后继续流程</span>
                   </div>
-                  <select
+                  <AppSelect
+                    aria-label="文本模型请求方式"
                     value={state.textModel.request_mode}
-                    onChange={(event) => updateTextModelConfig({ request_mode: event.target.value as AiRequestMode })}
+                    onValueChange={(val) => updateTextModelConfig({ request_mode: val as AiRequestMode })}
                   >
                     {aiRequestModeOptions.map((option) => (
                       <option value={option.value} key={option.value}>{option.label}</option>
                     ))}
-                  </select>
+                  </AppSelect>
                 </label>
+              </div>
+
+              <div className="settings-group-title mb-tier-routing-group-title mb-model-presets-head">
+                <div>
+                  <span>可选模型预设列表</span>
+                  <small>管理员在此配置供项目与多方案自由切换的模型预设；所有编标流程、提示词与合规检查保持一致，仅切换底层模型</small>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={state.modelPresets.length >= 20}
+                  onClick={() => {
+                    const allProfiles = getCurrentTextModelProfiles();
+                    const selectableProviders = textModelProviders.filter((p) => !isWebBridge || p.value !== 'official');
+                    const firstReady = selectableProviders.find((p) => Boolean(allProfiles[p.value]?.api_key?.trim()))
+                      || selectableProviders.find((p) => p.value === state.textModel.provider)
+                      || selectableProviders[0];
+                    const nextIndex = state.modelPresets.length + 1;
+                    const newId = `preset-${Date.now().toString(36).slice(-4)}-${nextIndex}`;
+                    setState((prev) => ({
+                      ...prev,
+                      modelPresets: [
+                        ...prev.modelPresets,
+                        {
+                          id: newId,
+                          label: `模型预设 ${nextIndex}`,
+                          description: '',
+                          profileId: firstReady?.value || '',
+                          modelName: '',
+                        },
+                      ],
+                    }));
+                  }}
+                >
+                  + 添加模型预设
+                </button>
+              </div>
+              <div className="settings-list mb-model-presets-list">
+                {(() => {
+                  const allProfiles = getCurrentTextModelProfiles();
+                  const selectableProviders = textModelProviders.filter((p) => !isWebBridge || p.value !== 'official');
+                  if (state.modelPresets.length === 0) {
+                    return (
+                      <div className="mb-model-presets-empty">
+                        <span>暂未配置额外模型预设，所有项目默认使用上方「工作区默认文本模型」。</span>
+                        <span>点击右上角「+ 添加模型预设」即可按服务商与模型名配置多套预设（如高速经济模型、旗舰推理模型），方便在立项和多方案生成时按需切换。</span>
+                      </div>
+                    );
+                  }
+                  const movePreset = (fromIndex: number, delta: number) => {
+                    const toIndex = fromIndex + delta;
+                    setState((prev) => {
+                      if (toIndex < 0 || toIndex >= prev.modelPresets.length) return prev;
+                      const next = [...prev.modelPresets];
+                      const [moved] = next.splice(fromIndex, 1);
+                      next.splice(toIndex, 0, moved);
+                      return { ...prev, modelPresets: next };
+                    });
+                  };
+                  const updatePreset = (index: number, patch: Partial<ModelPreset>) => {
+                    setState((prev) => ({
+                      ...prev,
+                      modelPresets: prev.modelPresets.map((item, idx) => (idx === index ? { ...item, ...patch } : item)),
+                    }));
+                  };
+                  const removePreset = (index: number) => {
+                    setState((prev) => ({
+                      ...prev,
+                      modelPresets: prev.modelPresets.filter((_, idx) => idx !== index),
+                    }));
+                  };
+                  return state.modelPresets.map((preset, index) => (
+                    <div className="mb-model-preset-card" key={preset.id || index}>
+                      <div className="mb-model-preset-card-head">
+                        <strong>预设 #{index + 1}{preset.label.trim() ? ` · ${preset.label.trim()}` : ''}</strong>
+                        <div className="mb-model-preset-actions">
+                          <button
+                            type="button"
+                            className="mb-inline-btn"
+                            disabled={index === 0}
+                            onClick={() => movePreset(index, -1)}
+                          >
+                            上移
+                          </button>
+                          <button
+                            type="button"
+                            className="mb-inline-btn"
+                            disabled={index === state.modelPresets.length - 1}
+                            onClick={() => movePreset(index, 1)}
+                          >
+                            下移
+                          </button>
+                          <button
+                            type="button"
+                            className="mb-inline-btn is-danger"
+                            onClick={() => removePreset(index)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mb-model-preset-fields">
+                        <label>
+                          <span>展示名称 *</span>
+                          <input
+                            type="text"
+                            maxLength={48}
+                            placeholder="例如：DeepSeek 快速模型 / 旗舰深度模型"
+                            value={preset.label}
+                            onChange={(event) => updatePreset(index, { label: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          <span>绑定服务商 *</span>
+                          <AppSelect
+                            aria-label={`预设 ${index + 1} 绑定服务商`}
+                            value={preset.profileId}
+                            onValueChange={(val) => updatePreset(index, {
+                              profileId: val,
+                              modelName: val ? preset.modelName : '',
+                            })}
+                          >
+                            <option value="">请选择已配置服务商</option>
+                            {selectableProviders.map((p) => {
+                              const prof = allProfiles[p.value];
+                              const hasKey = Boolean(prof?.api_key?.trim());
+                              const suffix = hasKey && prof?.model_name ? ` · ${prof.model_name}` : hasKey ? ' · 已配 Key' : ' · 未配 Key';
+                              return (
+                                <option value={p.value} key={p.value}>
+                                  {p.label}{suffix}
+                                </option>
+                              );
+                            })}
+                          </AppSelect>
+                        </label>
+                        <label>
+                          <span>指定模型名（可选）</span>
+                          <input
+                            type="text"
+                            disabled={!preset.profileId}
+                            placeholder={preset.profileId ? '留空则使用该服务商默认模型' : '请先选择服务商'}
+                            value={preset.modelName || ''}
+                            onChange={(event) => updatePreset(index, { modelName: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          <span>简短说明（可选）</span>
+                          <input
+                            type="text"
+                            maxLength={160}
+                            placeholder="例如：响应速度快、成本低，适合初稿与多方案对比"
+                            value={preset.description || ''}
+                            onChange={(event) => updatePreset(index, { description: event.target.value })}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ));
+                })()}
               </div>
             </>
           )}
@@ -2154,7 +3286,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       )}
 
       {activeTab === 'image-model' && (
-        <section className={`settings-page-section${state.imageModel.provider === 'official' ? ' settings-official-api' : ''}`}>
+        <section className="settings-page-section">
           <div className={`image-model-status is-${imageModelStatus}`}>
             <div>
               <strong>接口状态：{currentImageStatus.label}</strong>
@@ -2169,225 +3301,211 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>服务提供商</strong>
-                {state.imageModel.provider !== 'official' && <span>各家生图接口不统一，先选择服务商再配置模型</span>}
+                <span>各家生图接口不统一，先选择服务商再配置模型</span>
               </div>
-              <select
+              <AppSelect
+                aria-label="生图服务提供商"
                 value={state.imageModel.provider}
-                onChange={(event) => {
-                  const provider = event.target.value as ImageModelProvider;
+                onValueChange={(val) => {
+                  const provider = val as ImageModelProvider;
                   updateImageModelProvider(provider);
                 }}
               >
-                {!imageProviders.some((item) => item.value === state.imageModel.provider) && (
-                  <option value={state.imageModel.provider}>{state.imageModel.provider}（当前配置）</option>
-                )}
-                {imageProviders.map((provider) => (
-                  <option value={provider.value} key={provider.value}>{provider.label}</option>
+                {imageProviders.filter((provider) => !isWebBridge || provider.value !== 'official').map((provider) => (
+                  <option value={provider.value} key={provider.value}>{isWebBridge && provider.value === 'jinlong' ? '金龙中转站' : provider.label}</option>
                 ))}
-              </select>
+              </AppSelect>
             </label>
-            {state.imageModel.provider !== 'official' && (
-              <>
-                <label className="settings-row">
-                  <div className="settings-row-copy">
-                    <strong>Base URL</strong>
-                    <span>{getImageBaseUrlDescription(state.imageModel.provider)}</span>
-                  </div>
+            {isWebBridge && savedConfig?.image_model.provider === 'official' && (
+              <p role="status">请选择并保存一个生图服务商，然后测试生图配置。</p>
+            )}
+            <label className="settings-row">
+              <div className="settings-row-copy">
+                <strong>Base URL</strong>
+                <span>{getImageBaseUrlDescription(state.imageModel.provider)}</span>
+              </div>
+              <input
+                type="text"
+                value={state.imageModel.base_url || ''}
+                placeholder={state.imageModel.provider === 'custom' ? 'https://api.example.com/v1' : state.imageModel.provider === 'comfyui' ? 'http://127.0.0.1:8188' : imageProviderDefaults[state.imageModel.provider].base_url}
+                onChange={(event) => updateImageModelConfig({ base_url: event.target.value }, { clearModels: true })}
+                disabled={state.imageModel.provider !== 'custom' && state.imageModel.provider !== 'comfyui'}
+              />
+            </label>
+            {state.imageModel.provider !== 'comfyui' && (
+            <label className="settings-row">
+              <div className="settings-row-copy">
+                <strong>API Key</strong>
+                <span>{getImageApiKeyDescription(state.imageModel.provider)}</span>
+              </div>
+              {isWebBridge && !imageProviderKeyUrl ? <input
+                type="password"
+                value={state.imageModel.api_key}
+                placeholder="请输入生图服务 API Key"
+                onChange={(event) => updateImageModelConfig({ api_key: event.target.value }, { clearModels: true })}
+              /> : <InputWithAction
+                type="password"
+                value={state.imageModel.api_key}
+                placeholder="请输入生图服务 API Key"
+                onChange={(event) => updateImageModelConfig({ api_key: event.target.value }, { clearModels: true })}
+                actionLabel="获取"
+                actionTitle="打开当前生图服务商的 API Key 获取页面"
+                onAction={() => { void openImageProviderApiKeyPage(); }}
+              />}
+            </label>
+            )}
+            {state.imageModel.provider === 'comfyui' && (
+            <label className="settings-row">
+              <div className="settings-row-copy">
+                <strong>工作流 JSON</strong>
+                <span>{getImageModelDescription(state.imageModel.provider)}</span>
+              </div>
+              <textarea
+                rows={6}
+                value={state.imageModel.comfyui_workflow || ''}
+                placeholder={getImageModelPlaceholder(state.imageModel.provider)}
+                onChange={(event) => updateImageModelConfig({ comfyui_workflow: event.target.value })}
+              />
+            </label>
+            )}
+            <label className="settings-row">
+              <div className="settings-row-copy">
+                <strong>模型名称</strong>
+                <span>{state.imageModel.provider === 'comfyui' ? 'ComfyUI 由工作流决定模型，无需填写模型名称' : getImageModelDescription(state.imageModel.provider)}</span>
+              </div>
+              <div className="settings-control-with-action">
+                {state.imageModel.provider !== 'comfyui' && (imageModels.length > 0 ? (
+                  <AppSelect
+                    aria-label="生图模型名称"
+                    searchable={imageModels.length > 8}
+                    searchPlaceholder="搜索可用模型..."
+                    value={state.imageModel.model_name}
+                    onValueChange={(val) => updateImageModelConfig({ model_name: val })}
+                  >
+                    {imageModels.map((model) => <option value={model} key={model}>{model}</option>)}
+                  </AppSelect>
+                ) : (
                   <input
                     type="text"
-                    value={state.imageModel.base_url || ''}
-                    placeholder={state.imageModel.provider === 'custom' ? 'https://api.example.com/v1' : state.imageModel.provider === 'comfyui' ? 'http://127.0.0.1:8188' : imageProviderDefaults[state.imageModel.provider].base_url}
-                    onChange={(event) => updateImageModelConfig({ base_url: event.target.value }, { clearModels: true })}
-                    disabled={state.imageModel.provider !== 'custom' && state.imageModel.provider !== 'comfyui'}
-                  />
-                </label>
-                {state.imageModel.provider !== 'comfyui' && (
-                <label className="settings-row">
-                  <div className="settings-row-copy">
-                    <strong>API Key</strong>
-                    <span>{getImageApiKeyDescription(state.imageModel.provider)}</span>
-                  </div>
-                  <InputWithAction
-                    type="password"
-                    value={state.imageModel.api_key}
-                    placeholder="请输入生图服务 API Key"
-                    onChange={(event) => updateImageModelConfig({ api_key: event.target.value }, { clearModels: true })}
-                    actionLabel="获取"
-                    actionTitle="打开当前生图服务商的 API Key 获取页面"
-                    onAction={() => { void openImageProviderApiKeyPage(); }}
-                  />
-                </label>
-                )}
-                {state.imageModel.provider === 'comfyui' && (
-                <label className="settings-row">
-                  <div className="settings-row-copy">
-                    <strong>工作流 JSON</strong>
-                    <span>{getImageModelDescription(state.imageModel.provider)}</span>
-                  </div>
-                  <textarea
-                    rows={6}
-                    value={state.imageModel.comfyui_workflow || ''}
+                    value={state.imageModel.model_name}
                     placeholder={getImageModelPlaceholder(state.imageModel.provider)}
-                    onChange={(event) => updateImageModelConfig({ comfyui_workflow: event.target.value })}
+                    onChange={(event) => updateImageModelConfig({ model_name: event.target.value })}
                   />
-                </label>
+                ))}
+                {state.imageModel.provider !== 'comfyui' && (
+                <button
+                  type="button"
+                  className="inline-action"
+                  onClick={fetchImageModels}
+                  disabled={loadingModels === 'image'}
+                >
+                  {loadingModels === 'image' && <InlineSpinner />}
+                  {loadingModels === 'image' ? '获取中' : '获取'}
+                </button>
                 )}
-                <label className="settings-row">
-                  <div className="settings-row-copy">
-                    <strong>模型名称</strong>
-                    <span>{state.imageModel.provider === 'comfyui' ? 'ComfyUI 由工作流决定模型，无需填写模型名称' : getImageModelDescription(state.imageModel.provider)}</span>
-                  </div>
-                  <div className="settings-control-with-action">
-                    {state.imageModel.provider !== 'comfyui' && (imageModels.length > 0 ? (
-                      <select
-                        value={state.imageModel.model_name}
-                        onChange={(event) => updateImageModelConfig({ model_name: event.target.value })}
-                      >
-                        {imageModels.map((model) => <option value={model} key={model}>{model}</option>)}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        value={state.imageModel.model_name}
-                        placeholder={getImageModelPlaceholder(state.imageModel.provider)}
-                        onChange={(event) => updateImageModelConfig({ model_name: event.target.value })}
-                      />
-                    ))}
-                    {state.imageModel.provider !== 'comfyui' && (
-                    <button
-                      type="button"
-                      className="inline-action"
-                      onClick={fetchImageModels}
-                      disabled={loadingModels === 'image'}
-                    >
-                      {loadingModels === 'image' && <InlineSpinner />}
-                      {loadingModels === 'image' ? '获取中' : '获取'}
-                    </button>
-                    )}
-                    <button type="button" className="inline-action" onClick={testImageConfig} disabled={testingImageModel}>
-                      {testingImageModel && <InlineSpinner />}
-                      {testingImageModel ? '测试中' : '测试'}
-                    </button>
-                  </div>
-                </label>
-              </>
-            )}
+                <button type="button" className="inline-action" onClick={testImageConfig} disabled={testingImageModel}>
+                  {testingImageModel && <InlineSpinner />}
+                  {testingImageModel ? '测试中' : '测试'}
+                </button>
+              </div>
+            </label>
           </div>
 
-          {state.imageModel.provider === 'official' ? (
-            <OfficialApiPanel
-              tab={officialApiTab}
-              onTabChange={setOfficialApiTab}
-              modelControls={(
-                <div className="settings-row">
-                  <div className="settings-row-copy"><strong>模型类型</strong></div>
-                  <div className="settings-control-with-action">
-                    <span>性价比优先</span>
-                    <button type="button" className="inline-action" onClick={testImageConfig} disabled={testingImageModel}>
-                      {testingImageModel && <InlineSpinner />}
-                      {testingImageModel ? '测试中' : '测试'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            />
-          ) : (
-            <>
-              <div className="settings-group-title">高级参数</div>
-              <div className="settings-list">
-                <label className="settings-row">
-                  <div className="settings-row-copy">
-                    <strong>图片尺寸</strong>
-                    <span>{state.imageModel.provider === 'google-ai-studio'
-                      ? '使用 Google AI Studio 官方 imageSize 枚举'
-                      : state.imageModel.provider === 'comfyui'
-                        ? '尺寸会注入工作流的 Latent 节点（宽×高）'
-                        : state.imageModel.provider === 'agnes' && state.imageModel.model_name === 'agnes-image-2.1-flash'
-                          ? 'Agnes Image 2.1 Flash 使用 1K 至 4K 尺寸档位'
-                          : state.imageModel.provider === 'agnes'
-                            ? 'Agnes Image 2.0 Flash 使用官方支持的具体尺寸'
-                            : '使用 OpenAI Image API 官方常用尺寸枚举'}</span>
-                  </div>
-                  <select
-                    value={state.imageModel.image_size}
-                    onChange={(event) => updateImageModelConfig({ image_size: event.target.value as ImageModelSize })}
-                  >
-                    {!currentImageSizeSupported && (
-                      <option value={state.imageModel.image_size} disabled>
-                        {state.imageModel.image_size}（当前模型不支持，请重新选择）
-                      </option>
-                    )}
-                    {currentImageSizeOptions.map((option) => (
-                      <option value={option.value} key={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </label>
-                {state.imageModel.provider === 'agnes' && state.imageModel.model_name === 'agnes-image-2.1-flash' && (
-                  <label className="settings-row">
-                    <div className="settings-row-copy">
-                      <strong>图片宽高比</strong>
-                      <span>与 1K 至 4K 尺寸档位配合使用</span>
-                    </div>
-                    <select
-                      value={state.imageModel.image_ratio || '1:1'}
-                      onChange={(event) => updateImageModelConfig({ image_ratio: event.target.value as ImageModelRatio })}
-                    >
-                      {agnesImageRatioOptions.map((option) => (
-                        <option value={option.value} key={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <label className="settings-row">
-                  <div className="settings-row-copy">
-                    <strong>并发上限</strong>
-                    <span>全局生图 AI 请求同时执行的最大数量，超出后自动排队</span>
-                  </div>
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={state.imageModel.concurrency_limit}
-                    placeholder="2"
-                    onChange={(event) => updateImageModelConfig({ concurrency_limit: parseImageConcurrencyLimitInput(event.target.value) })}
-                  />
-                </label>
-                {state.imageModel.provider !== 'comfyui' && (
-                <label className="settings-row">
-                  <div className="settings-row-copy">
-                    <strong>请求方式</strong>
-                    <span>{state.imageModel.provider === 'agnes'
-                      ? 'Agnes 生图接口使用普通请求'
-                      : state.imageModel.provider === 'milorouter'
-                        ? 'MiloRouter 生图接口使用普通请求'
-                        : '流式请求只影响后端调用方式，应用仍等待完整图片生成后继续流程'}</span>
-                  </div>
-                  <select
-                    value={state.imageModel.request_mode}
-                    onChange={(event) => updateImageModelConfig({ request_mode: event.target.value as AiRequestMode })}
-                  >
-                    {aiRequestModeOptions.map((option) => (
-                      <option value={option.value} key={option.value} disabled={(state.imageModel.provider === 'agnes' || state.imageModel.provider === 'milorouter') && option.value === 'stream'}>
-                        {option.label}{(state.imageModel.provider === 'agnes' || state.imageModel.provider === 'milorouter') && option.value === 'stream' ? `（${imageProviderLabels[state.imageModel.provider]} 不支持）` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                )}
-                {state.imageModel.provider === 'volcengine' && (
-                <div className="settings-row">
-                  <div className="settings-row-copy">
-                    <strong>去除AI生成水印</strong>
-                    <span>开启后生成的图片右下角不再添加“AI 生成”标识；请确保使用场景符合 AI 内容标识要求</span>
-                  </div>
-                  <div className="settings-action-cell">
-                    <AppSwitch aria-label="去除AI生成水印" checked={state.imageModel.image_watermark === false} onCheckedChange={(checked) => updateImageModelConfig({ image_watermark: !checked })} />
-                  </div>
-                </div>
-                )}
+          <div className="settings-group-title">高级参数</div>
+          <div className="settings-list">
+            <label className="settings-row">
+              <div className="settings-row-copy">
+                <strong>图片尺寸</strong>
+                <span>{state.imageModel.provider === 'google-ai-studio'
+                  ? '使用 Google AI Studio 官方 imageSize 枚举'
+                  : state.imageModel.provider === 'comfyui'
+                    ? '尺寸会注入工作流的 Latent 节点（宽×高）'
+                    : state.imageModel.provider === 'agnes' && state.imageModel.model_name === 'agnes-image-2.1-flash'
+                      ? 'Agnes Image 2.1 Flash 使用 1K 至 4K 尺寸档位'
+                      : state.imageModel.provider === 'agnes'
+                        ? 'Agnes Image 2.0 Flash 使用官方支持的具体尺寸'
+                        : '使用 OpenAI Image API 官方常用尺寸枚举'}</span>
               </div>
-            </>
-          )}
+              <AppSelect
+                aria-label="图片尺寸"
+                value={state.imageModel.image_size}
+                onValueChange={(val) => updateImageModelConfig({ image_size: val as ImageModelSize })}
+              >
+                {!currentImageSizeSupported && (
+                  <option value={state.imageModel.image_size} disabled>
+                    {state.imageModel.image_size}（当前模型不支持，请重新选择）
+                  </option>
+                )}
+                {currentImageSizeOptions.map((option) => (
+                  <option value={option.value} key={option.value}>{option.label}</option>
+                ))}
+              </AppSelect>
+            </label>
+            {state.imageModel.provider === 'agnes' && state.imageModel.model_name === 'agnes-image-2.1-flash' && (
+              <label className="settings-row">
+                <div className="settings-row-copy">
+                  <strong>图片宽高比</strong>
+                  <span>与 1K 至 4K 尺寸档位配合使用</span>
+                </div>
+                <AppSelect
+                  aria-label="图片宽高比"
+                  value={state.imageModel.image_ratio || '1:1'}
+                  onValueChange={(val) => updateImageModelConfig({ image_ratio: val as ImageModelRatio })}
+                >
+                  {agnesImageRatioOptions.map((option) => (
+                    <option value={option.value} key={option.value}>{option.label}</option>
+                  ))}
+                </AppSelect>
+              </label>
+            )}
+            <label className="settings-row">
+              <div className="settings-row-copy">
+                <strong>并发上限</strong>
+                <span>全局生图 AI 请求同时执行的最大数量，超出后自动排队</span>
+              </div>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={state.imageModel.concurrency_limit}
+                placeholder="2"
+                onChange={(event) => updateImageModelConfig({ concurrency_limit: parseImageConcurrencyLimitInput(event.target.value) })}
+              />
+            </label>
+            {state.imageModel.provider !== 'comfyui' && (
+            <label className="settings-row">
+              <div className="settings-row-copy">
+                <strong>请求方式</strong>
+                <span>{state.imageModel.provider === 'agnes' || state.imageModel.provider === 'milorouter'
+                  ? '该服务商使用普通请求'
+                  : state.imageModel.provider === 'official'
+                    ? '官方生图接口使用流式请求'
+                    : '应用会等待完整图片生成后继续流程'}</span>
+              </div>
+              <AppSelect
+                aria-label="生图模型请求方式"
+                value={state.imageModel.provider === 'official' ? 'stream' : ['agnes', 'milorouter'].includes(state.imageModel.provider) ? 'normal' : state.imageModel.request_mode}
+                disabled={['official', 'agnes', 'milorouter'].includes(state.imageModel.provider)}
+                onValueChange={(val) => updateImageModelConfig({ request_mode: val as AiRequestMode })}
+              >
+                {aiRequestModeOptions.map((option) => (
+                  <option value={option.value} key={option.value}>{option.label}</option>
+                ))}
+              </AppSelect>
+            </label>
+            )}
+            {state.imageModel.provider === 'volcengine' && (
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <strong>去除AI生成水印</strong>
+                <span>开启后生成的图片右下角不再添加“AI 生成”标识；请确保使用场景符合 AI 内容标识要求</span>
+              </div>
+              <div className="settings-action-cell">
+                <AppSwitch aria-label="去除AI生成水印" checked={state.imageModel.image_watermark === false} onCheckedChange={(checked) => updateImageModelConfig({ image_watermark: !checked })} />
+              </div>
+            </div>
+            )}
+          </div>
           {imageTestPreview && (
             <div className="image-test-preview">
               <div>
@@ -2449,15 +3567,16 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                   </DetailHelpLink>
                 </span>
               </div>
-              <select
+              <AppSelect
+                aria-label="文件解析方式"
                 value={state.components.file_parser.provider}
-                onChange={(event) => setState((prev) => ({
+                onValueChange={(val) => setState((prev) => ({
                   ...prev,
                   components: {
                     ...prev.components,
                     file_parser: {
                       ...prev.components.file_parser,
-                      provider: event.target.value as FileParserProvider,
+                      provider: val as FileParserProvider,
                     },
                   },
                 }))}
@@ -2465,7 +3584,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 {fileParserProviders.map((provider) => (
                   <option value={provider.value} key={provider.value}>{provider.label}</option>
                 ))}
-              </select>
+              </AppSelect>
             </label>
             {state.components.file_parser.provider === 'mineru-accurate-api' && (
               <label className="settings-row">
@@ -2497,7 +3616,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>Mermaid 转换并发量</strong>
-                <span>同时本地渲染 Mermaid 图的最大任务数，默认 5</span>
+                <span>{isWebBridge ? '当前工作区的 Mermaid 转图上限，默认 5，实际并行数还受服务器容量限制' : '同时本地渲染 Mermaid 图的最大任务数，默认 5'}</span>
               </div>
               <input
                 type="number"
@@ -2516,7 +3635,7 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
             <label className="settings-row">
               <div className="settings-row-copy">
                 <strong>HTML 转换并发量</strong>
-                <span>同时本地截取 HTML 配图的最大任务数，默认 5</span>
+                <span>{isWebBridge ? '当前工作区的 HTML 转图上限，默认 5，实际并行数还受服务器容量限制' : '同时本地截取 HTML 配图的最大任务数，默认 5'}</span>
               </div>
               <input
                 type="number"
@@ -2540,19 +3659,13 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
               <label className="settings-row-copy" htmlFor="jev-base-url"><strong>Base URL</strong></label>
               <InputWithAction
                 id="jev-base-url"
-                type="text"
-                value={state.components.jev_base_url}
-                disabled={testingJev}
-                onChange={(event) => setState((prev) => ({
-                  ...prev,
-                  components: { ...prev.components, jev_base_url: event.target.value },
-                }))}
+                type="url"
+                value={jevDraft.baseUrl}
+                disabled={jevBusy}
+                onChange={(event) => setJevDraft({ ...jevDraft, baseUrl: event.target.value })}
                 actionLabel="重置"
-                actionDisabled={testingJev || state.components.jev_base_url === jevDefaults.baseUrl}
-                onAction={() => setState((prev) => ({
-                  ...prev,
-                  components: { ...prev.components, jev_base_url: jevDefaults.baseUrl },
-                }))}
+                actionDisabled={jevBusy || jevDraft.baseUrl === jevDefaults.baseUrl}
+                onAction={() => setJevDraft({ ...jevDraft, baseUrl: jevDefaults.baseUrl })}
               />
             </div>
             <div className="settings-row">
@@ -2560,41 +3673,45 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
               <InputWithAction
                 id="jev-model-name"
                 type="text"
-                value={state.components.jev_model_name}
-                disabled={testingJev}
-                onChange={(event) => setState((prev) => ({
-                  ...prev,
-                  components: { ...prev.components, jev_model_name: event.target.value },
-                }))}
+                value={jevDraft.modelName}
+                disabled={jevBusy}
+                onChange={(event) => setJevDraft({ ...jevDraft, modelName: event.target.value })}
                 actionLabel="重置"
-                actionDisabled={testingJev || state.components.jev_model_name === jevDefaults.modelName}
-                onAction={() => setState((prev) => ({
-                  ...prev,
-                  components: { ...prev.components, jev_model_name: jevDefaults.modelName },
-                }))}
+                actionDisabled={jevBusy || jevDraft.modelName === jevDefaults.modelName}
+                onAction={() => setJevDraft({ ...jevDraft, modelName: jevDefaults.modelName })}
               />
             </div>
             <div className="settings-row">
               <label className="settings-row-copy" htmlFor="jev-api-key"><strong>API Key</strong></label>
-              <div className="settings-control-with-action is-single-action">
+              <div className={`settings-control-with-action${savedJev.apiKey ? '' : ' is-single-action'}`}>
                 <InputWithAction
                   id="jev-api-key"
                   type="password"
-                  value={state.components.jev_api_key}
-                  placeholder="请输入 Jev API Key"
-                  disabled={testingJev}
-                  onChange={(event) => setState((prev) => ({
-                    ...prev,
-                    components: { ...prev.components, jev_api_key: event.target.value },
-                  }))}
+                  autoComplete="new-password"
+                  value={jevDraft.apiKey === configuredJevKey ? '' : jevDraft.apiKey}
+                  placeholder={jevDraft.apiKey === configuredJevKey
+                    ? jevDraft.maskedApiKey || '已配置，输入可替换'
+                    : '请输入 Jev API Key'}
+                  disabled={jevBusy}
+                  onChange={(event) => setJevDraft({ ...jevDraft, apiKey: event.target.value })}
                   actionLabel="获取"
                   onAction={openJevApiKeyPage}
                 />
+                {savedJev.apiKey && (
+                  <button
+                    type="button"
+                    className="inline-action"
+                    disabled={jevBusy}
+                    onClick={() => setJevDraft({ ...jevDraft, apiKey: jevDraft.apiKey ? '' : savedJev.apiKey })}
+                  >
+                    {jevDraft.apiKey ? '清除' : '恢复'}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="inline-action"
                   onClick={testJevConfig}
-                  disabled={testingJev || !state.components.jev_api_key.trim()}
+                  disabled={jevBusy || !jevConfig.apiKey}
                 >
                   {testingJev && <InlineSpinner />}
                   {testingJev ? '测试中' : '测试'}
@@ -2726,7 +3843,9 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
       {activeTab === 'about' && (
         <section className="settings-page-section about-section">
           <div className="about-overview">
-            <article className="about-update-card">
+            {/* 自动更新是桌面版能力：Web 版由部署方统一升级，
+                展示「检查更新」按钮点了也没反应，直接不显示。 */}
+            {!isWebBridge && <article className="about-update-card">
               <div className="about-card-head">
                 <span>自动更新</span>
                 <strong>当前版本 {appVersion || '...'}</strong>
@@ -2747,52 +3866,61 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 >
                   {updateStatus === 'downloaded' ? '安装并重启' : updateBusy ? '检查中...' : '检查更新'}
                 </button>
-                <button
-                  type="button"
-                  className="about-changelog-link"
-                  onClick={() => setChangelogOpen(true)}
-                >
-                  {changelogUnread ? <span className="about-changelog-dot" aria-hidden="true" /> : null}
-                  查看更新日志
-                </button>
               </div>
-            </article>
+            </article>}
             <article className="about-info-card about-links-card">
-              <span>信息与授权</span>
-              <p className="about-attribution">基于 OpenBidKit 开源项目</p>
+              <span>{isWebBridge ? 'milobid' : '服务信息'}</span>
               <ul className="about-links-list">
+                {isWebBridge && <li className="about-links-item">
+                  <span className="about-links-label">当前版本</span>
+                  <span className="about-links-value">{appVersion || '…'}</span>
+                </li>}
                 <li className="about-links-item">
-                  <span className="about-links-label">GitHub 仓库</span>
-                  <a
-                    className="about-links-value is-link"
-                    href="https://github.com/FB208/OpenBidKit_Yibiao"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    FB208/OpenBidKit_Yibiao
-                  </a>
+                  <span className="about-links-label">运行方式</span>
+                  <span className="about-links-value">Web 版（浏览器访问，数据存于服务端）</span>
                 </li>
                 <li className="about-links-item">
-                  <span className="about-links-label">使用文档</span>
-                  <a
-                    className="about-links-value is-link"
-                    href="https://wiki.agnet.top/"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    wiki.agnet.top
-                  </a>
+                  <span className="about-links-label">数据存储</span>
+                  <span className="about-links-value">部署方自有服务器</span>
                 </li>
+                <li className="about-links-item">
+                  <span className="about-links-label">登录方式</span>
+                  <span className="about-links-value">账号密码（由管理员分配）</span>
+                </li>
+                {isWebBridge && <li className="about-links-item">
+                  <span className="about-links-label">开源许可</span>
+                  <span className="about-links-value">AGPL-3.0，源码包包含许可证与作者归属说明</span>
+                </li>}
               </ul>
+              {isWebBridge && (
+                <div className="about-update-actions">
+                  <button type="button" className="about-changelog-link" onClick={() => setChangelogOpen(true)}>查看更新日志</button>
+                  <WebSourceLink />
+                  {!isDemoAuthBypass() && (
+                    <button type="button" className="secondary-action" onClick={() => {
+                      void logoutWeb().catch((error) => showToast(error instanceof Error ? error.message : '退出登录失败', 'error'));
+                    }}>退出工作台</button>
+                  )}
+                </div>
+              )}
             </article>
           </div>
           <div className="privacy-statement">
             <div className="privacy-statement-head">
               <span>Privacy</span>
               <strong>隐私声明</strong>
-              <p>本工具尽量把数据处理留在本机和你自行选择的服务商之间，只保留运行所必需的最少信息。</p>
+              <p>{isWebBridge ? '项目数据由 milobid 所在服务器处理和保存。' : '本工具尽量把数据处理留在本机和你自行选择的服务商之间，只保留运行所必需的最少信息。'}</p>
             </div>
-            <div className="privacy-list">
+            {isWebBridge ? <div className="privacy-list">
+              <article className="privacy-item">
+                <strong>工作区存储</strong>
+                <p>上传文件、解析结果、正文和导出文档保存于服务器工作区。模型密钥由服务器加密保存。</p>
+              </article>
+              <article className="privacy-item">
+                <strong>外部服务</strong>
+                <p>启用在线模型、MinerU 等服务时，服务器会将该操作所需的内容发送给对应服务商。</p>
+              </article>
+            </div> : <div className="privacy-list">
               <article className="privacy-item">
                 <span>01</span>
                 <strong>你的业务数据不会被我收集</strong>
@@ -2808,15 +3936,17 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
                 <strong>匿名埋点只用于了解功能使用情况</strong>
                 <p>为了判断开源项目是否有人使用、哪些功能更常用，应用会把匿名页面访问和功能使用次数上报到 Cloudflare。统计不包含文档内容、文件名、本地路径、API Key、用户输入、生成结果或任何可还原业务内容的信息。</p>
               </article>
-            </div>
+            </div>}
           </div>
         </section>
       )}
+
+      {activeTab === 'service-orders' && <CommercialOperationsPanel />}
       </div>
       <AppDialog
         open={contextLengthDialogOpen}
         title="上下文长度设置提醒"
-        description={<>建议设置文本模型的<strong>上下文长度限制</strong>；如果不清楚如何设置，可点击“<strong>自动填充高级参数</strong>”。</>}
+        description={isWebBridge ? '建议按所选文本模型的规格填写上下文长度限制。' : <>建议设置文本模型的<strong>上下文长度限制</strong>；如果不清楚如何设置，可点击“<strong>自动填充高级参数</strong>”。</>}
         preventClose
         actions={
           <>
@@ -2829,12 +3959,13 @@ function SettingsPage({ onDeveloperModeChange, request, onRequestHandled, regist
           </>
         }
       />
-      <ChangelogDialog
-        open={changelogOpen}
-        onOpenChange={setChangelogOpen}
-        onLoaded={markChangelogSeen}
-      />
+      {!isWebBridge && <OfflineLicenseActivationDialog
+        open={offlineLicenseDialogOpen}
+        onOpenChange={setOfflineLicenseDialogOpen}
+        onActivated={setLicenseStatus}
+      />}
       {storageDialogOpen && <StorageSpaceDialog onClose={() => setStorageDialogOpen(false)} />}
+      {isWebBridge && <WebChangelogDialog open={changelogOpen} onOpenChange={setChangelogOpen} />}
       <FloatingToolbar groups={settingsToolbarGroups} label="设置保存工具条" />
     </div>
   );

@@ -220,6 +220,7 @@ export interface DuplicateCheckTaskState {
 }
 
 export interface DuplicateCheckWorkspaceState {
+  signature?: string;
   tenderFile: LocalFileSelection | null;
   tenderFiles: LocalFileSelection[];
   bidFiles: LocalFileSelection[];

@@ -1,8 +1,8 @@
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>
 /// 表格：技术标里大量正文放在表格中，字体字号单独配置；

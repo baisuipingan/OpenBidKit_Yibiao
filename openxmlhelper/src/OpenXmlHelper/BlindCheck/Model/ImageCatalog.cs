@@ -1,7 +1,7 @@
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Model;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Model;
 
 /// <summary>文档里一张图片（按 media part 去重）的格式、尺寸、首次出现位置，以及元数据和矢量图中的文字。</summary>
 sealed class ImageInfo

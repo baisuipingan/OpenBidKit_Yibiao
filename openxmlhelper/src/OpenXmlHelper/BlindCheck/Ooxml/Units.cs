@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
 /// <summary>
 /// OOXML 单位换算集中在这里：twip = 1/20 磅，sz 是半磅，

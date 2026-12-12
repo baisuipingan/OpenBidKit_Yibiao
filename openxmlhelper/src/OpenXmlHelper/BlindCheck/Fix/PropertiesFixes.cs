@@ -1,10 +1,10 @@
 using System.Security;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Rules;
+using MiloBid.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 /// <summary>文档属性与图片元数据：这些信息不在正文里，但随文件一起提交，评审方可以直接读到。</summary>
 static class PropertiesFixes

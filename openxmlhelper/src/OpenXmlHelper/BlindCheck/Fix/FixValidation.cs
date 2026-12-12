@@ -2,7 +2,7 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 sealed class FixValidationResult
 {

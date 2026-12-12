@@ -6,13 +6,13 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 using HtmlToOpenXml;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using A = DocumentFormat.OpenXml.Drawing;
 using DW = DocumentFormat.OpenXml.Drawing.Wordprocessing;
 using PIC = DocumentFormat.OpenXml.Drawing.Pictures;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>未能导出、已在原位改为文字提示的配图及原因，随任务结果返回 Main。</summary>
 sealed record ImageWarning(string AssetRef, string Reason);
@@ -27,14 +27,15 @@ sealed class FigureAssets(IReadOnlyDictionary<string, string>? declaredTypes = n
 /// <summary>把受限 HTML 转为 Open XML 块，写入文档正文或指定块级内容控件。</summary>
 static partial class RestrictedHtmlWordInserter
 {
-    public const string TagPrefix = "yibiao:body:";
+    public const string TagPrefix = "milobid:body:";
+    public const string LegacyTagPrefix = "yibiao:body:";
     internal const long EmusPerTwip = 635L;
     const long EmusPerPoint = 12_700L;
     const long DefaultPageWidthTwips = 11_906L;
     const long DefaultPageHeightTwips = 16_838L;
     const long DefaultPageMarginTwips = 1_134L;
     const long DefaultColumnSpacingTwips = 720L;
-    const string FigureTokenPrefix = "YIBIAOFIGURE";
+    const string FigureTokenPrefix = "MILOBIDFIGURE";
 
     const long AssetCacheLimitBytes = 32L * 1024 * 1024;
 
@@ -131,11 +132,14 @@ static partial class RestrictedHtmlWordInserter
 
         var mainPart = wordDocument.MainDocumentPart ?? throw new InvalidOperationException("Word 缺少正文部件");
         var tag = $"{TagPrefix}{normalizedTargetId}";
+        var legacyTag = $"{LegacyTagPrefix}{normalizedTargetId}";
         var targets = mainPart.Document.Descendants<Wp.SdtBlock>()
-            .Where(item => string.Equals(
-                item.SdtProperties?.GetFirstChild<Wp.Tag>()?.Val?.Value,
-                tag,
-                StringComparison.Ordinal))
+            .Where(item =>
+            {
+                var val = item.SdtProperties?.GetFirstChild<Wp.Tag>()?.Val?.Value;
+                return string.Equals(val, tag, StringComparison.Ordinal)
+                    || string.Equals(val, legacyTag, StringComparison.Ordinal);
+            })
             .ToList();
         if (targets.Count != 1)
         {
@@ -186,23 +190,23 @@ static partial class RestrictedHtmlWordInserter
             var sizeName = (figure.GetAttribute("data-yb-size") ?? "").Trim();
             if (!FigureSizes.TryGetValue(sizeName, out var size))
             {
-                throw new InvalidOperationException($"figure 缺少合法 data-yb-size{DescribeLocation(document, figure)}");
+                throw new InvalidOperationException("figure 缺少合法 data-yb-size");
             }
 
             var images = figure.Children.Where(item => item.LocalName == "img").ToList();
             if (images.Count != 1)
             {
-                throw new InvalidOperationException($"figure 必须包含一个 img{DescribeLocation(document, figure)}");
+                throw new InvalidOperationException("figure 必须包含一个 img");
             }
             var image = images[0];
             var assetRef = (image.GetAttribute("data-yb-asset-ref") ?? "").Trim();
             if (assetRef.Length == 0)
             {
-                throw new InvalidOperationException($"导出 figure 时 img 必须包含 data-yb-asset-ref{DescribeLocation(document, figure)}");
+                throw new InvalidOperationException("导出 figure 时 img 必须包含 data-yb-asset-ref");
             }
             if (assetRef.Contains('\\') || Path.IsPathRooted(assetRef) || assetRef.Split('/').Contains("..", StringComparer.Ordinal))
             {
-                throw new InvalidOperationException($"data-yb-asset-ref 必须是工作区内的相对路径{DescribeLocation(document, figure)}");
+                throw new InvalidOperationException("data-yb-asset-ref 必须是工作区内的相对路径");
             }
 
             var assetPath = WordWorkspace.ResolveWorkspacePath(workspace, assetRef);
@@ -254,9 +258,9 @@ static partial class RestrictedHtmlWordInserter
             figure.Remove();
         }
 
-        if (document.QuerySelector("img") is { } strayImage)
+        if (document.QuerySelector("img") is not null)
         {
-            throw new InvalidOperationException($"img 必须位于 figure 内{DescribeLocation(document, strayImage)}");
+            throw new InvalidOperationException("img 必须位于 figure 内");
         }
         foreach (var template in document.QuerySelectorAll("template").ToList()) template.Remove();
         return new PreparedHtml(document.Body?.InnerHtml ?? "", figures);
@@ -920,32 +924,6 @@ static partial class RestrictedHtmlWordInserter
         byte[]? Bytes);
     sealed record PreparedHtml(string Html, IReadOnlyList<FigureSpec> Figures);
 
-    /// <summary>报错定位：元素自身的 id、图片说明和引用，以及它前面最近的标题，便于按小节找到出错的正文。</summary>
-    static string DescribeLocation(IDocument document, IElement element)
-    {
-        var parts = new List<string>();
-        var id = element.GetAttribute("id")?.Trim();
-        if (!string.IsNullOrEmpty(id)) parts.Add($"id={id}");
-        var image = element.LocalName == "img" ? element : element.Children.FirstOrDefault(item => item.LocalName == "img");
-        var alt = image?.GetAttribute("alt")?.Trim();
-        if (!string.IsNullOrEmpty(alt)) parts.Add($"图片“{alt}”");
-        var assetRef = image?.GetAttribute("data-yb-asset-ref")?.Trim();
-        if (!string.IsNullOrEmpty(assetRef)) parts.Add($"引用 {assetRef}");
-        var heading = document.QuerySelectorAll("h1,h2,h3,h4,h5,h6")
-            .LastOrDefault(item => item.CompareDocumentPosition(element).HasFlag(DocumentPositions.Following));
-        if (heading is not null)
-        {
-            // 整本导出时标题前带有程序插入的标题标记，只保留标题文字。
-            var number = heading.GetAttribute("data-yb-outline-number")?.Trim();
-            var title = HeadingMarkerPattern().Replace(heading.TextContent, "").Trim();
-            parts.Add($"位于标题“{(string.IsNullOrEmpty(number) ? "" : $"{number} ")}{title}”之后");
-        }
-        return parts.Count == 0 ? "" : $"（{string.Join("，", parts)}）";
-    }
-
     [GeneratedRegex("^[A-Za-z][A-Za-z0-9_-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex TargetIdPattern();
-
-    [GeneratedRegex(@"^YIBIAOHEADING\d+:", RegexOptions.CultureInvariant)]
-    private static partial Regex HeadingMarkerPattern();
 }

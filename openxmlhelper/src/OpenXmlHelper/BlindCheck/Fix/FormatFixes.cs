@@ -1,9 +1,9 @@
-using Yibiao.OpenXmlHelper.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using static Yibiao.OpenXmlHelper.BlindCheck.Fix.PropertyWriter;
+using MiloBid.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using static MiloBid.OpenXmlHelper.BlindCheck.Fix.PropertyWriter;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 /// <summary>
 /// 段落与文本块格式修复：只写有问题的那一项，目标值取自检查用的同一个入口 TargetFor。

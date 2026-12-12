@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>
 /// 把模版提取 Agent 通读正文后补充的位置和要去掉的原文解析为候选：at 指模版正文中的可写段落，按 op 用 before/after/text 在段内唯一定位。
@@ -167,10 +167,13 @@ static class TemplatePositionResolver
         {
             return "table 只写 at，表格替换该段（该段是本章标题段时插在其后）";
         }
-        if (!TopLevelPattern.IsMatch(entry.Location)) return "table 只能指向正文中的顶层段落（不在表格、文本框或内容控件中）";
+        if (!IsTablePosition(entry)) return "table 只能指向正文中的可写顶层段落（不在表格、文本框或内容控件中）";
         candidate = Create(entry, TemplateFieldKinds.TableSlot, entry.Paragraph, 0, entry.Text.Length);
         return null;
     }
+
+    public static bool IsTablePosition(TemplateParagraphEntry entry) =>
+        entry.Writable && TopLevelPattern.IsMatch(entry.Location);
 
     static readonly Regex TopLevelPattern = new(@"^body/\d+:p$", RegexOptions.CultureInvariant);
 

@@ -1,61 +1,98 @@
-/* [1-25] root vars + universal box-sizing reset */
+/* milobid Design Tokens — 方案三：清透现代蓝灰（Linear / Stripe 精致 SaaS 风） */
 :root {
-  --yb-primary: #2174fd;
-  --yb-primary-hover: #4098fc;
-  --yb-primary-deep: #155bd7;
-  --yb-violet: #5b54d3;
-  --yb-bg: #fafcff;
-  --yb-surface: #ffffff;
-  --yb-border: #e6e9f0;
-  --yb-border-soft: #eef2f9;
-  --yb-text: #1c2536;
-  --yb-text-soft: #66707f;
-  --yb-text-muted: #98a2b3;
+  /* 核心品牌与交互色（清透靛蓝，克制而有秩序感） */
+  --yb-primary: #4F46E5;
+  --yb-primary-hover: #4338CA;
+  --yb-primary-deep: #3730A3;
+  --yb-primary-soft: #EEF2FF;
+  --yb-primary-border: #DDD6FE;
+  --yb-violet: #6366F1;
+  --yb-sky: #38BDF8;
 
-  /* 语义色：成功 / 警告 / 危险，各含主色、深文字、浅背景、边框四档 */
-  --yb-success: #168a4a;
-  --yb-success-deep: #0f6f3b;
-  --yb-success-soft: #e9f7ef;
-  --yb-success-border: #bfe5cd;
-  --yb-warning: #f28a00;
-  --yb-warning-deep: #9a5b00;
-  --yb-warning-soft: #fdf3e4;
-  --yb-warning-border: #f2d8ab;
-  --yb-danger: #c83220;
-  --yb-danger-deep: #a32619;
-  --yb-danger-soft: #fdeeeb;
-  --yb-danger-border: #f3c8c0;
+  /* 画布、表面与边界（冰川浅灰 + 纯白卡片 + 细微蓝灰边框） */
+  --yb-bg: #F6F8FB;
+  --yb-surface: #FFFFFF;
+  --yb-surface-subtle: #F8FAFD;
+  --yb-sidebar-bg: #FCFDFE;
+  --yb-border: #E5EAF2;
+  --yb-border-soft: #EEF2F7;
+  --yb-border-strong: #D0D9E8;
 
-  /* 圆角阶梯：胶囊用 pill，卡片用 xl，面板内容块用 lg/md，小控件用 sm */
+  /* 文本阶梯（深蓝灰主字 + 柔和灰次字） */
+  --yb-text: #0F172A;
+  --yb-text-soft: #475569;
+  --yb-text-muted: #8B9BB2;
+
+  /* 语义色：低饱和高可读的成功 / 警告 / 危险 / 尊享金 */
+  --yb-success: #059669;
+  --yb-success-deep: #047857;
+  --yb-success-soft: #ECFDF5;
+  --yb-success-border: #A7F3D0;
+
+  --yb-warning: #D97706;
+  --yb-warning-deep: #B45309;
+  --yb-warning-soft: #FFFBEB;
+  --yb-warning-border: #FDE68A;
+
+  --yb-danger: #DC2626;
+  --yb-danger-deep: #B91C1C;
+  --yb-danger-soft: #FEF2F2;
+  --yb-danger-border: #FECACA;
+
+  --yb-gold: #A16207;
+  --yb-gold-soft: #FEFCE8;
+  --yb-gold-border: #FDE047;
+
+  /* 进度渐变 */
+  --yb-progress-gradient: linear-gradient(90deg, #4F46E5 0%, #38BDF8 100%);
+
+  /* 圆角阶梯（现代精致 SaaS 规范） */
   --yb-radius-sm: 8px;
-  --yb-radius-md: 12px;
-  --yb-radius-lg: 16px;
-  --yb-radius-xl: 24px;
+  --yb-radius-md: 10px;
+  --yb-radius-lg: 14px;
+  --yb-radius-xl: 18px;
   --yb-radius-pill: 999px;
 
-  /* 分层阴影体系：由弱到强，元素层级越高、越需要强调，阴影越重 */
-  --yb-shadow-xs: 0 2px 8px rgba(23, 32, 51, 0.04);
-  --yb-shadow-sm: 0 8px 20px rgba(33, 116, 253, 0.05);
-  --yb-shadow: 0 18px 40px rgba(33, 116, 253, 0.07);
-  --yb-shadow-lg: 0 30px 64px rgba(33, 116, 253, 0.11), 0 10px 26px rgba(23, 32, 51, 0.06);
-  --yb-shadow-hover: 0 22px 46px rgba(33, 116, 253, 0.16), 0 8px 18px rgba(23, 32, 51, 0.08);
-  --yb-shadow-modal: 0 28px 72px rgba(23, 32, 51, 0.16);
+  /* 轻盈分层阴影体系（告别厚重发蓝阴影，追求通透整洁） */
+  --yb-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --yb-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.02);
+  --yb-shadow: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.03);
+  --yb-shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.08), 0 4px 12px rgba(15, 23, 42, 0.04);
+  --yb-shadow-hover: 0 10px 26px rgba(79, 70, 229, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --yb-shadow-modal: 0 24px 56px rgba(15, 23, 42, 0.14);
 
   /* 统一键盘焦点环 */
-  --yb-focus-ring: 0 0 0 3px rgba(33, 116, 253, 0.22);
+  --yb-focus-ring: 0 0 0 3px rgba(79, 70, 229, 0.16);
+  --yb-focus-ring-danger: 0 0 0 3px rgba(220, 38, 38, 0.14);
 
-  /* 统一过渡节奏：交互反馈用更快的 ease-out，跨状态切换用更柔和的曲线 */
+  /* 统一表单控件规范 Tokens（输入 / 下拉 / 多行文本共用） */
+  --yb-control-height-sm: 30px;
+  --yb-control-height-md: 36px;
+  --yb-control-height-lg: 40px;
+  --yb-control-radius-sm: 8px;
+  --yb-control-radius: 10px;
+  --yb-control-bg: #F8FAFC;
+  --yb-control-bg-hover: #FFFFFF;
+  --yb-control-bg-focus: #FFFFFF;
+  --yb-control-bg-disabled: #F1F5F9;
+  --yb-control-border: #D5DEE9;
+  --yb-control-border-hover: #B8C7DA;
+  --yb-control-border-focus: var(--yb-primary);
+  --yb-control-placeholder: #94A3B8;
+
+  /* 统一过渡节奏 */
   --yb-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --yb-duration-fast: 140ms;
-  --yb-duration: 220ms;
+  --yb-duration: 200ms;
 
-  /* Toast 始终位于应用内所有弹窗、遮罩和全屏预览之上。 */
+  /* 层级规范：Popover/下拉位于所有弹窗之上，Toast 始终位于最顶层 */
   --yb-z-toast: 2147483647;
+  --yb-z-popover: 2200;
   --yb-z-agent-question: 2000;
 
   color: var(--yb-text);
   background: var(--yb-bg);
-  font-family: Inter, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -66,7 +103,6 @@
   box-sizing: border-box;
 }
 
-/* [27-37] html/body/#root reset + body overflow hidden */
 html,
 body,
 #root {
@@ -77,9 +113,10 @@ body,
 
 body {
   overflow: hidden;
+  background: var(--yb-bg);
+  color: var(--yb-text);
 }
 
-/* [159-188] sr-only + button/input/select font inherit + select arrow + button cursor */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -94,64 +131,145 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
-select {
+/* 零权重（:where）全局表单控件兜底基线：
+   保证任何新增或遗漏样式的输入框、多行文本框与原生下拉都不会退化为浏览器原始控件，
+   同时不干扰已有局部特化样式（如表内编辑、Markdown 编辑器、复合输入框等）。 */
+:where(
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='color']):not([type='submit']):not([type='button']):not([type='reset']),
+  select,
+  textarea
+) {
+  color: var(--yb-text);
+  font-size: 13px;
+  line-height: 1.45;
+  background-color: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius);
+  outline: none;
+  transition:
+    background-color var(--yb-duration-fast) ease,
+    border-color var(--yb-duration-fast) ease,
+    box-shadow var(--yb-duration-fast) ease,
+    color var(--yb-duration-fast) ease;
+}
+
+:where(
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='color']):not([type='submit']):not([type='button']):not([type='reset']),
+  select
+) {
+  min-height: var(--yb-control-height-md);
+  padding: 7px 12px;
+}
+
+:where(textarea) {
+  padding: 9px 12px;
+  resize: vertical;
+}
+
+:where(
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='color']):not([type='submit']):not([type='button']):not([type='reset']),
+  select,
+  textarea
+)::placeholder {
+  color: var(--yb-control-placeholder);
+}
+
+:where(
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='color']):not([type='submit']):not([type='button']):not([type='reset']),
+  select,
+  textarea
+):hover:not(:disabled):not(:focus) {
+  background-color: var(--yb-control-bg-hover);
+  border-color: var(--yb-control-border-hover);
+}
+
+:where(
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='color']):not([type='submit']):not([type='button']):not([type='reset']),
+  select,
+  textarea
+):disabled {
+  background-color: var(--yb-control-bg-disabled);
+  color: var(--yb-text-muted);
+  cursor: not-allowed;
+  opacity: 0.78;
+}
+
+:where(select) {
   appearance: none;
-  padding-right: 42px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%23536176' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 14px center;
-  background-size: 18px 18px;
+  background-position: right 10px center;
+  background-size: 15px 15px;
 }
 
 button {
   cursor: pointer;
 }
 
-/* 全局键盘焦点可见性：按钮/链接类控件用 outline 环，文本输入类控件用统一的蓝色焦点环。
- * 仅在 :focus-visible（键盘导航）时出现，鼠标点击不受影响；feature 层可用更高优先级覆盖。 */
 button:focus-visible,
 a:focus-visible,
 [role='button']:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid rgba(33, 116, 253, 0.55);
+  outline: 2px solid rgba(79, 70, 229, 0.45);
   outline-offset: 2px;
 }
 
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
+:where(input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='color']), select, textarea):focus,
+:where(input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='color']), select, textarea):focus-visible {
   outline: none;
+  background-color: var(--yb-control-bg-focus);
+  border-color: var(--yb-control-border-focus);
   box-shadow: var(--yb-focus-ring);
 }
 
-/* 全局统一细滚动条（标准属性，Chromium 新版下自动覆盖 webkit 私有样式） */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(102, 112, 127, 0.32) transparent;
+/* 优雅极细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
 
-/* 弱动效偏好：关闭弹窗进场和装饰性无限动画（pulse/扫光），
- * 保留加载 spinner（yb-spin / workspace-database-spin）表达"进行中"状态。 */
-@media (prefers-reduced-motion: reduce) {
-  [class*='-modal'][data-state='open'],
-  [class*='-overlay'][data-state='open'],
-  [class*='-card'][data-state='open'],
-  [class*='-dialog'][data-state='open'],
-  .agent-runtime-status-bar.is-running .agent-runtime-status-dot,
-  .yb-progress-track.is-active::after,
-  .content-outline-item.is-running .content-outline-dot,
-  .content-outline-item.is-planning .content-outline-dot,
-  .plugin-status-pill.is-updating {
-    animation: none !important;
-  }
+::-webkit-scrollbar-track {
+  background: transparent;
+}
 
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.52);
+}
+
+@keyframes modal-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modal-pop-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.97);
   }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes inline-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes step-pulse {
+  0%, 100% { box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.14); }
+  50% { box-shadow: 0 0 0 7px rgba(79, 70, 229, 0.06); }
 }

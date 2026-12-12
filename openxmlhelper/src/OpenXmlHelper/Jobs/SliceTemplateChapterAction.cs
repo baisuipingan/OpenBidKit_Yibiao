@@ -2,10 +2,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DocumentFormat.OpenXml.Packaging;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 sealed class SliceTemplateChapterRequest
 {
@@ -15,6 +15,10 @@ sealed class SliceTemplateChapterRequest
     public int StartBlock { get; set; }
     [JsonPropertyName("end_block")]
     public int EndBlock { get; set; }
+    [JsonPropertyName("additional_ranges")]
+    public List<TemplateChapterRange>? AdditionalRanges { get; set; }
+    [JsonPropertyName("reference_labels")]
+    public Dictionary<string, string>? ReferenceLabels { get; set; }
 }
 
 /// <summary>按字段清单的块号从已回填的商务模版截出单章 Word，供正文页只读预览；不改动原文件。</summary>
@@ -46,17 +50,27 @@ static class SliceTemplateChapterAction
                 var body = document.MainDocumentPart?.Document.Body ?? throw new InvalidOperationException("商务模版正文为空");
                 // 块号口径与抽章、整本导出一致：正文顶层元素，不含末尾 sectPr。
                 var blocks = body.ChildElements.Where(item => item is not Wp.SectionProperties).ToList();
-                if (request.StartBlock < 0 || request.EndBlock > blocks.Count || request.StartBlock >= request.EndBlock)
+                var ranges = new List<(int Start, int End)> { (request.StartBlock, request.EndBlock) };
+                ranges.AddRange((request.AdditionalRanges ?? []).Select(range => (range.StartBlock, range.EndBlock)));
+                var previousEnd = 0;
+                foreach (var (start, end) in ranges)
                 {
-                    return JobResult.Fail("商务模版与字段清单不一致，请重新生成目录");
+                    if (start < previousEnd || end > blocks.Count || start >= end)
+                    {
+                        return JobResult.Fail("商务模版与字段清单不一致，请重新生成目录");
+                    }
+                    previousEnd = end;
                 }
-                // 抽章已把内部分节改为分页，模版只有末尾 sectPr，删除区间外的块即可。
                 // 取子集：跨区间的书签、域、批注由结构层按整批处理，整对在区间外的书签随之删除。
-                WordStructure.RemoveRange(blocks.Where((_, index) => index < request.StartBlock || index >= request.EndBlock).ToList(), keepEnclosedBookmarks: false);
+                WordStructure.RemoveRange(blocks.Where((_, index) => !ranges.Any(range => index >= range.Start && index < range.End)).ToList(), keepEnclosedBookmarks: false);
                 // 与整本导出一致：先去掉 Agent 选定的格式文字和标为待删的条目，再去掉开头分页。
                 BusinessTemplateMerger.RemoveFormatText(body);
                 TemplateRepeats.RemoveIdle(body);
                 BusinessTemplateMerger.StripLeadingPageBreak(body);
+                if (request.ReferenceLabels is { Count: > 0 })
+                {
+                    PageReferenceBuilder.LabelPreviewReferences(body, request.ReferenceLabels);
+                }
                 document.MainDocumentPart!.Document.Save();
             }
 

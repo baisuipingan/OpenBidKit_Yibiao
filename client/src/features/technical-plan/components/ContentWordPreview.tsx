@@ -47,7 +47,7 @@ export default function ContentWordPreview({ source = 'ai', sectionId, requestVe
     setLoaded(undefined);
     setLoading(true);
     setError('');
-    const load = business ? window.yibiao.technicalPlan.previewBusinessChapterWord : window.yibiao.technicalPlan.previewContentWord;
+    const load = business ? window.milobid.technicalPlan.previewBusinessChapterWord : window.milobid.technicalPlan.previewContentWord;
     load(sectionId).then((bytes) => {
       if (active) setLoaded({ document: bytes ? new Uint8Array(bytes) : undefined, context: contentContext });
     }).catch((reason: unknown) => {

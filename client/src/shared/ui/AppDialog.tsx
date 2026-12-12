@@ -39,6 +39,7 @@ export default function AppDialog({
         <Dialog.Overlay className="app-dialog-modal" />
         <Dialog.Content
           className={`app-dialog-card${cardClassName ? ` ${cardClassName}` : ''}`}
+          {...(description == null ? { 'aria-describedby': undefined } : {})}
           onEscapeKeyDown={preventClose ? (event) => event.preventDefault() : undefined}
           onPointerDownOutside={preventClose ? (event) => event.preventDefault() : undefined}
         >

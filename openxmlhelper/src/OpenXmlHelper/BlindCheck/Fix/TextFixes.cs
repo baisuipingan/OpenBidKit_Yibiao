@@ -1,12 +1,12 @@
 using System.Text;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Rules;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 /// <summary>按整段文字计算出的逐字修改：替换和删除，位置是整段渲染文字中的下标，并记下提出修改的规则。</summary>
 sealed class TextEdits

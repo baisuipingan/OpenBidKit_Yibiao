@@ -1,4 +1,4 @@
-﻿import * as Dialog from '@radix-ui/react-dialog';
+import * as Dialog from '@radix-ui/react-dialog';
 import { DocxEditor, type DocxEditorRef } from '@docx-editor.dev/react';
 import { createBrowserAutomationHost } from '@docx-editor.dev/core/editor';
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
@@ -6,9 +6,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 // 真正的钳制发生在 geometry.mjs，那里才兜得住老模板和手改的 JSON。
 import {
   HEADER_CHROME_HEIGHT_RANGE_CM, FOOTER_CHROME_HEIGHT_RANGE_CM, resolveChromeGeometryDefaults,
-} from '../../../../electron/shared/chrome/index.mjs';
+} from '../../../../shared/chrome/index.mjs';
 import { trackPageView } from '../../../shared/analytics/analytics';
-import { AppDialog, AppSwitch, FloatingToolbar, ProgressBar, useToast } from '../../../shared/ui';
+import { AppDialog, AppSelect, AppSwitch, FloatingToolbar, ProgressBar, useToast } from '../../../shared/ui';
 import type { FloatingToolbarGroup } from '../../../shared/ui';
 import type {
   BodyTextStyleConfig,
@@ -236,7 +236,7 @@ function createDefaultTemplateName(date = new Date()): string {
   const minute = String(date.getMinutes()).padStart(2, '0');
   const second = String(date.getSeconds()).padStart(2, '0');
 
-  return `yibiao-${year}-${month}-${day}-${hour}${minute}${second}`;
+  return `milobid-${year}-${month}-${day}-${hour}${minute}${second}`;
 }
 
 function createDefaultExportFormat(): ExportFormatConfig {
@@ -345,7 +345,7 @@ function ExportFormatPage({
     let cancelled = false;
     (async () => {
       try {
-        const fonts = await window.yibiao?.systemFonts?.list?.();
+        const fonts = await window.milobid?.systemFonts?.list?.();
         if (!cancelled && Array.isArray(fonts)) {
           setSystemFonts(fonts);
         }
@@ -368,7 +368,7 @@ function ExportFormatPage({
           if (!templateId) {
             throw new Error('缺少要打开的模板');
           }
-          const template = await window.yibiao?.templates.get(templateId);
+          const template = await window.milobid?.templates.get(templateId);
           if (!template) {
             throw new Error('模板不存在或已被删除');
           }
@@ -509,8 +509,8 @@ function ExportFormatPage({
       const nextConfig = templateName === config.template_name ? config : { ...config, template_name: templateName };
       const configAtSaveStart = JSON.stringify(config);
       const template = currentTemplateId
-        ? await window.yibiao?.templates.update(currentTemplateId, nextConfig)
-        : await window.yibiao?.templates.create(nextConfig);
+        ? await window.milobid?.templates.update(currentTemplateId, nextConfig)
+        : await window.milobid?.templates.create(nextConfig);
       if (!template) {
         throw new Error('模板保存失败');
       }
@@ -604,7 +604,7 @@ function ExportFormatPage({
     let unsubscribe: (() => void) | undefined;
 
     try {
-      const technicalPlan = source === 'bid' ? await window.yibiao?.technicalPlan.loadState() : undefined;
+      const technicalPlan = source === 'bid' ? await window.milobid?.technicalPlan.loadState() : undefined;
       const outlineData = technicalPlan?.outlineData;
       const outline = outlineData?.outline || [];
       if (source === 'bid' && !hasGeneratedContent(outline, technicalPlan?.contentGenerationSections || {})) {
@@ -621,7 +621,7 @@ function ExportFormatPage({
         warnings: [],
       });
 
-      unsubscribe = window.yibiao?.export.onWordExportProgress((event: WordExportProgressEvent) => {
+      unsubscribe = window.milobid?.export.onWordExportProgress((event: WordExportProgressEvent) => {
         if (event.requestId && event.requestId !== requestId) {
           return;
         }
@@ -637,7 +637,7 @@ function ExportFormatPage({
         }));
       });
 
-      const result = await window.yibiao?.export.exportWord(source === 'template'
+      const result = await window.milobid?.export.exportWord(source === 'template'
         ? {
           requestId,
           project_name: config.template_name || '模板样张',
@@ -692,7 +692,7 @@ function ExportFormatPage({
     if (!exportProgress.filePath) return;
 
     try {
-      await window.yibiao?.export.openFile(exportProgress.filePath);
+      await window.milobid?.export.openFile(exportProgress.filePath);
     } catch (error) {
       const message = error instanceof Error ? error.message : '打开文件失败';
       showToast(message, 'error');
@@ -818,19 +818,17 @@ function ExportFormatPage({
           <div className="settings-row-copy">
             <strong>版面预设</strong>
           </div>
-          <select value={selectedLayoutPresetId} onChange={(event) => handleApplyLayoutPreset(event.target.value)}>
-            <option value="" disabled>选择版面预设</option>
+          <AppSelect aria-label="版面预设" placeholder="选择版面预设" value={selectedLayoutPresetId} onValueChange={(val) => handleApplyLayoutPreset(val)}>
             {EXPORT_LAYOUT_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-          </select>
+          </AppSelect>
         </label>
         <label className="settings-row">
           <div className="settings-row-copy">
             <strong>主题预设</strong>
           </div>
-          <select value={selectedThemePresetId} onChange={(event) => handleApplyThemePreset(event.target.value)}>
-            <option value="" disabled>选择主题预设</option>
+          <AppSelect aria-label="主题预设" placeholder="选择主题预设" value={selectedThemePresetId} onValueChange={(val) => handleApplyThemePreset(val)}>
             {EXPORT_THEME_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-          </select>
+          </AppSelect>
         </label>
       </div>
       <div className="export-format-preset-panel">
@@ -862,16 +860,16 @@ function ExportFormatPage({
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>纸张</strong></div>
-          <select value={config.page.paper_size} onChange={(event) => updatePage({ paper_size: event.target.value as PaperSize })}>
+          <AppSelect aria-label="纸张" value={config.page.paper_size} onValueChange={(val) => updatePage({ paper_size: val as PaperSize })}>
             {PAPER_SIZES.map((paper) => <option key={paper.value} value={paper.value}>{paper.label} - {paper.detail}</option>)}
-          </select>
+          </AppSelect>
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>方向</strong></div>
-          <select value={config.page.orientation} onChange={(event) => updatePage({ orientation: event.target.value as 'portrait' | 'landscape' })}>
+          <AppSelect aria-label="方向" value={config.page.orientation} onValueChange={(val) => updatePage({ orientation: val as 'portrait' | 'landscape' })}>
             <option value="portrait">纵向</option>
             <option value="landscape">横向</option>
-          </select>
+          </AppSelect>
         </label>
         {config.page.orientation === 'landscape' && (
           <label className="settings-row">
@@ -951,16 +949,16 @@ function ExportFormatPage({
             </label>
             <label className="settings-row">
               <div className="settings-row-copy"><strong>页眉字号</strong></div>
-              <select value={config.page.header_size} onChange={(event) => updatePage({ header_size: event.target.value })}>
+              <AppSelect aria-label="页眉字号" value={config.page.header_size} onValueChange={(val) => updatePage({ header_size: val })}>
                 {SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
-              </select>
+              </AppSelect>
             </label>
             {!isDecorativeHeaderFooterStyle(headerFooterStyle) && (
               <label className="settings-row">
                 <div className="settings-row-copy"><strong>页眉对齐方式</strong></div>
-                <select value={config.page.header_alignment} onChange={(event) => updatePage({ header_alignment: event.target.value })}>
+                <AppSelect aria-label="页眉对齐方式" value={config.page.header_alignment} onValueChange={(val) => updatePage({ header_alignment: val })}>
                   {ALIGNMENT_OPTIONS.map((alignment) => <option key={alignment} value={alignment}>{alignment}</option>)}
-                </select>
+                </AppSelect>
               </label>
             )}
             {usesHeaderTextColor(headerFooterStyle) && (
@@ -1013,9 +1011,9 @@ function ExportFormatPage({
             </label>
             <label className="settings-row">
               <div className="settings-row-copy"><strong>页脚对齐方式</strong></div>
-              <select value={config.page.footer_alignment} onChange={(event) => updatePage({ footer_alignment: event.target.value })}>
+              <AppSelect aria-label="页脚对齐方式" value={config.page.footer_alignment} onValueChange={(val) => updatePage({ footer_alignment: val })}>
                 {ALIGNMENT_OPTIONS.map((alignment) => <option key={alignment} value={alignment}>{alignment}</option>)}
-              </select>
+              </AppSelect>
             </label>
             <label className="settings-row">
               <div className="settings-row-copy"><strong>页脚颜色</strong></div>
@@ -1031,9 +1029,9 @@ function ExportFormatPage({
             </label>
             <label className="settings-row">
               <div className="settings-row-copy"><strong>页脚及页码字号</strong></div>
-              <select value={config.page.footer_size} onChange={(event) => updatePage({ footer_size: event.target.value })}>
+              <AppSelect aria-label="页脚及页码字号" value={config.page.footer_size} onValueChange={(val) => updatePage({ footer_size: val })}>
                 {SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
-              </select>
+              </AppSelect>
             </label>
             <label className="settings-row">
               <div className="settings-row-copy"><strong>距底边距离</strong><span>页脚或页码距页面底边，单位：厘米</span></div>
@@ -1085,9 +1083,9 @@ function ExportFormatPage({
             </label>
             <label className="settings-row">
               <div className="settings-row-copy"><strong>页码补零</strong></div>
-              <select value={config.page.page_number_pad} onChange={(event) => updatePage({ page_number_pad: Number(event.target.value) as PageNumberPad })}>
+              <AppSelect aria-label="页码补零" value={config.page.page_number_pad} onValueChange={(val) => updatePage({ page_number_pad: Number(val) as PageNumberPad })}>
                 {PAGE_NUMBER_PAD_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-              </select>
+              </AppSelect>
             </label>
           </>
         )}
@@ -1208,9 +1206,9 @@ function ExportFormatPage({
                   <div className="export-format-heading-grid">
                     <label>
                       <span>编号格式</span>
-                      <select value={heading.numbering_format} onChange={(event) => updateHeading(index, { numbering_format: event.target.value as HeadingNumberingFormat })}>
+                      <AppSelect aria-label="编号格式" value={heading.numbering_format} onValueChange={(val) => updateHeading(index, { numbering_format: val as HeadingNumberingFormat })}>
                         {HEADING_NUMBERING_FORMAT_OPTIONS.map((numberingFormat) => <option key={numberingFormat.value} value={numberingFormat.value}>{numberingFormat.label}</option>)}
-                      </select>
+                      </AppSelect>
                     </label>
                     {heading.numbering_format === 'custom' && (
                       <label>
@@ -1229,15 +1227,15 @@ function ExportFormatPage({
                     </label>
                     <label>
                       <span>字号</span>
-                      <select value={heading.size} onChange={(event) => updateHeading(index, { size: event.target.value })}>
+                      <AppSelect aria-label="标题字号" value={heading.size} onValueChange={(val) => updateHeading(index, { size: val })}>
                         {SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
-                      </select>
+                      </AppSelect>
                     </label>
                     <label>
                       <span>对齐</span>
-                      <select value={heading.alignment} onChange={(event) => updateHeading(index, { alignment: event.target.value })}>
+                      <AppSelect aria-label="标题对齐" value={heading.alignment} onValueChange={(val) => updateHeading(index, { alignment: val })}>
                         {ALIGNMENT_OPTIONS.map((alignment) => <option key={alignment} value={alignment}>{alignment}</option>)}
-                      </select>
+                      </AppSelect>
                     </label>
                     <label className="export-format-heading-switch">
                       <span>加粗</span>
@@ -1278,15 +1276,15 @@ function ExportFormatPage({
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>字号</strong></div>
-          <select value={config.body_text.size} onChange={(event) => updateBodyText({ size: event.target.value })}>
+          <AppSelect aria-label="正文字号" value={config.body_text.size} onValueChange={(val) => updateBodyText({ size: val })}>
             {SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
-          </select>
+          </AppSelect>
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>对齐</strong></div>
-          <select value={config.body_text.alignment} onChange={(event) => updateBodyText({ alignment: event.target.value })}>
+          <AppSelect aria-label="正文对齐" value={config.body_text.alignment} onValueChange={(val) => updateBodyText({ alignment: val })}>
             {ALIGNMENT_OPTIONS.map((alignment) => <option key={alignment} value={alignment}>{alignment}</option>)}
-          </select>
+          </AppSelect>
         </label>
         {(['before', 'after'] as const).map((position) => {
           const label = position === 'before' ? '段前' : '段后';
@@ -1298,13 +1296,13 @@ function ExportFormatPage({
               <div className="settings-row-copy"><strong>{label}</strong></div>
               <div className="export-format-spacing-control">
                 <input aria-label={`${label}间距`} type="number" min={0} max={maxSpacing} step={0.1} value={config.body_text[valueKey]} onChange={(event) => updateBodyText({ [valueKey]: Math.min(maxSpacing, Math.max(0, Number(event.target.value))) })} />
-                <select aria-label={`${label}单位`} value={config.body_text[unitKey]} onChange={(event) => updateBodyText({
-                  [unitKey]: event.target.value as ParagraphSpacingUnit,
-                  [valueKey]: Math.min(config.body_text[valueKey], event.target.value === 'pt' ? 1584 : 132),
+                <AppSelect aria-label={`${label}单位`} value={config.body_text[unitKey]} onValueChange={(val) => updateBodyText({
+                  [unitKey]: val as ParagraphSpacingUnit,
+                  [valueKey]: Math.min(config.body_text[valueKey], val === 'pt' ? 1584 : 132),
                 })}>
                   <option value="lines">行</option>
                   <option value="pt">磅</option>
-                </select>
+                </AppSelect>
               </div>
             </div>
           );
@@ -1315,8 +1313,8 @@ function ExportFormatPage({
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>行距</strong></div>
-          <select value={config.body_text.line_spacing_mode} onChange={(event) => {
-            const mode = event.target.value as BodyLineSpacingMode;
+          <AppSelect aria-label="正文行距" value={config.body_text.line_spacing_mode} onValueChange={(val) => {
+            const mode = val as BodyLineSpacingMode;
             const wasPoints = ['at-least', 'exact'].includes(config.body_text.line_spacing_mode);
             const usePoints = mode === 'at-least' || mode === 'exact';
             updateBodyText({
@@ -1325,7 +1323,7 @@ function ExportFormatPage({
             });
           }}>
             {BODY_LINE_SPACING_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
+          </AppSelect>
         </label>
         {['at-least', 'exact', 'multiple'].includes(config.body_text.line_spacing_mode) && (
           <label className="settings-row">
@@ -1356,9 +1354,9 @@ function ExportFormatPage({
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>有序列表序号</strong><span>Markdown “1. 内容”的有序列表</span></div>
-          <select value={config.body_text.ordered_list_style} onChange={(event) => updateBodyText({ ordered_list_style: event.target.value as OrderedListStyle })}>
+          <AppSelect aria-label="有序列表序号" value={config.body_text.ordered_list_style} onValueChange={(val) => updateBodyText({ ordered_list_style: val as OrderedListStyle })}>
             {ORDERED_LIST_STYLE_OPTIONS.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}
-          </select>
+          </AppSelect>
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>列表缩进（字符）</strong></div>
@@ -1387,15 +1385,15 @@ function ExportFormatPage({
               </label>
               <label>
                 <span>字号</span>
-                <select value={cell.size} onChange={(event) => updateTableCell(cellKey, { size: event.target.value })}>
+                <AppSelect aria-label="单元格字号" value={cell.size} onValueChange={(val) => updateTableCell(cellKey, { size: val })}>
                   {SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
-                </select>
+                </AppSelect>
               </label>
               <label>
                 <span>对齐方式</span>
-                <select value={cell.alignment} onChange={(event) => updateTableCell(cellKey, { alignment: event.target.value })}>
+                <AppSelect aria-label="单元格对齐方式" value={cell.alignment} onValueChange={(val) => updateTableCell(cellKey, { alignment: val })}>
                   {ALIGNMENT_OPTIONS.map((alignment) => <option key={alignment} value={alignment}>{alignment}</option>)}
-                </select>
+                </AppSelect>
               </label>
               <label>
                 <span>文字颜色</span>
@@ -1448,15 +1446,15 @@ function ExportFormatPage({
                 </label>
                 <label>
                   <span>字号</span>
-                  <select value={config.table.caption_size} onChange={(event) => updateTable({ caption_size: event.target.value })}>
+                  <AppSelect aria-label="表格标题字号" value={config.table.caption_size} onValueChange={(val) => updateTable({ caption_size: val })}>
                     {SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
-                  </select>
+                  </AppSelect>
                 </label>
                 <label>
                   <span>对齐方式</span>
-                  <select value={config.table.caption_alignment} onChange={(event) => updateTable({ caption_alignment: event.target.value })}>
+                  <AppSelect aria-label="表格标题对齐方式" value={config.table.caption_alignment} onValueChange={(val) => updateTable({ caption_alignment: val })}>
                     {ALIGNMENT_OPTIONS.map((alignment) => <option key={alignment} value={alignment}>{alignment}</option>)}
-                  </select>
+                  </AppSelect>
                 </label>
                 <label className="export-format-heading-switch">
                   <span>加粗</span>
@@ -1486,9 +1484,9 @@ function ExportFormatPage({
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>图片对齐方式</strong></div>
-          <select value={config.image.alignment} onChange={(event) => updateImage({ alignment: event.target.value })}>
+          <AppSelect aria-label="图片对齐方式" value={config.image.alignment} onValueChange={(val) => updateImage({ alignment: val })}>
             {ALIGNMENT_OPTIONS.map((alignment) => <option key={alignment} value={alignment}>{alignment}</option>)}
-          </select>
+          </AppSelect>
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>图题字体</strong></div>
@@ -1496,15 +1494,15 @@ function ExportFormatPage({
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>图题字号</strong></div>
-          <select value={config.image.caption_size} onChange={(event) => updateImage({ caption_size: event.target.value })}>
+          <AppSelect aria-label="图题字号" value={config.image.caption_size} onValueChange={(val) => updateImage({ caption_size: val })}>
             {SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
-          </select>
+          </AppSelect>
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>图题对齐方式</strong></div>
-          <select value={config.image.caption_alignment} onChange={(event) => updateImage({ caption_alignment: event.target.value })}>
+          <AppSelect aria-label="图题对齐方式" value={config.image.caption_alignment} onValueChange={(val) => updateImage({ caption_alignment: val })}>
             {ALIGNMENT_OPTIONS.map((alignment) => <option key={alignment} value={alignment}>{alignment}</option>)}
-          </select>
+          </AppSelect>
         </label>
         <label className="settings-row">
           <div className="settings-row-copy"><strong>图题加粗</strong></div>
@@ -1814,7 +1812,7 @@ function useTemplatePreview(config: ExportFormatConfig, enabled = true): Templat
       setLoading(true);
       void (async () => {
         try {
-          const result = await window.yibiao.templates.renderPreview(
+          const result = await window.milobid.templates.renderPreview(
             DOCUMENT_DISPLAY_TEMPLATE_HTML,
             { ...target, template_name: '' },
           );

@@ -7,11 +7,11 @@ export function useOfficialAccount() {
   useEffect(() => {
     let disposed = false;
     let receivedEvent = false;
-    const unsubscribe = window.yibiao.officialAccount.onStateChanged((state) => {
+    const unsubscribe = window.milobid.officialAccount.onStateChanged((state) => {
       receivedEvent = true;
       if (!disposed) setAccount(state);
     });
-    void window.yibiao.officialAccount.getState().then((state) => {
+    void window.milobid.officialAccount.getState().then((state) => {
       if (!disposed && !receivedEvent) setAccount(state);
     }).catch(() => {
       if (!disposed && !receivedEvent) setAccount((state) => ({ ...state, status: 'signed-out' }));

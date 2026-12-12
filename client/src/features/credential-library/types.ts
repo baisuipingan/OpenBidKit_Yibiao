@@ -131,6 +131,7 @@ export interface CredentialImage {
   originalName: string;
   relativePath: string;
   assetUrl: string;
+  assetId?: string;
   customName: string;
   sortOrder: number;
   createdAt: string;

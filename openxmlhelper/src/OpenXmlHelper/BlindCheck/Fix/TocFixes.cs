@@ -1,10 +1,10 @@
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 /// <summary>
 /// 删除目录（预设为"不得有目录"时）。只删有明确标记的目录：目录域（连同 Word 自动目录外面的内容控件）、

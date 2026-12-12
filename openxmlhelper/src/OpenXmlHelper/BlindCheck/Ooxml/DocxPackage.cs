@@ -2,9 +2,9 @@ using System.Text;
 using System.Xml;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
 sealed record PackageRelationship(string Id, string Type, string Target, bool External);
 

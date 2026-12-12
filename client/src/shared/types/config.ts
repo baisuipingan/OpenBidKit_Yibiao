@@ -18,6 +18,32 @@ export interface TextModelConfig {
 
 export type TextModelProfiles = Record<TextModelProvider, TextModelConfig>;
 
+export interface ModelPreset {
+  id: string;
+  label: string;
+  description?: string;
+  profileId: string;
+  modelName?: string;
+  isDefault?: boolean;
+  baseUrl?: string;
+  apiKey?: string;
+  hasApiKey?: boolean;
+  maskedApiKey?: string;
+  multimodalEnabled?: boolean;
+  reasoningEffort?: string;
+  contextLengthLimit?: number;
+  outputTokenLimit?: number;
+  concurrencyLimit?: number;
+  temperatureEnabled?: boolean;
+  temperature?: number;
+  requestMode?: AiRequestMode;
+}
+
+export interface PublicModelPreset extends ModelPreset {
+  effectiveModel?: string;
+  available: boolean;
+}
+
 export interface AiConfig extends TextModelConfig {
   text_model_provider: TextModelProvider;
   text_model_profiles: TextModelProfiles;
@@ -27,6 +53,7 @@ export interface ConfigSaveResult {
   success: boolean;
   message: string;
   config_path?: string;
+  model_presets?: ModelPreset[];
 }
 
 export interface ModelListResult {
@@ -77,12 +104,16 @@ export interface ComponentsConfig {
   file_parser: FileParserConfig;
   mermaid_concurrency_limit: number;
   html_concurrency_limit: number;
-  jev_base_url: string;
-  jev_model_name: string;
-  jev_api_key: string;
+  jev_base_url?: string;
+  jev_model_name?: string;
+  jev_api_key?: string;
+  has_jev_api_key?: boolean;
+  masked_jev_api_key?: string;
 }
 
 export interface ClientConfig extends AiConfig {
+  model_presets?: ModelPreset[];
+  technical_plan_default_export_template_id?: string;
   official_api_model_type: 'cost-effective' | 'high-quality';
   image_model: ImageModelConfig;
   image_model_profiles: ImageModelProfiles;
@@ -92,7 +123,6 @@ export interface ClientConfig extends AiConfig {
   gpu_hardware_acceleration_enabled?: boolean;
   gpu_hardware_acceleration_configured?: boolean;
   export_format?: import('./exportFormat').ExportFormatConfig;
-  technical_plan_default_export_template_id?: string;
   developer_mode?: boolean;
   developer_token_stats_auto_open?: boolean;
   developer_agent_monitor_auto_open?: boolean;

@@ -1,0 +1,250 @@
+/* milobid Web 登录页 — 方案三：清透现代蓝灰分栏设计 */
+.yb-login-page {
+  display: grid;
+  grid-template-columns: 1.08fr 0.92fr;
+  min-height: 100vh;
+  background: var(--yb-surface);
+}
+
+.yb-login-hero {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 52px 64px;
+  background: linear-gradient(160deg, #F8FAFF 0%, #EEF2FF 100%);
+  border-right: 1px solid var(--yb-border);
+}
+
+.yb-login-hero-brand {
+  display: flex;
+  align-items: center;
+}
+
+.yb-login-logo {
+  display: block;
+  height: 40px;
+  width: auto;
+  object-fit: contain;
+}
+
+.yb-login-hero-copy {
+  max-width: 460px;
+}
+
+.yb-login-hero-copy h1 {
+  margin: 0 0 14px;
+  font-size: 32px;
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--yb-text);
+}
+
+.yb-login-hero-copy > p {
+  margin: 0 0 28px;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--yb-text-soft);
+}
+
+.yb-login-features {
+  display: grid;
+  gap: 12px;
+}
+
+.yb-login-feature-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--yb-border);
+  box-shadow: var(--yb-shadow-xs);
+}
+
+.yb-login-feature-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  background: var(--yb-primary-soft);
+  color: var(--yb-primary);
+}
+
+.yb-login-feature-item strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--yb-text);
+  margin-bottom: 2px;
+}
+
+.yb-login-feature-item span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--yb-text-soft);
+}
+
+.yb-login-hero-footer {
+  font-size: 12px;
+  color: var(--yb-text-muted);
+}
+
+.yb-login-panel {
+  display: grid;
+  place-items: center;
+  padding: 48px 32px;
+  background: var(--yb-surface);
+}
+
+.yb-login-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 370px;
+}
+
+.yb-login-mobile-logo {
+  display: none;
+  margin-bottom: 6px;
+}
+
+.yb-login-mobile-logo img {
+  height: 40px;
+  width: auto;
+}
+
+.yb-login-head h2 {
+  margin: 0 0 6px;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--yb-text);
+}
+
+.yb-login-head p {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  color: var(--yb-text-soft);
+}
+
+.yb-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.yb-login-field > span {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--yb-text-soft);
+}
+
+.yb-login-field > input {
+  width: 100%;
+  height: 40px;
+  padding: 0 13px;
+  border: 1px solid var(--yb-border-strong);
+  border-radius: var(--yb-radius-md);
+  background: var(--yb-surface);
+  color: var(--yb-text);
+  font-size: 14px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.yb-login-field > input:focus {
+  outline: none;
+  border-color: var(--yb-primary);
+  box-shadow: var(--yb-focus-ring);
+}
+
+.yb-login-field > input::placeholder {
+  color: var(--yb-text-muted);
+}
+
+.yb-login-link {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--yb-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.yb-login-link:hover {
+  color: var(--yb-primary-hover);
+  text-decoration: underline;
+}
+
+.yb-login-error {
+  padding: 10px 13px;
+  border: 1px solid var(--yb-danger-border);
+  border-radius: var(--yb-radius-sm);
+  background: var(--yb-danger-soft);
+  color: var(--yb-danger-deep);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.yb-login-submit {
+  margin-top: 4px;
+  height: 42px;
+  padding: 0 20px;
+  border: none;
+  border-radius: var(--yb-radius-md);
+  background: var(--yb-primary);
+  color: #fff;
+  font-size: 14.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, transform 0.1s;
+}
+
+.yb-login-submit:hover:not(:disabled) {
+  background: var(--yb-primary-hover);
+}
+
+.yb-login-submit:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.yb-login-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.yb-login-footnote {
+  margin-top: 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--yb-text-muted);
+}
+
+.yb-login-loading {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  font-size: 14px;
+  color: var(--yb-text-soft);
+  background: var(--yb-bg);
+}
+
+@media (max-width: 960px) {
+  .yb-login-page {
+    grid-template-columns: 1fr;
+  }
+
+  .yb-login-hero {
+    display: none;
+  }
+
+  .yb-login-mobile-logo {
+    display: block;
+  }
+}

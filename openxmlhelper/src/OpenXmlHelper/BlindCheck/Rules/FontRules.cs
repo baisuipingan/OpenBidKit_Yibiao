@@ -1,7 +1,7 @@
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>字体名归一：宋体 / SimSun / 宋体-简 是同一字体，不归一会大量误报。</summary>
 static class FontNames

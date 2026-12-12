@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ProgressBar, useToast } from '../../../shared/ui';
+import { AppSelect, ProgressBar, useToast } from '../../../shared/ui';
 import type { KnowledgeBaseIndex } from '../../knowledge-base/types';
 import type { OutlineData, OutlineItem } from '../../../shared/types';
 import { formatOutlineTitle } from '../../../shared/utils/outlineNumbering';
@@ -133,15 +133,14 @@ function OutlinePage({
   const staleText = running && Number.isFinite(updatedAt) ? `最近更新 ${Math.floor(Math.max(0, nowTick - updatedAt) / 1000)} 秒前` : '';
 
   useEffect(() => {
-    window.yibiao?.knowledgeBase.list().then(setKnowledgeIndex).catch(() => setKnowledgeIndex(emptyKnowledgeIndex));
+    window.milobid?.knowledgeBase.list().then(setKnowledgeIndex).catch(() => setKnowledgeIndex(emptyKnowledgeIndex));
   }, []);
 
   useEffect(() => {
     const ids = outlineData?.outline ? collectIds(outlineData.outline) : [];
-    const validIds = new Set(ids);
     setExpandedItems(new Set(ids));
-    setSelectedItemId((prev) => (prev && validIds.has(prev) ? prev : ids[0] || ''));
-  }, [outlineData]);
+    if (!selectedItemId && ids[0]) setSelectedItemId(ids[0]);
+  }, [outlineData, selectedItemId]);
 
   useEffect(() => {
     if (!running) return;
@@ -395,9 +394,9 @@ function OutlinePage({
                   <div className="outline-word-control-grid feasibility-outline-config-fields">
                     <label>
                       <span>大纲模板</span>
-                      <select value={draftTemplate} onChange={(event) => setDraftTemplate(event.target.value as FeasibilityOutlineTemplate)}>
+                      <AppSelect aria-label="大纲模板" value={draftTemplate} onValueChange={(val) => setDraftTemplate(val as FeasibilityOutlineTemplate)}>
                         {templateIds.map((id) => <option value={id} key={id}>{FEASIBILITY_OUTLINE_TEMPLATE_LABELS[id]}</option>)}
-                      </select>
+                      </AppSelect>
                     </label>
                     <label>
                       <span>目标总字数</span>

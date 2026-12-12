@@ -1,9 +1,9 @@
 using System.Globalization;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>
 /// 图片：彩色图片（像素抽样由 Main 用 nativeImage 完成，结论随请求传入）、

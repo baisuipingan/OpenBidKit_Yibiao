@@ -2,7 +2,7 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Ooxml;
+namespace MiloBid.OpenXmlHelper.Ooxml;
 
 /// <summary>
 /// R3 引用完整性：删除部件或关系前，先处理部件根元素里指向它的引用。

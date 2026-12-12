@@ -2,9 +2,8 @@ import { useCallback } from 'react';
 import type { AppMenuNotice } from '../types/navigation';
 import { useToast } from './ToastProvider';
 
-/** @deprecated 保留导出名以免外部引用断裂；文案已去推广化。 */
-export const githubStarNotice: AppMenuNotice = {
-  message: '该功能仍在开发中，敬请期待。',
+export const webUnavailableNotice: AppMenuNotice = {
+  message: '该功能暂未开放。',
 };
 
 // 以提示条展示未开放功能说明，有外部链接时附带直达按钮。
@@ -27,8 +26,8 @@ export function useNoticeToast() {
 }
 
 async function openExternalUrl(url: string) {
-  if (window.yibiao?.openExternal) {
-    await window.yibiao.openExternal(url);
+  if (window.milobid?.openExternal) {
+    await window.milobid.openExternal(url);
     return;
   }
 

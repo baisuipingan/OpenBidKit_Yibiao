@@ -1,6 +1,35 @@
 import type { ExportTemplateScope, OutlineContentMode, TechnicalPlanOutlineData as OutlineData, OutlineExpansionMode, OutlineMode, OutlineRuleBasis, OutlineWordControlOptions } from '../../shared/types';
 
-export type TechnicalPlanStep = 'document-analysis' | 'generation-settings' | 'bid-analysis' | 'outline-generation' | 'global-facts' | 'content-edit' | 'expand';
+export type TechnicalPlanStep = 'document-analysis' | 'generation-settings' | 'bid-analysis' | 'outline-generation' | 'global-facts' | 'content-edit' | 'review-delivery' | 'expand';
+export type BidFormatMode = 'open' | 'blind';
+
+export interface ScoringPointItem {
+  id: string;
+  title: string;
+  weight: number | null;
+  requirement: string;
+  reference?: string;
+  source?: 'parsed' | 'manual';
+  /** 用户手动关联或 AI 增补绑定的大纲节点 ID 列表 */
+  linkedNodeIds?: string[];
+}
+
+export interface TechnicalScoringReview {
+  points: ScoringPointItem[];
+  declaredTotal?: number;
+  rules?: string;
+  warning?: string;
+}
+
+export interface ResolvedConsistencyIssueRecord {
+  issueKey: string;
+  subject: string;
+  summary: string;
+  sectionIds?: string[];
+  resolvedAt: string;
+  taskId?: string;
+}
+
 export type BidAnalysisMode = 'key' | 'full' | 'custom';
 export type BidAnalysisTaskStatus = 'idle' | 'running' | 'success' | 'error';
 export type BidSectionMode = 'single' | 'multiple';
@@ -16,11 +45,21 @@ export interface BidAnalysisStartRequest {
 export type BidAnalysisLaunchResult =
   | { phase: 'analysis-started' | 'preparing'; taskId: string }
   | { phase: 'waiting-selection' };
+
 export type BidSectionExtractionStatus = 'idle' | 'running' | 'success' | 'error';
-export type BackgroundTaskType = 'bid-section-extraction' | 'bid-analysis' | 'outline-generation' | 'outline-adjustment' | 'bid-template-extraction' | 'rule-page-compile' | 'global-facts-generation' | 'global-facts-adjustment' | 'content-generation' | 'bid-document-adjustment';
-export type BackgroundTaskStatus = 'running' | 'pausing' | 'paused' | 'success' | 'error';
-export type ContentGenerationSectionStatus = 'idle' | 'running' | 'success' | 'error';
-export type ContentGenerationPhase = 'planning' | 'restoring' | 'generating' | 'sections-completed' | 'word-converting' | 'word-completed' | 'auditing' | 'table-cleaning' | 'layout-checking' | 'business-filling' | 'done';
+export type BackgroundTaskType = 'bid-section-extraction' | 'bid-analysis' | 'outline-generation' | 'outline-adjustment' | 'bid-template-extraction' | 'rule-page-compile' | 'global-facts-generation' | 'global-facts-adjustment' | 'section-adjustment' | 'bid-document-adjustment' | 'content-generation';
+export type BackgroundTaskStatus = 'running' | 'pausing' | 'paused' | 'success' | 'error' | 'interrupted';
+export type ContentGenerationSectionStatus = 'idle' | 'pending' | 'running' | 'success' | 'error';
+export type ContentGenerationPhase = 'planning' | 'restoring' | 'generating' | 'sections-completed' | 'word-converting' | 'word-completed' | 'auditing' | 'table-cleaning' | 'word-adjusting' | 'layout-checking' | 'business-filling' | 'export-repair' | 'saving' | 'done';
+
+export interface ContentConsistencyIssue {
+  type: string;
+  severity: 'high' | 'medium' | 'low';
+  subject: string;
+  description: string;
+  evidence: Array<{ sectionId: string; sectionTitle: string; quote?: string }> | null;
+  suggestion?: string;
+}
 export type ContentTableRequirement = 'none' | 'light' | 'moderate' | 'heavy';
 export type SaveOutlineReason = 'sort' | 'edit' | 'delete' | 'add-root' | 'add-child' | 'replace';
 export type OutlineAttribute = '通用' | '商务/资信' | '技术' | '其他' | '目录' | '报价' | '业绩';
@@ -87,13 +126,20 @@ export interface ContentGenerationOptions {
   useFourImagesLayout: boolean;
   htmlImageTypes: string;
   tableRequirement: ContentTableRequirement;
+  // 是否引用知识库素材（Web 版独有）。
+  //
+  // 知识库里是本单位积累的素材（资质、案例、技术参数），
+  // 引用了正文才会写"我们做过什么"，不引用就只能编。
+  useKnowledge?: boolean;
 }
 
 export interface TechnicalPlanGenerationConfig {
   bidAnalysisMode: BidAnalysisMode;
   bidAnalysisSelectedTaskIds: string[];
   bidSectionMode: BidSectionMode;
-  bidSectionAutoEnabled: boolean;
+  bidFormatMode?: BidFormatMode;
+  modelPresetId?: string;
+  targetPages?: number;
   outlineMode: OutlineMode;
   outlineExpansionMode: OutlineExpansionMode;
   outlineWordControlOptions: OutlineWordControlOptions;
@@ -123,7 +169,7 @@ export interface ContentGenerationWorkflowProgress {
 }
 
 export interface ContentGenerationProgressDetail {
-  mode: 'full' | 'html' | 'html-single' | 'correction' | 'business';
+  mode: 'full' | 'single' | 'html' | 'html-single' | 'correction' | 'business';
   phase: ContentGenerationPhase;
   phase_label: string;
   phase_progress: number;
@@ -147,6 +193,7 @@ export interface ContentGenerationProgressDetail {
 
 export interface BackgroundTaskState {
   task_id: string;
+  target?: { nodeIds: string[] };
   type: BackgroundTaskType;
   status: BackgroundTaskStatus;
   progress: number;
@@ -154,21 +201,11 @@ export interface BackgroundTaskState {
   logs: string[];
   started_at: string;
   updated_at: string;
+  completed_at?: string;
+  finished_at?: string;
   error?: string;
+  message?: string;
   stats?: {
-    adjustment?: {
-      origin?: 'user' | 'export';
-      requirement?: string;
-      section_ids?: string[];
-      phase?: string;
-      summary?: string;
-      failure_id?: string;
-      changed_node_ids?: string[];
-      content_revision?: string;
-      rule_page_recompile?: boolean;
-      export_verified?: boolean;
-      warnings?: string[];
-    };
     agent?: {
       task_key: string;
       run_id: string;
@@ -241,12 +278,19 @@ export interface BackgroundTaskState {
       consistency_extract_completed?: number;
       consistency_extract_total?: number;
       consistency_summary?: string;
+      consistency_error?: string;
+      table_cleanup_error?: string;
       consistency_remaining_issues?: string[];
+      consistency_issue_details?: ContentConsistencyIssue[] | null;
       table_cleanup_total?: number;
       table_cleanup_completed?: number;
       layout_status?: 'checking' | 'supplementing' | 'rechecking' | 'completed';
       layout_total?: number;
       layout_completed?: number;
+      layout_error?: string;
+      layout_summary?: string;
+      word_repair?: { status: string; inRange: boolean; currentWords: number };
+      word_repair_error?: string;
       developer_stage_gate?: ContentGenerationPhase;
       business_fill?: BusinessTemplateFillState;
       rule_page?: RulePageState;
@@ -286,6 +330,7 @@ export type ContentIllustrationKind = 'ai' | 'mermaid' | 'html';
 
 export interface ContentGenerationPlanData {
   writing_focus?: string;
+  target_words?: number;
   /** 小节配图适配性，0-10 分，目前仅供正文编排记录。 */
   image_suitability_score: number;
   /** 编排后由程序按全文评分和配图比例决定是否参与新增配图。 */
@@ -385,7 +430,8 @@ export interface BusinessFillReviewImage {
   group: string;
   label: string;
   name: string;
-  asset_url: string;
+  asset_url?: string;
+  asset_id?: string;
 }
 
 /** 商务模版版式片段：文字（可带加粗、下划线）、行内字段、换行或制表位。 */
@@ -471,8 +517,6 @@ export interface BusinessFillReviewSubmission {
 }
 
 export interface ContentGenerationRuntimeState {
-  /** 独立调整修改正式文件后使技术、商务预览同时失效。 */
-  content_revision?: string;
   /** 已确认的 HTML 实际字数，按稳定小节 ID 保存，不保存 HTML 正文。 */
   section_words?: Record<string, number>;
   /** HTML 位于 Agent 会话目录；Word 文件相对于独立的业务输出目录。 */
@@ -510,13 +554,17 @@ export interface TechnicalPlanTenderFile {
   updatedAt: string;
 }
 
+export type TenderDocRole = 'tender' | 'boq' | 'drawing' | 'addendum';
+
 export interface TechnicalPlanTenderSourceFile {
   id: string;
   fileName: string;
   markdownPath: string;
+  fullMarkdownPath?: string;
   markdownChars: number;
   contentHash: string;
   parserLabel?: string;
+  docRole?: TenderDocRole;
   sourceDocxPath?: string;
   importedAt?: string;
   updatedAt: string;
@@ -549,7 +597,71 @@ export interface DetectedBidSection {
   evidence?: string[];
 }
 
+export interface SectionAdjustmentTask extends BackgroundTaskState {
+  type: 'section-adjustment';
+  section_id: string;
+}
+
+export interface DocumentAdjustmentTask extends BackgroundTaskState {
+  type: 'bid-document-adjustment';
+  stats?: BackgroundTaskState['stats'] & {
+    adjustment: {
+      origin: 'user' | 'export';
+      phase: string;
+      requirement: string;
+      changed_node_ids?: string[];
+      summary?: string;
+      asset_id?: string;
+      file_name?: string;
+      export_verified?: boolean;
+      warnings?: string[];
+    };
+  };
+}
+
+export interface DocumentAdjustmentRecord {
+  taskId: string;
+  requirement: string;
+  status: 'running' | 'success' | 'error' | 'interrupted';
+  summary: string;
+  timestamp?: string;
+}
+
+export interface DocumentAdjustmentTurn {
+  taskId: string;
+  origin: 'user' | 'export';
+  requirement: string;
+  status: DocumentAdjustmentRecord['status'];
+  reply: string;
+  timestamp?: string;
+  sectionIds?: string[];
+  exportVerified?: boolean;
+  retryOfTaskId?: string;
+}
+
+export interface FoundationReference {
+  revision: string;
+  sectionId: string;
+  sectionTitle: string;
+}
+
+export interface ProjectFoundation extends FoundationReference {
+  facts: string;
+  confirmedRevision: string;
+  confirmedAt: string;
+  hasMaterials: boolean;
+  scopeReady: boolean;
+  analysisReady: boolean;
+  analysisRevision: string;
+  analysisConfirmed: boolean;
+  reviewRequired: boolean;
+  materialsUpdatedForDrafts: boolean;
+  missingAnalysis: string[];
+}
+
 export interface TechnicalPlanState {
+  projectFoundation?: ProjectFoundation;
+  documentFoundation?: FoundationReference;
   step: TechnicalPlanStep;
   tenderFile: TechnicalPlanTenderFile | null;
   tenderFiles: TechnicalPlanTenderSourceFile[];
@@ -566,6 +678,12 @@ export interface TechnicalPlanState {
   bidSections: DetectedBidSection[];
   bidSectionExtractionStatus: BidSectionExtractionStatus;
   bidSectionExtractionError?: string;
+  bidFormatMode?: BidFormatMode;
+  modelPresetId?: string;
+  targetPages?: number;
+  scoringPoints?: ScoringPointItem[] | null;
+  technicalScoring?: TechnicalScoringReview | null;
+  resolvedConsistencyIssues?: Record<string, ResolvedConsistencyIssueRecord>;
   outlineMode: OutlineMode;
   outlineExpansionMode: OutlineExpansionMode;
   outlineWordControlOptions: OutlineWordControlOptions;
@@ -582,9 +700,11 @@ export interface TechnicalPlanState {
   globalFactsAdjustmentTask?: BackgroundTaskState;
   globalFacts: GlobalFactGroupState[];
   contentGenerationTask?: BackgroundTaskState;
-  bidDocumentAdjustmentTask?: BackgroundTaskState;
-  /** 用户已确认启用投标文件 AI 调整：目录和正文只通过 AI 调整修改，重置正文阶段后恢复。 */
+  sectionAdjustmentTask?: SectionAdjustmentTask;
   documentAdjustmentEnabled?: boolean;
+  bidDocumentAdjustmentTask?: DocumentAdjustmentTask;
+  documentAdjustmentHistory?: DocumentAdjustmentRecord[];
+  documentAdjustmentConversation?: DocumentAdjustmentTurn[];
   exportTemplateId: string;
   exportTemplateScope: ExportTemplateScope;
   contentGenerationOptions?: ContentGenerationOptions;

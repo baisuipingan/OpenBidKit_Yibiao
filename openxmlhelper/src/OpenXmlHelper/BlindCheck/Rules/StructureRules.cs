@@ -1,9 +1,9 @@
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>
 /// 结构与元数据：修订、批注、页眉页脚、页码、目录、文本框、超链接、域代码、文档属性、空段落。

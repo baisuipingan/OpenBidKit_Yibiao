@@ -141,9 +141,11 @@ function isCheckResultTabEnabled(tabId: RejectionCheckResultTab, options: Reject
   return options.logicCheck;
 }
 
-function getCheckResultTabProgress(status: RejectionCheckTabStatus, progressMessage?: string) {
+function getCheckResultTabProgress(status: RejectionCheckTabStatus, result: { progress?: number; progressMessage?: string }) {
   if (status === 'success' || status === 'error') return 100;
   if (status !== 'running') return 0;
+  if (typeof result.progress === 'number') return result.progress;
+  const { progressMessage } = result;
   if (progressMessage?.includes('第三轮')) return 85;
   if (progressMessage?.includes('校验')) return 78;
   if (progressMessage?.includes('第二轮')) return 60;
@@ -316,7 +318,7 @@ function createDocumentSignature(document: RejectionDocumentContent | null) {
     content.length,
     content.slice(0, 800),
     content.slice(-800),
-  ].join('\n---yibiao-rejection-signature---\n');
+  ].join('\n---milobid-rejection-signature---\n');
 }
 
 function createRejectionCheckInputSignature(
@@ -324,7 +326,7 @@ function createRejectionCheckInputSignature(
   invalidBidAndRejectionItems: string,
   customCheckItems: string,
 ) {
-  const bidSignature = bidDocuments.map(createDocumentSignature).filter(Boolean).join('\n---yibiao-rejection-bid-document---\n');
+  const bidSignature = bidDocuments.map(createDocumentSignature).filter(Boolean).join('\n---milobid-rejection-bid-document---\n');
   const analysis = invalidBidAndRejectionItems.trim();
   if (!bidSignature || !analysis) {
     return '';
@@ -339,7 +341,7 @@ function createRejectionCheckInputSignature(
     custom.length,
     custom.slice(0, 800),
     custom.slice(-800),
-  ].join('\n---yibiao-rejection-check-input---\n');
+  ].join('\n---milobid-rejection-check-input---\n');
 }
 
 function getBidDocumentLabel(bidDocuments: RejectionDocumentContent[], documentId: string) {
@@ -360,7 +362,7 @@ function resolveImportToastType(message: string, success: boolean) {
 }
 
 function createBidDocumentsSignature(bidDocuments: RejectionDocumentContent[]) {
-  return bidDocuments.map(createDocumentSignature).filter(Boolean).join('\n---yibiao-rejection-bid-signature---\n');
+  return bidDocuments.map(createDocumentSignature).filter(Boolean).join('\n---milobid-rejection-bid-signature---\n');
 }
 
 function stripTripleQuoteWrapper(content: string) {
@@ -380,7 +382,7 @@ function DocumentFilePill({ document, onRemove, removeDisabled = false }: { docu
       onRemove={onRemove}
       removeDisabled={removeDisabled}
       removeLabel="移除"
-      removeAriaLabel={`移除${documentLabels[document.role]}`}
+      removeAriaLabel={`移除${document.fileName}`}
     />
   );
 }
@@ -515,6 +517,7 @@ function TypoFindingItem({ finding, bidLabel, expanded, onToggle, onDelete, onCo
       {expanded && (
         <div className="rejection-finding-detail typo-finding-detail">
           <TypoOriginalBlock excerpt={finding.originalExcerpt} wrongText={finding.wrongText} />
+          {finding.locationHint && <FindingDetailBlock label="原文位置" content={finding.locationHint} />}
           <FindingDetailBlock label="判断原因" content={finding.reason} />
         </div>
       )}
@@ -559,6 +562,7 @@ function LogicFindingItem({ finding, bidLabel, expanded, onToggle, onDelete }: {
 }
 
 function RejectionCheckPage() {
+  const web = window.milobid.platform === 'web';
   const [step, setStep] = useState<RejectionCheckStep>('documents');
   const [tenderDocument, setTenderDocument] = useState<RejectionDocumentContent | null>(null);
   const [tenderDocuments, setTenderDocuments] = useState<RejectionDocumentContent[]>([]);
@@ -784,16 +788,21 @@ function RejectionCheckPage() {
   }
 
   function persistRejectionState(partial: RejectionCheckWorkspacePatch, fallbackMessage: string) {
-    void window.yibiao?.rejectionCheck.updateState(partial)
+    void window.milobid?.rejectionCheck.updateState(partial)
       .catch((error) => {
         showToast(error instanceof Error ? error.message : fallbackMessage, 'error');
+        if (web) {
+          void window.milobid.rejectionCheck.loadState()
+            .then((state) => applyWorkspaceState(state, { syncViewState: false }))
+            .catch(() => {});
+        }
       });
   }
 
   useEffect(() => {
     let canceled = false;
 
-    void window.yibiao?.rejectionCheck.loadState()
+    void window.milobid?.rejectionCheck.loadState()
       .then((state) => {
         if (canceled || !state) return;
         applyWorkspaceState(state);
@@ -819,7 +828,7 @@ function RejectionCheckPage() {
   useEffect(() => {
     if (!hydratedRef.current) return;
 
-    void window.yibiao?.rejectionCheck.saveUiState({
+    void window.milobid?.rejectionCheck.saveUiState({
       activeDocumentTab,
       step,
       activeResultTab,
@@ -832,11 +841,11 @@ function RejectionCheckPage() {
   }, [activeCheckResultTab, activeDocumentTab, activeResultTab, checkOptions, showToast, step]);
 
   useEffect(() => {
-    if (!window.yibiao?.tasks) {
+    if (web || !window.milobid?.tasks) {
       return;
     }
 
-    const unsubscribe = window.yibiao.tasks.onTaskEvent<unknown, RejectionCheckWorkspaceState>((event) => {
+    const unsubscribe = window.milobid.tasks.onTaskEvent<unknown, RejectionCheckWorkspaceState>((event) => {
       if (event.rejectionCheck) {
         applyWorkspaceState(event.rejectionCheck, { syncViewState: false });
       }
@@ -845,7 +854,7 @@ function RejectionCheckPage() {
       }
     });
 
-    void window.yibiao.tasks.getActiveTasks()
+    void window.milobid.tasks.getActiveTasks()
       .then((tasks) => {
         const activeTypes = new Set((Array.isArray(tasks) ? tasks : [])
           .map((task) => {
@@ -863,6 +872,24 @@ function RejectionCheckPage() {
 
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    if (!web || (!extractionRunning && !checkRunning)) return;
+    let canceled = false;
+    let updating = false;
+    const refresh = () => {
+      if (updating) return;
+      updating = true;
+      void window.milobid.rejectionCheck.loadState()
+        .then((state) => {
+          if (!canceled) applyWorkspaceState(state, { syncViewState: false });
+        })
+        .catch(() => {})
+        .finally(() => { updating = false; });
+    };
+    const timer = window.setInterval(refresh, 800);
+    return () => { canceled = true; window.clearInterval(timer); };
+  }, [checkRunning, extractionRunning, web]);
 
   useEffect(() => {
     if (activeResultBidDocumentId !== 'all' && !bidDocuments.some((document) => document.id === activeResultBidDocumentId)) {
@@ -883,7 +910,7 @@ function RejectionCheckPage() {
   }, [extractionRunning, invalidBidAndRejectionItems.content, invalidBidAndRejectionItems.source, invalidBidAndRejectionItems.tenderSignature, step, tenderDocument, tenderSignature]);
 
   const resolveDroppedFilePaths = (files: FileList) =>
-    Array.from(files).map((file) => window.yibiao?.file.getPathForFile(file) || '').filter(Boolean);
+    Array.from(files).map((file) => window.milobid?.file.getPathForFile(file) || '').filter(Boolean);
 
   async function importParsedDocument(role: RejectionDocumentRole, filePaths?: string[]) {
     const documentLabel = documentLabels[role];
@@ -891,7 +918,7 @@ function RejectionCheckPage() {
       return;
     }
     try {
-      const importer = window.yibiao?.rejectionCheck.importDocument;
+      const importer = window.milobid?.rejectionCheck.importDocument;
       if (typeof importer !== 'function') {
         throw new Error('文件解析接口尚未加载，请重启应用后重试');
       }
@@ -909,7 +936,7 @@ function RejectionCheckPage() {
         return;
       }
 
-      applyWorkspaceState(await window.yibiao.rejectionCheck.loadState());
+      applyWorkspaceState(await window.milobid.rejectionCheck.loadState());
       const successMessage = result.message || `${documentLabel}已解析`;
       showToast(successMessage, resolveImportToastType(successMessage, true));
     } catch (error) {
@@ -928,20 +955,20 @@ function RejectionCheckPage() {
     if (documentsLocked) {
       return;
     }
-    if (!window.yibiao?.rejectionCheck?.importTenderFromTechnicalPlan) {
+    if (!window.milobid?.rejectionCheck?.importTenderFromTechnicalPlan) {
       showToast('废标项检查缓存接口尚未加载，请重启应用后重试', 'error');
       return;
     }
 
     try {
       setBusy('technical-plan');
-      const result = await window.yibiao.rejectionCheck.importTenderFromTechnicalPlan();
+      const result = await window.milobid.rejectionCheck.importTenderFromTechnicalPlan();
       if (!result?.success) {
         showToast(result?.message || '技术方案中暂无可读取的招标文件正文', 'info');
         return;
       }
 
-      applyWorkspaceState(await window.yibiao.rejectionCheck.loadState());
+      applyWorkspaceState(await window.milobid.rejectionCheck.loadState());
       showToast(result.message || '已从技术方案读取招标文件', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '读取技术方案招标文件失败', 'error');
@@ -955,8 +982,8 @@ function RejectionCheckPage() {
       return;
     }
     setBusy('remove');
-    void window.yibiao?.rejectionCheck.removeDocument(role, documentId)
-      .then(() => window.yibiao.rejectionCheck.loadState())
+    void window.milobid?.rejectionCheck.removeDocument(role, documentId)
+      .then(() => window.milobid.rejectionCheck.loadState())
       .then((state) => {
         applyWorkspaceState({ ...state, step: role === 'tender' && step === 'items' ? 'documents' : state.step });
       })
@@ -1020,7 +1047,7 @@ function RejectionCheckPage() {
     setCheckTask(undefined);
 
     try {
-      const starter = window.yibiao?.tasks.startRejectionItemsExtraction;
+      const starter = window.milobid?.tasks.startRejectionItemsExtraction;
       if (typeof starter !== 'function') {
         throw new Error('后台任务接口尚未加载，请重启应用后重试');
       }
@@ -1067,7 +1094,7 @@ function RejectionCheckPage() {
     setCheckOptions(defaultCheckOptions);
     setDraftCheckOptions(defaultCheckOptions);
     setCheckConfigDialogOpen(false);
-    void window.yibiao?.rejectionCheck.clear()
+    void window.milobid?.rejectionCheck.clear()
       .then(() => {
         showToast('已重置废标项检查文件', 'success');
       })
@@ -1100,7 +1127,7 @@ function RejectionCheckPage() {
       return;
     }
 
-    const saveUiState = window.yibiao?.rejectionCheck.saveUiState;
+    const saveUiState = window.milobid?.rejectionCheck.saveUiState;
     if (typeof saveUiState !== 'function') {
       showToast('废标项检查缓存接口尚未加载，请重启应用后重试', 'error');
       return;
@@ -1226,12 +1253,12 @@ function RejectionCheckPage() {
     setCheckTask(nextCheckTask);
 
     try {
-      const starter = window.yibiao?.tasks.startRejectionCheck;
+      const starter = window.milobid?.tasks.startRejectionCheck;
       if (typeof starter !== 'function') {
         throw new Error('后台任务接口尚未加载，请重启应用后重试');
       }
 
-      await window.yibiao?.rejectionCheck.saveUiState({
+      await window.milobid?.rejectionCheck.saveUiState({
         activeCheckResultTab: nextActiveCheckResultTab,
         checkOptions: options,
       });
@@ -1304,6 +1331,7 @@ function RejectionCheckPage() {
     persistRejectionState({
       rejectionCheckResult: {
         findings,
+        inputSignature: next.inputSignature,
         activeFindingId: next.activeFindingId,
         progressMessage: next.progressMessage,
         updatedAt: next.updatedAt,
@@ -1336,6 +1364,7 @@ function RejectionCheckPage() {
     persistRejectionState({
       typoCheckResult: {
         findings,
+        inputSignature: next.inputSignature,
         activeFindingId: next.activeFindingId,
         progressMessage: next.progressMessage,
         updatedAt: next.updatedAt,
@@ -1386,6 +1415,7 @@ function RejectionCheckPage() {
     persistRejectionState({
       logicCheckResult: {
         findings,
+        inputSignature: next.inputSignature,
         activeFindingId: next.activeFindingId,
         progressMessage: next.progressMessage,
         updatedAt: next.updatedAt,
@@ -1450,13 +1480,13 @@ function RejectionCheckPage() {
   }
 
   async function exportCheckResultsExcel() {
-    if (!window.yibiao?.rejectionCheck?.exportExcel) {
+    if (!window.milobid?.rejectionCheck?.exportExcel) {
       showToast('废标检查结果导出接口尚未加载，请重启应用后重试', 'error');
       return;
     }
     setExportingExcel(true);
     try {
-      const result = await window.yibiao.rejectionCheck.exportExcel({
+      const result = await window.milobid.rejectionCheck.exportExcel({
         rejectionInputSignature: currentRejectionCheckInputSignature,
         bidSignature,
       });
@@ -1465,7 +1495,7 @@ function RejectionCheckPage() {
         showToast(result.message || '废标检查结果导出失败', 'error');
         return;
       }
-      setExportedExcelPath(result.path);
+      if (!web) setExportedExcelPath(result.path);
       showToast(result.message || '废标检查结果已导出', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '废标检查结果导出失败', 'error');
@@ -1477,7 +1507,7 @@ function RejectionCheckPage() {
   async function openExportedExcelFile() {
     if (!exportedExcelPath) return;
     try {
-      await window.yibiao.export.openFile(exportedExcelPath);
+      await window.milobid.export.openFile(exportedExcelPath);
       setExportedExcelPath('');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开 Excel 文件失败', 'error');
@@ -2104,12 +2134,12 @@ function RejectionCheckPage() {
                     : tab.id === 'typo'
                       ? visibleTypoCheckStatus
                       : visibleLogicCheckStatus;
-                const progressMessage = tab.id === 'rejection'
-                  ? rejectionCheckResult.progressMessage
+                const result = tab.id === 'rejection'
+                  ? rejectionCheckResult
                   : tab.id === 'typo'
-                    ? typoCheckResult.progressMessage
-                    : logicCheckResult.progressMessage;
-                const progress = getCheckResultTabProgress(status, progressMessage);
+                    ? typoCheckResult
+                    : logicCheckResult;
+                const progress = getCheckResultTabProgress(status, result);
                 return (
                   <button
                     type="button"

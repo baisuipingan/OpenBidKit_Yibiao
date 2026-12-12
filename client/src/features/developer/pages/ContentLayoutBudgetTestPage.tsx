@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DocxEditor, type DocxEditorRef } from '@docx-editor.dev/react';
 import { aiClient } from '../../../shared/ai/aiClient';
-import { useToast } from '../../../shared/ui';
+import { AppSelect, useToast } from '../../../shared/ui';
 import { countReadableWords } from '../../../shared/utils/wordCount';
 import { parseRestrictedHtml } from '../../../shared/bodyHtml/restrictedHtml';
 import type { ExportFormatConfig } from '../../../shared/types/exportFormat';
@@ -79,7 +79,8 @@ function ContentLayoutBudgetTestPage() {
   const [withTable, setWithTable] = useState(true);
   const [batchChars, setBatchChars] = useState(DEFAULT_BATCH_CHARS);
 
-  const [realFigures, setRealFigures] = useState(true);
+  const isWebRuntime = window.milobid.platform === 'web';
+  const [realFigures, setRealFigures] = useState(!isWebRuntime);
   const [figureResults, setFigureResults] = useState<DeveloperLayoutFigureResult[]>([]);
   const [figureErrors, setFigureErrors] = useState<string[]>([]);
   const [relax, setRelax] = useState<RelaxResult | null>(null);
@@ -130,7 +131,7 @@ function ContentLayoutBudgetTestPage() {
   const loadState = useCallback(async () => {
     setLoadingState(true);
     try {
-      const bridge = window.yibiao;
+      const bridge = window.milobid;
       if (!bridge?.technicalPlan?.loadState) throw new Error('preload 未暴露 technicalPlan.loadState');
       const state = await bridge.technicalPlan.loadState();
 
@@ -252,8 +253,8 @@ function ContentLayoutBudgetTestPage() {
       }
 
       // 配图提示词是模型刚写的，画框比例是版面预算定的，两边在这里汇合。
-      const bridge = window.yibiao.developerLayoutFigure;
-      await bridge.reset();
+      const bridge = window.milobid.developerLayoutFigure;
+      const { assetRoot } = await bridge.reset();
       const refs: Record<string, string> = {};
       const results: DeveloperLayoutFigureResult[] = [];
       const errors: string[] = [];
@@ -264,6 +265,7 @@ function ContentLayoutBudgetTestPage() {
         );
         try {
           const rendered = await bridge.render({
+            assetRoot,
             id: figure.id,
             generation: figure.generation,
             prompt: figure.prompt || figure.alt || figure.caption,
@@ -300,7 +302,7 @@ function ContentLayoutBudgetTestPage() {
     setActualPages(null);
     try {
       // 走开发者资源目录：真实生成的配图落在那儿，模板样张目录会被同步清理。
-      const result = await window.yibiao.developerLayoutFigure.renderPreview(assembled, { ...config, template_name: '' });
+      const result = await window.milobid.developerLayoutFigure.renderPreview(assembled, { ...config, template_name: '' });
       setPreviewBytes(new Uint8Array(result.bytes));
       setPreviewKey(result.key);
       appendEvent('已渲染成 Word 文档，等待排版引擎完成分页。');
@@ -412,11 +414,11 @@ function ContentLayoutBudgetTestPage() {
           <h3>2 · 小节与配额</h3>
           <label className="developer-layout-budget-field">
             <span>测试小节</span>
-            <select value={selectedSection?.id || ''} onChange={(event) => setSelectedId(event.target.value)}>
+            <AppSelect aria-label="测试小节" value={selectedSection?.id || ''} onValueChange={(val) => setSelectedId(val)}>
               {sections.map((section) => (
                 <option key={section.id} value={section.id}>{section.id} {section.path}</option>
               ))}
-            </select>
+            </AppSelect>
           </label>
           {selectedSection?.description && (
             <p className="developer-layout-budget-note">小节说明：{selectedSection.description}</p>

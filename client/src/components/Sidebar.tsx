@@ -1,168 +1,369 @@
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { useState, type ComponentType, type ReactElement, type SVGProps } from 'react';
-import { getAppMenuItems, getParentMenuItemBySection } from '../app/menuConfig';
-import type { AppMenuItem, SectionId } from '../shared/types/navigation';
-import { useNoticeToast } from '../shared/ui';
-import logoUrl from '../../assets/logo.svg';
+import { ExitIcon } from '@radix-ui/react-icons';
+import { useState, type ReactElement, type SVGProps } from 'react';
+import { PROJECTS_LABEL } from '../app/menuConfig';
+import type { SectionId } from '../shared/types/navigation';
+import { isDemoAuthBypass, logoutWeb } from '../shared/bridge/web';
+import { useCanManageWorkspace } from '../shared/bridge/webSession';
+import { AppDialog, useToast } from '../shared/ui';
+import { DemoGuideDialog } from './CommercialDialogs';
+import ProjectSwitcher from './ProjectSwitcher';
+import milobidLogoUrl from '../../assets/brand/milobid-logo.png';
+import milobidMarkUrl from '../../assets/brand/milobid-mark.png';
 
 interface SidebarProps {
   activeSection: SectionId;
   developerMode: boolean;
   onSectionChange: (section: SectionId) => void;
+  onOpenDashboardWorkspace?: () => void;
+  onManageAllProjects?: () => void;
+  onOpenMembership: () => void;
+  onOpenEngineerAssist: () => void;
 }
 
-const navigationIcons: Record<SectionId, ComponentType<SVGProps<SVGSVGElement>>> = {
-  'bid-generation': BidGenerationIcon,
-  'technical-plan': DocumentIcon,
-  'feasibility-report': DocumentIcon,
-  'knowledge-base': ArchiveIcon,
-  'document-knowledge-base': ArchiveIcon,
-  'credential-library': ArchiveIcon,
-  'image-knowledge-base': ArchiveIcon,
-  'resource-download': ResourcesIcon,
-  'bid-check': BidCheckIcon,
-  'duplicate-check': CompareIcon,
-  'rejection-check': ShieldIcon,
-  'blind-check': ShieldIcon,
-  'ai-evaluation': BidCheckIcon,
-  'template-settings': DocumentIcon,
-  'developer-test': FlaskIcon,
-  'developer-json-test': FlaskIcon,
-  'developer-multimodal-test': FlaskIcon,
-  'developer-prompt-lab': FlaskIcon,
-  'developer-parser-sandbox': FlaskIcon,
-  'developer-export-preview': FlaskIcon,
-  'developer-expansion-replace-test': FlaskIcon,
-  'developer-layout-budget-test': FlaskIcon,
-  'developer-agent-test': FlaskIcon,
-  'plugin-manager': PluginIcon,
-  'dual-layer-pdf': ResourcesIcon,
-  settings: GearIcon,
+interface SidebarNavItem {
+  id: SectionId;
+  label: string;
+  badge?: string;
+  icon: (props: SVGProps<SVGSVGElement>) => ReactElement;
+}
+
+interface SidebarNavGroup {
+  title: string;
+  items: SidebarNavItem[];
+}
+
+const primaryGroups: SidebarNavGroup[] = [
+  {
+    title: '工作台',
+    items: [
+      { id: 'dashboard', label: PROJECTS_LABEL, icon: GridIcon },
+      { id: 'technical-plan', label: '标书编制', icon: SparkleIcon },
+    ],
+  },
+  {
+    title: '资料与模板',
+    items: [
+      { id: 'document-knowledge-base', label: '文档知识库', icon: BookOpenIcon },
+      { id: 'credential-library', label: '企业资信库', icon: ShieldIcon },
+      { id: 'template-settings', label: '排版模板中心', icon: LayoutIcon },
+    ],
+  },
+  {
+    title: '质检与评标',
+    items: [
+      { id: 'ai-evaluation', label: 'AI 模拟评标', badge: '新', icon: AwardIcon },
+      { id: 'duplicate-check', label: '标书查重', icon: CopyIcon },
+      { id: 'rejection-check', label: '废标项检查', icon: AlertIcon },
+      { id: 'blind-check', label: '暗标合规检查', icon: EyeOffIcon },
+    ],
+  },
+];
+
+const developerGroup: SidebarNavGroup = {
+  title: '扩展与调试',
+  items: [
+    { id: 'feasibility-report', label: '可行性研究报告', badge: 'Beta', icon: FileIcon },
+    { id: 'plugin-manager', label: '插件管理', icon: PluginIcon },
+    { id: 'developer-test', label: '开发者测试页', icon: FlaskIcon },
+  ],
 };
 
-const USER_GUIDE_URL = 'https://wiki.agnet.top/';
-
-function Sidebar({ activeSection, developerMode, onSectionChange }: SidebarProps) {
+function Sidebar({
+  activeSection,
+  developerMode,
+  onSectionChange,
+  onOpenDashboardWorkspace,
+  onManageAllProjects,
+  onOpenMembership,
+  onOpenEngineerAssist,
+}: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
-  const showNotice = useNoticeToast();
-  const menuItems = getAppMenuItems(developerMode);
-  const activeParent = getParentMenuItemBySection(activeSection, developerMode);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const web = window.milobid.platform === 'web';
+  const canManageWorkspace = useCanManageWorkspace();
+  const { showToast } = useToast();
 
-  const handleMenuItemClick = (item: AppMenuItem) => {
-    if (!item.notice) {
-      onSectionChange(item.id);
-      return;
+  const groups = developerMode ? [...primaryGroups, developerGroup] : primaryGroups;
+
+  const signOut = async () => {
+    setSigningOut(true);
+    try {
+      await logoutWeb();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '退出登录失败', 'error');
+      setSigningOut(false);
     }
+  };
 
-    showNotice(item.notice);
+  const isSectionActive = (id: SectionId) => {
+    if (activeSection === id) return true;
+    if (id === 'dashboard' && activeSection === 'bid-generation') return true;
+    if (id === 'developer-test' && activeSection.startsWith('developer-')) return true;
+    return false;
   };
 
   return (
-    <aside className={`sidebar ${collapsed ? 'is-collapsed' : ''}`}>
-      <div className="sidebar-surface" />
+    <aside className={`sidebar mb-sidebar${collapsed ? ' is-collapsed' : ''}`}>
+      <div className="mb-brand-row">
+        <button
+          type="button"
+          className="mb-brand-button"
+          onClick={() => onSectionChange('dashboard')}
+          title="返回 MiloBid 工程项目"
+        >
+          {collapsed ? (
+            <img src={milobidMarkUrl} alt="MiloBid" className="mb-brand-mark-img" />
+          ) : (
+            <img src={milobidLogoUrl} alt="MiloBid" className="mb-brand-logo-img" />
+          )}
+        </button>
 
-      <div className="brand-block">
-        <div className="brand-mark" aria-hidden="true">
-          <img src={logoUrl} alt="" />
-        </div>
-        <div className="brand-copy">
-          <strong>标书工作台</strong>
-        </div>
+        <button
+          type="button"
+          className="collapse-button mb-collapse-btn"
+          onClick={() => setCollapsed((v) => !v)}
+          aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+          title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+        >
+          <ChevronIcon className={collapsed ? 'rotate-180' : ''} />
+        </button>
       </div>
 
-      <button
-        type="button"
-        className="collapse-button"
-        onClick={() => setCollapsed((value) => !value)}
-        aria-label={collapsed ? '展开菜单' : '收起菜单'}
-      >
-        <ChevronIcon className={collapsed ? 'rotate-180' : ''} />
-      </button>
+      {!collapsed ? (
+        <div className="mb-switcher-wrap">
+          <ProjectSwitcher
+            onSwitch={() => {
+              if (onOpenDashboardWorkspace) {
+                onOpenDashboardWorkspace();
+              } else {
+                onSectionChange('dashboard');
+              }
+            }}
+            onManageAllProjects={onManageAllProjects}
+          />
+        </div>
+      ) : null}
 
-      <nav className="sidebar-nav" aria-label="主菜单">
-        {menuItems.map((item) => {
-          const Icon = navigationIcons[item.id];
-          const isActive = item.id === activeSection || activeParent?.id === item.id;
-          const button = (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${isActive ? 'is-active' : ''}`}
-              onClick={() => handleMenuItemClick(item)}
-              aria-label={item.label}
-              aria-current={isActive ? 'page' : undefined}
-            >
-              <span className="nav-icon" aria-hidden="true">
-                <Icon />
-              </span>
-              <span className="nav-copy">
-                <strong>{item.label}</strong>
-                <small>{item.description}</small>
-              </span>
-            </button>
-          );
-
-          return collapsed ? wrapTooltip(item.label, button) : button;
-        })}
+      <nav className="sidebar-nav mb-sidebar-nav" aria-label="主导航">
+        {groups.map((group) => (
+          <div key={group.title} className="mb-nav-group">
+            {!collapsed ? <div className="mb-nav-group-label">{group.title}</div> : null}
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = isSectionActive(item.id);
+              const button = (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`mb-nav-item${active ? ' is-active' : ''}`}
+                  onClick={() => onSectionChange(item.id)}
+                  aria-label={item.label}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  <span className="mb-nav-item-left">
+                    <span className="mb-nav-icon" aria-hidden="true">
+                      <Icon />
+                    </span>
+                    {!collapsed ? <span className="mb-nav-text">{item.label}</span> : null}
+                  </span>
+                  {!collapsed && item.badge ? (
+                    <span className="mb-nav-badge">{item.badge}</span>
+                  ) : null}
+                </button>
+              );
+              return collapsed ? wrapTooltip(item.label, button) : button;
+            })}
+          </div>
+        ))}
       </nav>
 
-      <div className="sidebar-footer">
-        <div className="sidebar-footer-shortcuts">
-          {collapsed ? wrapTooltip('使用文档', renderUserGuideButton()) : renderUserGuideButton()}
-          {collapsed ? wrapTooltip('设置', renderSettingsButton(activeSection, onSectionChange)) : renderSettingsButton(activeSection, onSectionChange)}
+      <div className="mb-sidebar-bottom">
+        {!collapsed ? (
+          <>
+            <button
+              type="button"
+              className="mb-member-compact"
+              onClick={onOpenMembership}
+              title="查看工作区额度与管理员配置的模型预设"
+            >
+              <span className="mb-member-compact-copy">
+                <strong>工作区账户</strong>
+                <small>额度与模型预设</small>
+              </span>
+              <span className="mb-pill is-accent">多模型</span>
+            </button>
+
+            <button
+              type="button"
+              className="mb-assist-trigger"
+              onClick={onOpenEngineerAssist}
+            >
+              <UserIcon />
+              <span>呼叫工程师协助编标</span>
+            </button>
+          </>
+        ) : (
+          <>
+            {wrapTooltip(
+              '账户额度与模型预设',
+              <button
+                type="button"
+                className="mb-nav-item"
+                onClick={onOpenMembership}
+                aria-label="账户额度与模型预设"
+              >
+                <span className="mb-nav-icon" aria-hidden="true">
+                  <SparkleIcon />
+                </span>
+              </button>,
+            )}
+            {wrapTooltip(
+              '工程师协助编标',
+              <button
+                type="button"
+                className="mb-nav-item"
+                onClick={onOpenEngineerAssist}
+                aria-label="工程师协助编标"
+              >
+                <span className="mb-nav-icon" aria-hidden="true">
+                  <UserIcon />
+                </span>
+              </button>,
+            )}
+          </>
+        )}
+
+        <div className="mb-footer-actions">
+          {collapsed
+            ? wrapTooltip(
+                '使用说明',
+                <button type="button" className="mb-footer-btn" onClick={() => setGuideOpen(true)} aria-label="使用说明">
+                  <HelpIcon />
+                </button>,
+              )
+            : (
+              <button type="button" className="mb-footer-btn" onClick={() => setGuideOpen(true)}>
+                <HelpIcon />
+                <span>说明</span>
+              </button>
+            )}
+
+          {canManageWorkspace
+            ? (collapsed
+                ? wrapTooltip(
+                    '系统设置',
+                    <button
+                      type="button"
+                      className={`mb-footer-btn${activeSection === 'settings' ? ' is-active' : ''}`}
+                      onClick={() => onSectionChange('settings')}
+                      aria-label="系统设置"
+                    >
+                      <GearIcon />
+                    </button>,
+                  )
+                : (
+                  <button
+                    type="button"
+                    className={`mb-footer-btn${activeSection === 'settings' ? ' is-active' : ''}`}
+                    onClick={() => onSectionChange('settings')}
+                  >
+                    <GearIcon />
+                    <span>设置</span>
+                  </button>
+                ))
+            : null}
+
+          {web && !canManageWorkspace && !isDemoAuthBypass()
+            ? (collapsed
+                ? wrapTooltip(
+                    '退出登录',
+                    <button
+                      type="button"
+                      className="mb-footer-btn"
+                      disabled={signingOut}
+                      onClick={() => void signOut()}
+                      aria-label="退出登录"
+                    >
+                      <ExitIcon />
+                    </button>,
+                  )
+                : (
+                  <button
+                    type="button"
+                    className="mb-footer-btn"
+                    disabled={signingOut}
+                    onClick={() => void signOut()}
+                  >
+                    <ExitIcon />
+                    <span>{signingOut ? '退出中' : '退出'}</span>
+                  </button>
+                ))
+            : null}
         </div>
       </div>
+
+      <AppDialog
+        open={guideOpen}
+        onOpenChange={setGuideOpen}
+        kicker="MiloBid 使用说明"
+        title="从项目底料到标书交付"
+        actions={
+          <>
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() => {
+                setGuideOpen(false);
+                setDemoOpen(true);
+              }}
+            >
+              2 分钟上手指南
+            </button>
+            <button type="button" className="primary-action" onClick={() => setGuideOpen(false)}>
+              知道了
+            </button>
+          </>
+        }
+      >
+        <div className="guide-content">
+          <section>
+            <h4>标书编制核心链路</h4>
+            <p>在「工程项目」确认招标资料、评分办法和工程事实，再到「标书编制」生成大纲与正文，完成质检和交付。</p>
+          </section>
+          <section>
+            <h4>智能质检与评标</h4>
+            <p>
+              <strong>AI 模拟评标</strong>：对照招标评分办法模拟打分，辅助多方案择优。<br />
+              <strong>标书查重</strong>：检测重复段落与雷同风险。<br />
+              <strong>废标项检查</strong>：逐条核验招标实质性红线条款。<br />
+              <strong>暗标合规检查</strong>：匿名性与版式规则检查，支持一键自动修复。
+            </p>
+          </section>
+          <section>
+            <h4>资料与排版资产</h4>
+            <p>在「文档知识库」「企业资信库」「排版模板中心」维护企业素材与明暗标版式，编标时自动引用。</p>
+          </section>
+          {web && !canManageWorkspace ? (
+            <section>
+              <p>
+                <a href="?window=license" target="_blank" rel="noopener noreferrer">
+                  开源许可声明
+                </a>
+              </p>
+            </section>
+          ) : null}
+        </div>
+      </AppDialog>
+
+      <DemoGuideDialog
+        open={demoOpen}
+        onOpenChange={setDemoOpen}
+        onStartNow={() => onSectionChange('technical-plan')}
+      />
     </aside>
-  );
-}
-
-async function openExternalUrl(url: string) {
-  if (!url) return;
-
-  if (window.yibiao?.openExternal) {
-    await window.yibiao.openExternal(url);
-    return;
-  }
-
-  window.open(url, '_blank', 'noopener,noreferrer');
-}
-
-function renderSettingsButton(activeSection: SectionId, onSectionChange: (section: SectionId) => void) {
-  const isActive = activeSection === 'settings';
-
-  return (
-    <button
-      type="button"
-      className={`settings-trigger sidebar-footer-shortcut ${isActive ? 'is-active' : ''}`}
-      onClick={() => onSectionChange('settings')}
-      aria-current={isActive ? 'page' : undefined}
-      aria-label="设置"
-    >
-      <span className="nav-icon" aria-hidden="true">
-        <GearIcon />
-      </span>
-      <span className="settings-copy">
-        <strong>设置</strong>
-      </span>
-    </button>
-  );
-}
-
-function renderUserGuideButton() {
-  return (
-    <button
-      type="button"
-      className="settings-trigger sidebar-footer-shortcut"
-      onClick={() => void openExternalUrl(USER_GUIDE_URL)}
-      aria-label="使用文档"
-    >
-      <span className="nav-icon" aria-hidden="true">
-        <BookIcon />
-      </span>
-      <span className="settings-copy">
-        <strong>文档</strong>
-      </span>
-    </button>
   );
 }
 
@@ -171,7 +372,7 @@ function wrapTooltip(label: string, child: ReactElement) {
     <Tooltip.Root key={label}>
       <Tooltip.Trigger asChild>{child}</Tooltip.Trigger>
       <Tooltip.Portal>
-        <Tooltip.Content className="tooltip-content" side="right" align="center" sideOffset={12}>
+        <Tooltip.Content className="tooltip-content" side="right" align="center" sideOffset={10}>
           {label}
           <Tooltip.Arrow className="tooltip-arrow" />
         </Tooltip.Content>
@@ -180,109 +381,102 @@ function wrapTooltip(label: string, child: ReactElement) {
   );
 }
 
-function BidGenerationIcon(props: SVGProps<SVGSVGElement>) {
+function GridIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M6 5.2h7.2l4.8 4.8v8.8H6z" />
-      <path d="M13 5.5V10h4.5" />
-      <path d="M8.8 13.2h6.4" />
-      <path d="M8.8 16.3h4.5" />
-      <path d="M4.5 7.2v13h12" />
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      <rect x="3" y="14" width="7" height="7" rx="1.5" />
     </svg>
   );
 }
 
-function DocumentIcon(props: SVGProps<SVGSVGElement>) {
+function SparkleIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M7 3.75h6.7L18 8.05v12.2H7z" />
-      <path d="M13.5 4v4.35h4.25" />
-      <path d="M9.5 12.2h5" />
-      <path d="M9.5 15.7h4" />
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
     </svg>
   );
 }
 
-function ArchiveIcon(props: SVGProps<SVGSVGElement>) {
+function BookOpenIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M5 7.5h14v12H5z" />
-      <path d="M4 4.5h16v3H4z" />
-      <path d="M9 11.2h6" />
-    </svg>
-  );
-}
-
-function ResourcesIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M4.8 6.4h4v12.2h-4z" />
-      <path d="M10.1 4.8h4.2v13.8h-4.2z" />
-      <path d="m15.4 7.1 3.4-.9 2.7 10.8-3.4.85z" />
-      <path d="M4 19.3h16.8" />
-    </svg>
-  );
-}
-
-function BidCheckIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M7 4.2h10v15.6H7z" />
-      <path d="M9.5 8h5" />
-      <path d="m9.5 12.3 1.5 1.5 3.7-4" />
-      <path d="M9.5 17h5" />
-      <path d="M5 6.2v15h10" />
-    </svg>
-  );
-}
-
-function CompareIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M7 5.5h7.5" />
-      <path d="M7 9h5.5" />
-      <path d="M5 15.5h7.5" />
-      <path d="M5 19h5.5" />
-      <path d="M16.5 13.5l2 2 2-2" />
-      <path d="M18.5 15.5V5" />
-      <path d="M7.5 8.5l-2-2 2-2" />
-      <path d="M5.5 6.5V17" />
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
     </svg>
   );
 }
 
 function ShieldIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M12 3.5 18.5 6v5.4c0 4.25-2.55 7.55-6.5 9.1-3.95-1.55-6.5-4.85-6.5-9.1V6z" />
-      <path d="m9 12.2 2 2 4-4.5" />
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
     </svg>
   );
 }
 
-function FlaskIcon(props: SVGProps<SVGSVGElement>) {
+function LayoutIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M9 3.8h6" />
-      <path d="M10.5 3.8v5.4l-4.2 7.4c-.85 1.5.24 3.4 1.96 3.4h7.48c1.72 0 2.81-1.9 1.96-3.4l-4.2-7.4V3.8" />
-      <path d="M8.5 15.8h7" />
-      <path d="M10 12.5h4" />
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M3 9h18" />
+      <path d="M9 21V9" />
     </svg>
   );
 }
 
-function GearIcon(props: SVGProps<SVGSVGElement>) {
+function AwardIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z" />
-      <path d="m19.1 13.5.1-1.5-.1-1.5 2-1.5-2-3.4-2.45.95a8.2 8.2 0 0 0-2.55-1.45L13.75 2h-3.5L9.9 5.1a8.2 8.2 0 0 0-2.55 1.45L4.9 5.6l-2 3.4 2 1.5L4.8 12l.1 1.5-2 1.5 2 3.4 2.45-.95A8.2 8.2 0 0 0 9.9 18.9l.35 3.1h3.5l.35-3.1a8.2 8.2 0 0 0 2.55-1.45l2.45.95 2-3.4z" />
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <circle cx="12" cy="8" r="6" />
+      <path d="M15.48 12.89 17 22l-5-3-5 3 1.52-9.11" />
+    </svg>
+  );
+}
+
+function CopyIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <rect x="9" y="9" width="13" height="13" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+
+function AlertIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <circle cx="12" cy="12" r="10" />
+      <line x1="12" y1="8" x2="12" y2="12" />
+      <line x1="12" y1="16" x2="12.01" y2="16" />
+    </svg>
+  );
+}
+
+function EyeOffIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+      <line x1="1" y1="1" x2="23" y2="23" />
+    </svg>
+  );
+}
+
+function FileIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
     </svg>
   );
 }
 
 function PluginIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
       <path d="M8 3v5" />
       <path d="M16 3v5" />
       <path d="M6 8h12v2a6 6 0 0 1-12 0z" />
@@ -291,21 +485,47 @@ function PluginIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
-function BookIcon(props: SVGProps<SVGSVGElement>) {
+function FlaskIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M5.5 4.5h5.2c1.25 0 2.3 1.05 2.3 2.3v12.7c-.45-.8-1.25-1.3-2.3-1.3H5.5z" />
-      <path d="M18.5 4.5h-5.2C12.05 4.5 11 5.55 11 6.8v12.7c.45-.8 1.25-1.3 2.3-1.3h5.2z" />
-      <path d="M8 8h2" />
-      <path d="M14 8h2" />
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M9 3h6" />
+      <path d="M10 3v5.5L5.8 16c-.85 1.5.24 3.5 1.96 3.5h8.48c1.72 0 2.81-2 1.96-3.5L14 8.5V3" />
+    </svg>
+  );
+}
+
+function UserIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+      <circle cx="12" cy="7" r="4" />
+    </svg>
+  );
+}
+
+function HelpIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+      <line x1="12" y1="17" x2="12.01" y2="17" />
+    </svg>
+  );
+}
+
+function GearIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
     </svg>
   );
 }
 
 function ChevronIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" {...props}>
-      <path d="m14 7-5 5 5 5" />
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="m15 18-6-6 6-6" />
     </svg>
   );
 }

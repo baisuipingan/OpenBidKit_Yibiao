@@ -3,9 +3,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { trackPageView } from '../../../shared/analytics/analytics';
 import { AppDialog, AppSwitch, FloatingToolbar, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, ToolbarSparkleIcon, useToast } from '../../../shared/ui';
 import type { FloatingToolbarGroup } from '../../../shared/ui';
+import WordExportPreview from '../../../shared/ui/WordExportPreview';
 import type { OutlineItem } from '../../../shared/types';
 import type { ExportFormatConfig, ExportTemplateRecord } from '../../../shared/types/exportFormat';
 import { ExportTemplateEditorDialog, TemplatePreview } from '../../export-format/pages/ExportFormatPage';
+import { openWebPet, useWebPetEnabled } from '../../plugins/webPetState';
 import type { WordExportProgressEvent } from '../../../shared/types';
 import AnalysisPage from './AnalysisPage';
 import ContentPage from './ContentPage';
@@ -33,10 +35,12 @@ const initialExportProgress = {
   message: '',
   warnings: [] as string[],
   filePath: '',
+  assetId: '',
+  showPreview: false,
   error: '',
 };
 
-const PET_PLUGIN_ID = 'openbidkit-pet';
+const PET_PLUGIN_ID = 'milobid-pet';
 
 function hasOwn(value: object | null | undefined, field: string) {
   return Object.prototype.hasOwnProperty.call(value || {}, field);
@@ -69,6 +73,11 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
   const [analysisDraft, setAnalysisDraft] = useState('');
   const [parametersDraft, setParametersDraft] = useState('');
   const [busyImport, setBusyImport] = useState(false);
+  const [startingAnalysis, setStartingAnalysis] = useState(false);
+  const [startingOutline, setStartingOutline] = useState(false);
+  const [adjustmentDraft, setAdjustmentDraft] = useState<string | null>(null);
+  const [startingAdjustment, setStartingAdjustment] = useState(false);
+  const [startingParameters, setStartingParameters] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [exportOptions, setExportOptions] = useState<FeasibilityExportOptions>(DEFAULT_FEASIBILITY_EXPORT_OPTIONS);
@@ -84,10 +93,18 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
   const [installingPetPlugin, setInstallingPetPlugin] = useState(false);
 
   const activeIndex = Math.max(0, FEASIBILITY_STEPS.indexOf(state.step));
-  const analysisRunning = isActiveStatus(state.analysisTask?.status);
-  const outlineRunning = isActiveStatus(state.outlineTask?.status);
-  const outlineAdjusting = isActiveStatus(state.outlineAdjustmentTask?.status);
-  const parametersRunning = isActiveStatus(state.parametersTask?.status);
+  const isWebRuntime = window.milobid?.platform === 'web';
+  const webPetEnabled = useWebPetEnabled();
+  const activeTaskField = state.analysisTask?.status === 'running' ? 'analysisTask'
+    : state.outlineTask?.status === 'running' ? 'outlineTask'
+    : state.outlineAdjustmentTask?.status === 'running' ? 'outlineAdjustmentTask'
+    : state.parametersTask?.status === 'running' ? 'parametersTask'
+    : isActiveStatus(state.contentTask?.status) ? 'contentTask' : undefined;
+  const activeTaskId = activeTaskField ? state[activeTaskField]?.task_id : undefined;
+  const analysisRunning = startingAnalysis || isActiveStatus(state.analysisTask?.status);
+  const outlineRunning = startingOutline || isActiveStatus(state.outlineTask?.status);
+  const outlineAdjusting = startingAdjustment || isActiveStatus(state.outlineAdjustmentTask?.status);
+  const parametersRunning = startingParameters || isActiveStatus(state.parametersTask?.status);
   const contentRunning = isActiveStatus(state.contentTask?.status);
   const contentPaused = state.contentTask?.status === 'paused';
   const reviewRunning = isActiveStatus(state.humanWritingTask?.status);
@@ -105,7 +122,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
 
   useEffect(() => {
     trackPageView(`feasibility-report/${state.step}`);
-    void window.yibiao?.ui?.setCurrentView({ section: 'feasibility-report', step: state.step });
+    void window.milobid?.ui?.setCurrentView({ section: 'feasibility-report', step: state.step });
   }, [state.step]);
 
   useEffect(() => {
@@ -137,7 +154,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
 
     void (async () => {
       try {
-        const next = await window.yibiao?.feasibilityReport.loadState();
+        const next = await window.milobid?.feasibilityReport.loadState();
         if (!mounted) return;
         if (next) {
           setState(next);
@@ -150,9 +167,9 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
           showToast(error instanceof Error ? error.message : '读取可研状态失败', 'error');
         }
       }
-      if (!mounted || !window.yibiao?.tasks) return;
-      unsubscribe = window.yibiao.tasks.onTaskEvent(applyTaskPatch);
-      window.yibiao.tasks.getActiveTasks().catch(() => undefined);
+      if (!mounted || !window.milobid?.tasks) return;
+      unsubscribe = window.milobid.tasks.onTaskEvent(applyTaskPatch);
+      window.milobid.tasks.getActiveTasks().catch(() => undefined);
     })();
 
     return () => {
@@ -160,6 +177,53 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
       unsubscribe?.();
     };
   }, [showToast]);
+
+  useEffect(() => {
+    if (!isWebRuntime || !activeTaskField || !activeTaskId) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await window.milobid.feasibilityReport.loadState();
+        const task = next[activeTaskField];
+        if (!active || task?.task_id !== activeTaskId) return;
+        if (activeTaskField === 'contentTask') {
+          setState(prev => prev.contentTask?.task_id === activeTaskId && isActiveStatus(prev.contentTask.status) ? {
+            ...prev, contentTask: task, outlineData: next.outlineData,
+          } : prev);
+          return;
+        }
+        if (task.status === 'running') return;
+        const completed = task.status === 'success';
+        setState(prev => prev[activeTaskField]?.task_id === activeTaskId && prev[activeTaskField]?.status === 'running' ? {
+          ...prev,
+          [activeTaskField]: task,
+          ...(completed ? {
+            analysisMarkdown: next.analysisMarkdown,
+            outlineData: next.outlineData,
+            keyParametersMarkdown: next.keyParametersMarkdown,
+            outlineTemplate: next.outlineTemplate,
+            targetWords: next.targetWords,
+            referenceDocumentIds: next.referenceDocumentIds,
+            outlineTask: next.outlineTask,
+            outlineAdjustmentTask: next.outlineAdjustmentTask,
+            parametersTask: next.parametersTask,
+            contentTask: next.contentTask,
+            humanWritingTask: next.humanWritingTask,
+          } : {}),
+        } : prev);
+        if (completed) {
+          if (activeTaskField === 'analysisTask') setAnalysisDraft(next.analysisMarkdown);
+          setParametersDraft(next.keyParametersMarkdown);
+        }
+      } catch {
+        // A later poll can recover from a temporary network error.
+      }
+    }, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeTaskField, activeTaskId, isWebRuntime]);
 
   useEffect(() => {
     registerLeaveGuard?.(async () => {
@@ -182,20 +246,20 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
     if (sameProjectInfo(draftProjectInfo, state.projectInfo)) {
       return state;
     }
-    const saved = await window.yibiao!.feasibilityReport.saveProjectInfo(draftProjectInfo);
+    const saved = await window.milobid!.feasibilityReport.saveProjectInfo(draftProjectInfo);
     applyLoadedState(saved);
     return saved;
   };
 
   const persistAnalysisIfNeeded = async () => {
     if (analysisDraft === state.analysisMarkdown) return;
-    const next = await window.yibiao!.feasibilityReport.saveAnalysis(analysisDraft);
+    const next = await window.milobid!.feasibilityReport.saveAnalysis(analysisDraft);
     applyLoadedState(next);
   };
 
   const persistParametersIfNeeded = async () => {
     if (parametersDraft === state.keyParametersMarkdown) return;
-    const next = await window.yibiao!.feasibilityReport.saveKeyParameters(parametersDraft);
+    const next = await window.milobid!.feasibilityReport.saveKeyParameters(parametersDraft);
     applyLoadedState(next);
   };
 
@@ -220,7 +284,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
       return;
     }
     setState((prev) => ({ ...prev, step }));
-    window.yibiao?.feasibilityReport.updateStep(step).catch((error) => {
+    window.milobid?.feasibilityReport.updateStep(step).catch((error) => {
       showToast(error instanceof Error ? error.message : '保存步骤失败', 'error');
     });
   };
@@ -233,12 +297,12 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
   const importSources = async (filePaths?: string[]) => {
     setBusyImport(true);
     try {
-      const result = await window.yibiao!.feasibilityReport.importSourceDocuments(filePaths);
+      const result = await window.milobid!.feasibilityReport.importSourceDocuments(filePaths);
       if (!result?.success) {
         showToast(result?.message || '未导入文件', result?.message === '已取消选择' ? 'info' : 'error');
         return;
       }
-      applyLoadedState(await window.yibiao!.feasibilityReport.loadState());
+      applyLoadedState(await window.milobid!.feasibilityReport.loadState());
       showToast(result.message || '资料已导入', 'success');
     } finally {
       setBusyImport(false);
@@ -246,28 +310,36 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
   };
 
   const removeSource = async (sourceId: string) => {
-    const result = await window.yibiao!.feasibilityReport.removeSourceDocument(sourceId);
+    const result = await window.milobid!.feasibilityReport.removeSourceDocument(sourceId);
     if (!result.success) {
       showToast(result.message || '移除失败', 'error');
       return;
     }
-    applyLoadedState(await window.yibiao!.feasibilityReport.loadState());
+    applyLoadedState(await window.milobid!.feasibilityReport.loadState());
     showToast(result.message || '已移除资料', 'success');
   };
 
   const startAnalysis = async () => {
+    if (analysisRunning) return;
+    if (isWebRuntime) setStartingAnalysis(true);
     try {
       await persistProjectInfoIfNeeded();
-      await window.yibiao!.tasks.startFeasibilityAnalysis();
+      const result = await window.milobid!.tasks.startFeasibilityAnalysis();
+      if (isWebRuntime && result?.task) {
+        const task = result.task;
+        setState(prev => prev.analysisTask?.task_id === task.task_id ? prev : { ...prev, analysisTask: task });
+      }
     } catch (error) {
       showToast(error instanceof Error ? error.message : '启动分析失败', 'error');
+    } finally {
+      if (isWebRuntime) setStartingAnalysis(false);
     }
   };
 
   const saveAnalysis = async () => {
     setSaving(true);
     try {
-      const next = await window.yibiao!.feasibilityReport.saveAnalysis(analysisDraft);
+      const next = await window.milobid!.feasibilityReport.saveAnalysis(analysisDraft);
       applyLoadedState(next);
       showToast('资料分析已保存', 'success');
     } catch (error) {
@@ -282,17 +354,25 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
     targetWords: number;
     referenceDocumentIds: string[];
   }) => {
+    if (outlineRunning) return;
+    if (isWebRuntime) setStartingOutline(true);
     try {
-      await window.yibiao!.tasks.startFeasibilityOutline(config);
+      const result = await window.milobid!.tasks.startFeasibilityOutline(config);
+      if (isWebRuntime && result?.task) {
+        const task = result.task;
+        setState(prev => prev.outlineTask?.task_id === task.task_id ? prev : { ...prev, outlineTask: task });
+      }
     } catch (error) {
       showToast(error instanceof Error ? error.message : '启动目录生成失败', 'error');
+    } finally {
+      if (isWebRuntime) setStartingOutline(false);
     }
   };
 
   const saveKeyParameters = async () => {
     setSaving(true);
     try {
-      const next = await window.yibiao!.feasibilityReport.saveKeyParameters(parametersDraft);
+      const next = await window.milobid!.feasibilityReport.saveKeyParameters(parametersDraft);
       applyLoadedState(next);
       showToast('关键参数已保存', 'success');
     } catch (error) {
@@ -302,10 +382,26 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
     }
   };
 
+  const startParameters = async () => {
+    if (parametersRunning) return;
+    if (isWebRuntime) setStartingParameters(true);
+    try {
+      const result = await window.milobid!.tasks.startFeasibilityParameters();
+      if (isWebRuntime && result?.task) {
+        const task = result.task;
+        setState(prev => prev.parametersTask?.task_id === task.task_id ? prev : { ...prev, parametersTask: task });
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '启动关键参数生成失败', 'error');
+    } finally {
+      if (isWebRuntime) setStartingParameters(false);
+    }
+  };
+
   const loadExportTemplates = useCallback(async () => {
     setExportTemplatesLoading(true);
     try {
-      const templates = await window.yibiao?.templates.list();
+      const templates = await window.milobid?.templates.list();
       const nextTemplates = templates || [];
       setExportTemplates(nextTemplates);
       setSelectedExportTemplateId((prev) => (nextTemplates.some((item) => item.template_id === prev) ? prev : nextTemplates[0]?.template_id || ''));
@@ -344,7 +440,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
         progress: 2,
         message: '正在准备导出 Word。',
       });
-      unsubscribe = window.yibiao?.export.onWordExportProgress((event: WordExportProgressEvent) => {
+      unsubscribe = window.milobid?.export.onWordExportProgress((event: WordExportProgressEvent) => {
         if (event.requestId && event.requestId !== requestId) return;
         setExportProgress((prev) => ({
           ...prev,
@@ -356,7 +452,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
           error: event.phase === 'error' ? event.message : '',
         }));
       });
-      const result = await window.yibiao!.export.exportWord({
+      const result = await window.milobid!.export.exportWord({
         requestId,
         project_name: state.projectInfo.projectName || '可行性研究报告',
         outline: state.outlineData.outline,
@@ -383,6 +479,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
         message: result.message || 'Word 已导出，请打开文档核对封面、附表和正文。',
         warnings: result.warnings || prev.warnings,
         filePath: result.path || '',
+        assetId: result.assetId || '',
       }));
       showToast(result.message || 'Word 已导出', result.warnings?.length ? 'info' : 'success');
     } catch (error) {
@@ -424,19 +521,23 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
   const handleOpenExportedFile = async () => {
     if (!exportProgress.filePath) return;
     try {
-      await window.yibiao?.export.openFile(exportProgress.filePath);
+      await window.milobid?.export.openFile(exportProgress.filePath);
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开文件失败', 'error');
     }
   };
 
   const openPetAiChat = useCallback(async () => {
-    await window.yibiao!.plugins.notifyEvent(PET_PLUGIN_ID, 'open-ai-chat');
+    await window.milobid!.plugins.notifyEvent(PET_PLUGIN_ID, 'open-ai-chat');
   }, []);
 
   const handleAiAdjustClick = useCallback(async () => {
+    if (isWebRuntime) {
+      setAdjustmentDraft('');
+      return;
+    }
     try {
-      const plugins = await window.yibiao!.plugins.getAvailablePlugins();
+      const plugins = await window.milobid!.plugins.getAvailablePlugins();
       const pet = plugins.find((plugin) => plugin.id === PET_PLUGIN_ID);
       if (!pet) {
         showToast('插件市场中未找到桌宠插件，请在插件市场刷新后重试', 'error');
@@ -451,20 +552,20 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开桌宠 AI 对话失败', 'error');
     }
-  }, [openPetAiChat, showToast]);
+  }, [isWebRuntime, openPetAiChat, showToast]);
 
   const installPetPluginAndOpenChat = useCallback(async () => {
     setInstallingPetPlugin(true);
     try {
-      const plugins = await window.yibiao!.plugins.getAvailablePlugins();
+      const plugins = await window.milobid!.plugins.getAvailablePlugins();
       const pet = plugins.find((plugin) => plugin.id === PET_PLUGIN_ID);
       if (!pet) {
         throw new Error('插件市场中未找到桌宠插件');
       }
       if (!pet.installed) {
-        await window.yibiao!.plugins.install(PET_PLUGIN_ID);
+        await window.milobid!.plugins.install(PET_PLUGIN_ID);
       }
-      await window.yibiao!.plugins.enable(PET_PLUGIN_ID);
+      await window.milobid!.plugins.enable(PET_PLUGIN_ID);
       setPetInstallDialogOpen(false);
       await openPetAiChat();
       showToast('桌宠已启用，请在桌宠对话框中输入调整要求', 'success');
@@ -475,12 +576,33 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
     }
   }, [openPetAiChat, showToast]);
 
-  const aiAdjustDisabled = !state.outlineData?.outline?.length || outlineRunning || outlineAdjusting;
+  const aiAdjustDisabled = !state.outlineData?.outline?.length || anyRunning || contentPaused;
+  const adjustmentClearsBody = generatedContentCount > 0;
+  const adjustmentClearsParameters = Boolean(state.keyParametersMarkdown.trim());
+  const adjustmentClears = [adjustmentClearsParameters ? '关键参数' : '', adjustmentClearsBody ? '已生成正文' : ''].filter(Boolean).join('和');
+
+  const submitOutlineAdjustment = async () => {
+    const requirement = adjustmentDraft?.trim();
+    if (!requirement || aiAdjustDisabled) return;
+    setStartingAdjustment(true);
+    try {
+      const result = await window.milobid.tasks.startFeasibilityOutlineAdjustment({ requirement, confirmInvalidateContent: Boolean(adjustmentClears) });
+      const task = result?.task;
+      if (!task?.task_id) throw new Error('启动可研目录 AI 调整失败');
+      setState((prev) => prev.outlineAdjustmentTask?.task_id === task.task_id ? prev : { ...prev, outlineAdjustmentTask: task });
+      setAdjustmentDraft(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '启动可研目录 AI 调整失败', 'error');
+    } finally {
+      setStartingAdjustment(false);
+    }
+  };
+
   const aiAdjustTooltip = outlineAdjusting
     ? 'AI 正在按要求调整目录，请稍候'
     : outlineRunning || !state.outlineData?.outline?.length
       ? '目录生成结束后才能使用 AI 调整'
-      : '通过桌宠 AI 对话调整当前目录';
+      : isWebRuntime ? '按要求调整已保存的可研目录' : '通过桌宠 AI 对话调整当前目录';
 
   const nextDisabled = state.step === 'materials'
     ? !draftProjectInfo.projectName.trim()
@@ -511,6 +633,11 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
           tooltip: aiAdjustTooltip,
           onClick: () => { void handleAiAdjustClick(); },
         },
+        ...(webPetEnabled ? [{
+          id: 'open-web-pet',
+          label: '打开桌宠',
+          onClick: openWebPet,
+        }] : []),
       ],
     }] : []),
     {
@@ -599,16 +726,16 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
           targetWords={state.targetWords}
           referenceDocumentIds={state.referenceDocumentIds}
           outlineData={state.outlineData}
-          task={outlineAdjusting ? state.outlineAdjustmentTask : state.outlineTask}
+          task={outlineRunning ? state.outlineTask : state.outlineAdjustmentTask ?? state.outlineTask}
           running={outlineRunning || outlineAdjusting}
-          locked={contentRunning || contentPaused || reviewRunning || outlineAdjusting}
+          locked={contentRunning || contentPaused || reviewRunning || outlineAdjusting || (isWebRuntime && analysisRunning)}
           hasAnalysis={Boolean(state.analysisMarkdown.trim())}
           onConfigChange={async (config) => {
-            const next = await window.yibiao!.feasibilityReport.saveOutlineConfig(config);
+            const next = await window.milobid!.feasibilityReport.saveOutlineConfig(config);
             setState(next);
           }}
           onOutlineSaved={async (request) => {
-            const patch = await window.yibiao!.feasibilityReport.saveOutline(request);
+            const patch = await window.milobid!.feasibilityReport.saveOutline(request);
             setState((prev) => ({ ...prev, ...patch }));
           }}
           onStart={startOutline}
@@ -624,13 +751,7 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
           hasOutline={Boolean(state.outlineData?.outline?.length)}
           onChange={setParametersDraft}
           onSave={saveKeyParameters}
-          onStart={async () => {
-            try {
-              await window.yibiao!.tasks.startFeasibilityParameters();
-            } catch (error) {
-              showToast(error instanceof Error ? error.message : '启动关键参数生成失败', 'error');
-            }
-          }}
+          onStart={startParameters}
         />
       )}
       {state.step === 'content' && (
@@ -642,8 +763,18 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
           reviewing={reviewRunning}
           locked={contentRunning || contentPaused || reviewRunning}
           hasKeyParameters={Boolean(state.keyParametersMarkdown.trim())}
+          onTaskUpdate={isWebRuntime ? (task, outlineData) => {
+            setState(prev => {
+              const current = prev.contentTask;
+              if (current?.task_id === task.task_id && (
+                current.updated_at > task.updated_at
+                || (!isActiveStatus(current.status) && isActiveStatus(task.status))
+              )) return prev;
+              return { ...prev, contentTask: task, outlineData: outlineData ?? prev.outlineData };
+            });
+          } : undefined}
           onSave={async (item: OutlineItem, content: string) => {
-            const patch = await window.yibiao!.feasibilityReport.saveChapterContent({ nodeId: item.id, content });
+            const patch = await window.milobid!.feasibilityReport.saveChapterContent({ nodeId: item.id, content });
             setState((prev) => ({ ...prev, ...patch }));
             showToast('章节已保存', 'success');
           }}
@@ -665,9 +796,9 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
               type="button"
               className="danger-action"
               onClick={() => {
-                void window.yibiao!.feasibilityReport.clear().then(async (result) => {
+                void window.milobid!.feasibilityReport.clear().then(async (result) => {
                   setResetOpen(false);
-                  applyLoadedState(await window.yibiao!.feasibilityReport.loadState());
+                  applyLoadedState(await window.milobid!.feasibilityReport.loadState());
                   showToast(result.message || '已重置', 'success');
                 }).catch((error) => showToast(error instanceof Error ? error.message : '重置失败', 'error'));
               }}
@@ -675,6 +806,32 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
           </>
         )}
       />
+
+      <AppDialog
+        open={adjustmentDraft !== null}
+        onOpenChange={(open) => { if (!open && !startingAdjustment) setAdjustmentDraft(null); }}
+        title="AI 调整可研目录"
+        description={adjustmentClears ? '调整成功后将清空' + adjustmentClears + '。' : '调整结果将写入当前项目。'}
+        cardClassName="content-regenerate-card"
+        preventClose={startingAdjustment}
+        actions={(
+          <>
+            <button type="button" className="secondary-action" onClick={() => setAdjustmentDraft(null)} disabled={startingAdjustment}>取消</button>
+            <button type="button" className="primary-action" onClick={() => void submitOutlineAdjustment()} disabled={!adjustmentDraft?.trim() || aiAdjustDisabled}>
+              {startingAdjustment ? '提交中…' : adjustmentClears ? '确认并调整' : '开始调整'}
+            </button>
+          </>
+        )}
+      >
+        <textarea
+          aria-label="调整要求"
+          value={adjustmentDraft ?? ''}
+          onChange={(event) => setAdjustmentDraft(event.target.value)}
+          placeholder="例如，将项目概况拆分为建设背景和建设目标。"
+          maxLength={4000}
+          disabled={startingAdjustment}
+        />
+      </AppDialog>
 
       <AppDialog
         open={petInstallDialogOpen}
@@ -815,17 +972,17 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
       >
         <Dialog.Portal>
           <Dialog.Overlay className="content-regenerate-modal" />
-          <Dialog.Content className="export-progress-card">
+          <Dialog.Content className={`export-progress-card${exportProgress.showPreview ? ' is-previewing' : ''}`}>
             <div className="content-regenerate-card-head">
               <span className="section-kicker">Word 导出</span>
-              <Dialog.Title>{exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : '导出完成'}</Dialog.Title>
-              <Dialog.Description>
+              <Dialog.Title>{exportProgress.showPreview ? '整本排版预览' : exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : '导出完成'}</Dialog.Title>
+              {!exportProgress.showPreview && <Dialog.Description>
                 {wrappingEnabled
                   ? '正在将正文、表格和图片写入 Word 文档，并按选项附加封面、编制说明和附表。'
                   : '正在将正文、表格和图片写入 Word 文档。'}
-              </Dialog.Description>
+              </Dialog.Description>}
             </div>
-            <div className="export-progress-body">
+            {exportProgress.showPreview && exportProgress.assetId ? <WordExportPreview assetId={exportProgress.assetId} /> : <div className="export-progress-body">
               <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />
               <p>{exportProgress.message || '正在处理导出任务，请稍候。'}</p>
               {exportProgress.warnings.length > 0 && (
@@ -835,10 +992,13 @@ function FeasibilityReportHome({ registerLeaveGuard }: FeasibilityReportHomeProp
                   {exportProgress.warnings.length > 4 && <small>还有 {exportProgress.warnings.length - 4} 条图片提示，请打开导出的 Word 核对。</small>}
                 </div>
               )}
-            </div>
+            </div>}
             {!exportProgress.running && (
               <div className="content-regenerate-actions">
-                {!exportProgress.error && exportProgress.filePath ? <button className="primary-action" type="button" onClick={() => { void handleOpenExportedFile(); }}>打开文件</button> : null}
+                {!exportProgress.error && exportProgress.filePath ? <button className={isWebRuntime && exportProgress.assetId ? 'secondary-action' : 'primary-action'} type="button" onClick={() => { void handleOpenExportedFile(); }}>{isWebRuntime ? '下载 Word' : '打开文件'}</button> : null}
+                {isWebRuntime && !exportProgress.error && exportProgress.assetId && !exportProgress.showPreview && (
+                  <button className="primary-action" type="button" onClick={() => setExportProgress(prev => ({ ...prev, showPreview: true }))}>预览整本排版</button>
+                )}
                 <Dialog.Close className={exportProgress.filePath && !exportProgress.error ? 'secondary-action' : 'primary-action'} type="button">知道了</Dialog.Close>
               </div>
             )}

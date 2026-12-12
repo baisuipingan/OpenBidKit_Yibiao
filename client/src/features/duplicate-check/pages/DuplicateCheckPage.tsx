@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { trackPageView } from '../../../shared/analytics/analytics';
-import { AppDialog, FloatingToolbar, isLibreOfficeRequiredMessage, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, UploadBoard, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
+import { AppDialog, EmptyState, FloatingToolbar, isLibreOfficeRequiredMessage, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, UploadBoard, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
 import type { FloatingToolbarGroup } from '../../../shared/ui';
 import { hasExportableDuplicateResults } from '../exportState';
 import type { DuplicateAnalysisStatus, DuplicateAnalysisTabId, DuplicateCheckStep, DuplicateCheckTaskState, DuplicateCheckWorkspaceState, DuplicateContentAnalysisState, DuplicateImageAnalysisState, DuplicateMetadataAnalysisState, DuplicateOutlineAnalysisState, LocalFileSelection } from '../../../shared/types';
@@ -213,17 +213,21 @@ function DuplicateMetadataPane({ analysis, bidFiles }: { analysis?: DuplicateMet
       </div>
 
       {!analysis && (
-        <div className="duplicate-analysis-empty">
-          <strong>等待启动元数据分析</strong>
-          <p>首次进入查重结果后，会自动并发执行正文内容提取和投标文件元数据提取。</p>
-        </div>
+        <EmptyState
+          title="等待启动元数据分析"
+          hint="首次进入查重结果后，会自动并发执行正文内容提取和投标文件元数据提取。"
+          tone="info"
+          icon="◌"
+        />
       )}
 
       {analysis && !rows.length && (
-        <div className="duplicate-analysis-empty">
-          <strong>{isRunning ? '正在提取元数据' : '暂无可对比元数据'}</strong>
-          <p>{analysis.message || '请稍候，文件较多时需要一定时间。'}</p>
-        </div>
+        <EmptyState
+          title={isRunning ? '正在提取元数据' : '暂无可对比元数据'}
+          hint={analysis.message || '请稍候，文件较多时需要一定时间。'}
+          tone={isRunning ? 'info' : 'neutral'}
+          icon={isRunning ? '◌' : '○'}
+        />
       )}
 
       {rows.length > 0 && (
@@ -291,7 +295,10 @@ function DuplicateOutlinePane({ analysis, bidFiles }: { analysis?: DuplicateOutl
   }
 
   if (!analysis) {
-    return <div className="duplicate-analysis-empty"><strong>等待目录分析</strong><p>元数据提取完成后会自动开始目录分析。</p></div>;
+    return <EmptyState title="等待目录分析" hint="元数据提取完成后会自动开始目录分析。" tone="info" icon="◌" />;
+  }
+  if (analysis.status === 'error') {
+    return <EmptyState title="目录分析失败" hint={analysis.message} tone="error" />;
   }
 
   return (
@@ -338,10 +345,18 @@ function DuplicateOutlinePane({ analysis, bidFiles }: { analysis?: DuplicateOutl
           <PaginationControls page={currentPage} pageSize={pageSize} total={duplicateGroups.length} onPageChange={setPage} />
         </section>
       ) : (
-        <div className="duplicate-analysis-empty">
-          <strong>{analysis.status === 'running' ? '正在分析目录' : '未发现重复目录'}</strong>
-          <p>{analysis.status === 'running' ? analysis.message : successfulFiles.length > 0 ? '未发现投标文件之间的目录重复；来自招标文件的目录项已自动排除。' : '暂无可用目录结果。'}</p>
-        </div>
+        <EmptyState
+          title={analysis.status === 'running' ? '正在分析目录' : '未发现重复目录'}
+          hint={
+            analysis.status === 'running'
+              ? analysis.message
+              : successfulFiles.length > 0
+                ? '未发现投标文件之间的目录重复；来自招标文件的目录项已自动排除。'
+                : '暂无可用目录结果。'
+          }
+          tone={analysis.status === 'running' ? 'info' : 'success'}
+          icon={analysis.status === 'running' ? '◌' : '✓'}
+        />
       )}
     </div>
   );
@@ -369,7 +384,7 @@ function DuplicateContentPane({ analysis, bidFiles }: { analysis?: DuplicateCont
   }
 
   if (!analysis) {
-    return <div className="duplicate-analysis-empty"><strong>等待正文比对</strong><p>正文内容提取完成后会自动开始句子级比对。</p></div>;
+    return <EmptyState title="等待正文比对" hint="正文内容提取完成后会自动开始句子级比对。" tone="info" icon="◌" />;
   }
 
   return (
@@ -410,10 +425,30 @@ function DuplicateContentPane({ analysis, bidFiles }: { analysis?: DuplicateCont
           <PaginationControls page={currentPage} pageSize={pageSize} total={duplicateSentences.length} onPageChange={setPage} />
         </section>
       ) : (
-        <div className="duplicate-analysis-empty">
-          <strong>{analysis.status === 'running' ? '正在比对正文' : '未发现重复句子'}</strong>
-          <p>{analysis.status === 'running' ? analysis.message : '未发现投标文件之间的重复句子；引用招标文件的句子已自动排除。'}</p>
-        </div>
+        analysis.status === 'running' ? (
+          <EmptyState
+            title="正在比对正文"
+            hint={analysis.message || '正在分析投标文件之间的重复段落，请稍候...'}
+            tone="info"
+            icon="◌"
+          />
+        ) : (
+          /*
+           * 无重复是一个「好结果」，不该用空态表达。
+           * 改成成功卡片：明确告知结论 + 给出下一步能做什么，
+           * 而不是留一大片空白让用户怀疑是不是没跑。
+           */
+          <div className="duplicate-result-success">
+            <div className="duplicate-success-icon" aria-hidden="true">✓</div>
+            <div className="duplicate-success-body">
+              <strong>未发现重复句子</strong>
+              <p>已比对投标文件之间的正文段落，未发现重复内容。引用招标文件的句子已自动排除，不计入重复。</p>
+              <div className="duplicate-success-hint">
+                可以继续查看「图片」「元数据」「目录」等维度，或直接进入下一步
+              </div>
+            </div>
+          </div>
+        )
       )}
     </div>
   );
@@ -441,7 +476,10 @@ function DuplicateImagePane({ analysis, bidFiles }: { analysis?: DuplicateImageA
   }
 
   if (!analysis) {
-    return <div className="duplicate-analysis-empty"><strong>等待图片比对</strong><p>正文内容提取完成后会自动按图片 hash 比对。</p></div>;
+    return <EmptyState title="等待图片比对" hint="正文内容提取完成后会自动按图片 hash 比对。" tone="info" icon="◌" />;
+  }
+  if (analysis.status === 'error') {
+    return <EmptyState title="图片分析失败" hint={analysis.message} tone="error" />;
   }
 
   return (
@@ -462,7 +500,9 @@ function DuplicateImagePane({ analysis, bidFiles }: { analysis?: DuplicateImageA
               return (
                 <article key={item.id}>
                   <div className="duplicate-image-preview">
-                    <img src={item.preview_url} alt={`重复图片 ${item.hash.slice(0, 10)}`} loading="lazy" />
+                    {item.preview_url
+                      ? <img src={item.preview_url} alt={`重复图片 ${item.hash.slice(0, 10)}`} loading="lazy" />
+                      : <span>无图片预览</span>}
                   </div>
                   <strong>Hash {item.hash.slice(0, 12)}</strong>
                   <div className="duplicate-file-badges">
@@ -490,10 +530,12 @@ function DuplicateImagePane({ analysis, bidFiles }: { analysis?: DuplicateImageA
           <PaginationControls page={currentPage} pageSize={pageSize} total={duplicateImages.length} onPageChange={setPage} />
         </section>
       ) : (
-        <div className="duplicate-analysis-empty">
-          <strong>{analysis.status === 'running' ? '正在比对图片' : '未发现重复图片'}</strong>
-          <p>{analysis.status === 'running' ? analysis.message : '未发现投标文件之间完全相同的图片。'}</p>
-        </div>
+        <EmptyState
+          title={analysis.status === 'running' ? '正在比对图片' : '未发现重复图片'}
+          hint={analysis.extraction?.status === 'error' || analysis.status === 'running' ? analysis.message : '未发现投标文件之间完全相同的图片。'}
+          tone={analysis.status === 'running' ? 'info' : 'success'}
+          icon={analysis.status === 'running' ? '◌' : '✓'}
+        />
       )}
     </div>
   );
@@ -594,6 +636,8 @@ function DuplicateAnalysisPane({ activeTab, onTabChange, metadataAnalysis, outli
 }
 
 function DuplicateCheckPage() {
+  const web = window.milobid.platform === 'web';
+  const [webSignature, setWebSignature] = useState('');
   const [tenderFile, setTenderFile] = useState<LocalFileSelection | null>(null);
   const [tenderFiles, setTenderFiles] = useState<LocalFileSelection[]>([]);
   const [activeTenderFileId, setActiveTenderFileId] = useState('');
@@ -617,14 +661,15 @@ function DuplicateCheckPage() {
   const { showToast } = useToast();
   const { showDocumentParseNotice } = useDocumentParseNotice();
 
-  function applyDuplicateCheckState(state: DuplicateCheckWorkspaceState) {
+  function applyDuplicateCheckState(state: DuplicateCheckWorkspaceState, keepTab = false) {
+    setWebSignature(state.signature || '');
     const nextTenderFiles = Array.isArray(state.tenderFiles) ? state.tenderFiles : state.tenderFile ? [state.tenderFile] : [];
     setTenderFile(state.tenderFile || nextTenderFiles[0] || null);
     setTenderFiles(nextTenderFiles);
     setActiveTenderFileId((current) => (nextTenderFiles.some((file) => file.id === current) ? current : nextTenderFiles[0]?.id || ''));
     setBidFiles(Array.isArray(state.bidFiles) ? state.bidFiles : []);
     setStep(state.step === 'analysis' ? 'analysis' : 'upload');
-    setActiveAnalysisTab(analysisTabs.some((item) => item.id === state.activeAnalysisTab) ? state.activeAnalysisTab as DuplicateAnalysisTabId : defaultAnalysisTab);
+    if (!keepTab) setActiveAnalysisTab(analysisTabs.some((item) => item.id === state.activeAnalysisTab) ? state.activeAnalysisTab as DuplicateAnalysisTabId : defaultAnalysisTab);
     setMetadataAnalysis(state.metadataAnalysis);
     setOutlineAnalysis(state.outlineAnalysis);
     setContentAnalysis(state.contentAnalysis);
@@ -659,7 +704,7 @@ function DuplicateCheckPage() {
   useEffect(() => {
     let canceled = false;
 
-    void window.yibiao?.duplicateCheck.loadState()
+    void window.milobid?.duplicateCheck.loadState()
       .then((state) => {
         if (canceled || !state) return;
         applyDuplicateCheckState(state);
@@ -682,14 +727,14 @@ function DuplicateCheckPage() {
   useEffect(() => {
     if (!hydratedRef.current) return;
 
-    void window.yibiao?.duplicateCheck.saveUiState({ step, activeAnalysisTab })
+    void window.milobid?.duplicateCheck.saveUiState({ step, activeAnalysisTab })
       .catch((error) => {
         showToast(error instanceof Error ? error.message : '保存标书查重页面状态失败', 'error');
       });
   }, [activeAnalysisTab, showToast, step]);
 
   useEffect(() => {
-    const unsubscribe = window.yibiao?.tasks?.onTaskEvent<unknown, unknown, DuplicateCheckWorkspaceState>((event) => {
+    const unsubscribe = window.milobid?.tasks?.onTaskEvent<unknown, unknown, DuplicateCheckWorkspaceState>((event) => {
       const state = event?.duplicateCheck;
       const patch = event?.duplicateCheckPatch;
       if (!state && !patch) return;
@@ -736,7 +781,7 @@ function DuplicateCheckPage() {
       }
       if (patch && Object.prototype.hasOwnProperty.call(patch, 'analysisTask')) setAnalysisTask(patch.analysisTask);
     });
-    window.yibiao?.tasks?.getActiveTasks().catch((error) => {
+    window.milobid?.tasks?.getActiveTasks().catch((error) => {
       console.warn('获取标书查重后台任务状态失败', error);
     });
     return () => unsubscribe?.();
@@ -744,8 +789,8 @@ function DuplicateCheckPage() {
 
   const currentAnalysisSignature = useMemo(() => {
     const files: LocalFileSelection[] = [...tenderFiles, ...bidFiles];
-    return createDuplicateCheckSignature(files);
-  }, [bidFiles, tenderFiles]);
+    return web ? webSignature : createDuplicateCheckSignature(files);
+  }, [bidFiles, tenderFiles, web, webSignature]);
   const hasExportableCurrentResult = hasExportableDuplicateResults({
     metadataAnalysis,
     outlineAnalysis,
@@ -768,7 +813,7 @@ function DuplicateCheckPage() {
     }
     startedMetadataSignatureRef.current = currentAnalysisSignature;
     setStartingAnalysis(true);
-    void window.yibiao?.tasks?.startDuplicateAnalysis({ tenderFile: tenderFiles[0] || null, tenderFiles, bidFiles, force })
+    void window.milobid?.tasks?.startDuplicateAnalysis({ tenderFile: tenderFiles[0] || null, tenderFiles, bidFiles, force, ...(web ? { signature: currentAnalysisSignature } : {}) })
       .then(() => {
         showToast(force ? '标书查重重新分析任务已在后台启动' : '标书查重分析任务已在后台启动', 'success');
       })
@@ -785,7 +830,8 @@ function DuplicateCheckPage() {
   };
 
   useEffect(() => {
-    if (step !== 'analysis' || !bidFiles.length) return;
+    if (step !== 'analysis' || !bidFiles.length || (web && (!webSignature || analysisTask?.status === 'running'))) return;
+    if (web && contentAnalysis?.signature === webSignature && (contentAnalysis?.status === 'success' || contentAnalysis?.status === 'error')) return;
     if (metadataAnalysis?.status === 'success'
       && metadataAnalysis.signature
       && outlineAnalysis?.status === 'success'
@@ -793,10 +839,24 @@ function DuplicateCheckPage() {
       && imageAnalysis?.status === 'success') return;
     if (startedMetadataSignatureRef.current === currentAnalysisSignature) return;
     startDuplicateAnalysis(false);
-  }, [bidFiles, contentAnalysis?.status, currentAnalysisSignature, imageAnalysis?.status, metadataAnalysis?.signature, metadataAnalysis?.status, outlineAnalysis?.status, showToast, step, tenderFiles]);
+  }, [analysisTask?.status, bidFiles, contentAnalysis?.signature, contentAnalysis?.status, currentAnalysisSignature, imageAnalysis?.status, metadataAnalysis?.signature, metadataAnalysis?.status, outlineAnalysis?.status, showToast, step, tenderFiles, web, webSignature]);
+
+  useEffect(() => {
+    if (!web || step !== 'analysis' || !isAnalysisRunning) return;
+    let stopped = false;
+    const refresh = () => {
+      void window.milobid.duplicateCheck.loadState().then((state) => {
+        if (stopped) return;
+        applyDuplicateCheckState(state, true);
+        setStartingAnalysis(Boolean(state.analysisTask?.status === 'running'));
+      }).catch(() => {});
+    };
+    const timer = window.setInterval(refresh, 750);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [isAnalysisRunning, step, web]);
 
   const selectFiles = async (multiple: boolean, filePaths?: string[]) => {
-    const selector = window.yibiao?.file?.selectDuplicateCheckFiles;
+    const selector = window.milobid?.file?.selectDuplicateCheckFiles;
     if (typeof selector !== 'function') {
       throw new Error('文件选择接口尚未加载，请重启应用后重试');
     }
@@ -804,15 +864,15 @@ function DuplicateCheckPage() {
   };
 
   const resolveDroppedFilePaths = (files: FileList) =>
-    Array.from(files).map((file) => window.yibiao?.file.getPathForFile(file) || '').filter(Boolean);
+    Array.from(files).map((file) => window.milobid?.file.getPathForFile(file) || '').filter(Boolean);
 
   const persistSelectedFiles = async (nextTenderFiles: LocalFileSelection[], nextBidFiles: LocalFileSelection[], nextStep: DuplicateCheckStep = step) => {
-    const saver = window.yibiao?.duplicateCheck?.saveFiles;
+    const saver = window.milobid?.duplicateCheck?.saveFiles;
     if (typeof saver !== 'function') {
       throw new Error('标书查重缓存接口尚未加载，请重启应用后重试');
     }
     await saver({ tenderFile: nextTenderFiles[0] || null, tenderFiles: nextTenderFiles, bidFiles: nextBidFiles, step: nextStep, activeAnalysisTab });
-    const state = await window.yibiao.duplicateCheck.loadState();
+    const state = await window.milobid.duplicateCheck.loadState();
     applyDuplicateCheckState(state);
     setStartingAnalysis(false);
     startedMetadataSignatureRef.current = null;
@@ -897,19 +957,19 @@ function DuplicateCheckPage() {
   };
 
   async function exportDuplicateResultsExcel() {
-    if (!window.yibiao?.duplicateCheck?.exportExcel) {
+    if (!window.milobid?.duplicateCheck?.exportExcel) {
       showToast('标书查重结果导出接口尚未加载，请重启应用后重试', 'error');
       return;
     }
     setExportingExcel(true);
     try {
-      const result = await window.yibiao.duplicateCheck.exportExcel({ signature: currentAnalysisSignature });
+      const result = await window.milobid.duplicateCheck.exportExcel({ signature: currentAnalysisSignature });
       if (result.canceled) return;
       if (!result.success || !result.path) {
         showToast(result.message || '标书查重结果导出失败', 'error');
         return;
       }
-      setExportedExcelPath(result.path);
+      if (!web) setExportedExcelPath(result.path);
       showToast(result.message || '标书查重结果已导出', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '标书查重结果导出失败', 'error');
@@ -921,7 +981,7 @@ function DuplicateCheckPage() {
   async function openExportedExcelFile() {
     if (!exportedExcelPath) return;
     try {
-      await window.yibiao.export.openFile(exportedExcelPath);
+      await window.milobid.export.openFile(exportedExcelPath);
       setExportedExcelPath('');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开 Excel 文件失败', 'error');
@@ -933,7 +993,7 @@ function DuplicateCheckPage() {
       showToast('标书查重分析正在运行，请完成后再重置文件', 'info');
       return;
     }
-    void window.yibiao?.duplicateCheck.clear()
+    void window.milobid?.duplicateCheck.clear()
       .then(() => {
         applyDuplicateCheckState({
           tenderFile: null,

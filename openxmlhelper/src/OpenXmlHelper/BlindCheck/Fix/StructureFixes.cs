@@ -1,12 +1,12 @@
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Rules;
-using static Yibiao.OpenXmlHelper.BlindCheck.Fix.PropertyWriter;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Rules;
+using static MiloBid.OpenXmlHelper.BlindCheck.Fix.PropertyWriter;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 /// <summary>
 /// 整篇级修复：页面设置、单元格底纹、空段落、书签、页眉页脚、超链接、身份类域、批注、修订、文档属性、标题序号、图片元数据。

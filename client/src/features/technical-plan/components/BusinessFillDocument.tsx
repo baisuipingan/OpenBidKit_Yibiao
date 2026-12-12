@@ -1,6 +1,7 @@
 import * as Popover from '@radix-ui/react-popover';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import type { CSSProperties, ReactNode } from 'react';
+import CredentialAssetImage from '../../../shared/ui/CredentialAssetImage';
 import type {
   BusinessFillLayoutBlock,
   BusinessFillLayoutCell,
@@ -102,7 +103,7 @@ function BusinessImagePickerContent({ imageGroups, selectedId, clearLabel, onSel
                   className={item.image_id === selectedId ? 'is-selected' : undefined}
                   onClick={() => onSelect(item.image_id)}
                 >
-                  <img src={item.asset_url} alt={item.name} />
+                  <CredentialAssetImage assetId={item.asset_id} src={item.asset_url} alt={item.name} />
                   <span>{item.label} · {item.name}</span>
                 </button>
               </Popover.Close>
@@ -205,7 +206,7 @@ function BusinessFillDocument({
         <Popover.Root>
           <Popover.Trigger asChild>
             <button type="button" className="business-fill-attachment" disabled={saving} aria-label={`${unit.name}的图片`}>
-              {image ? <img src={image.asset_url} alt={image.name} /> : null}
+              {image ? <CredentialAssetImage assetId={image.asset_id} src={image.asset_url} alt={image.name} /> : null}
               <span>{image ? `${image.label} · ${image.name}` : `选择图片：${unit.name}`}</span>
             </button>
           </Popover.Trigger>

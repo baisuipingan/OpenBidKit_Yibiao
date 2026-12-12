@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useToast } from '../../../shared/ui';
+import { AppSelect, useToast } from '../../../shared/ui';
 import type { DeveloperExpansionReplaceTestResult, DeveloperExpansionReplaceTestStatus } from '../../../shared/types/ipc';
 import type { OutlineItem } from '../../../shared/types/outline';
 
@@ -91,7 +91,7 @@ function ContentExpansionReplaceTestPage() {
   const loadTechnicalPlanState = async () => {
     setLoadingState(true);
     try {
-      const bridge = window.yibiao;
+      const bridge = window.milobid;
       if (!bridge?.technicalPlan?.loadState) {
         throw new Error('当前 preload 未暴露 technicalPlan.loadState。');
       }
@@ -155,7 +155,7 @@ function ContentExpansionReplaceTestPage() {
     setRunning(true);
     setResult(null);
     try {
-      const bridge = window.yibiao;
+      const bridge = window.milobid;
       if (!bridge?.developerExpansionReplaceTest?.run) {
         throw new Error('当前 preload 未暴露 developerExpansionReplaceTest.run。');
       }
@@ -210,20 +210,20 @@ function ContentExpansionReplaceTestPage() {
 
           <label className="developer-expansion-replace-field">
             <span>正文小节</span>
-            <select value={selectedSection?.id || ''} onChange={(event) => handleSectionChange(event.target.value)} disabled={running || !sections.length}>
+            <AppSelect aria-label="正文小节" value={selectedSection?.id || ''} onValueChange={(val) => handleSectionChange(val)} disabled={running || !sections.length}>
               {sections.map((section) => (
                 <option key={section.id} value={section.id}>{section.path}</option>
               ))}
-            </select>
+            </AppSelect>
           </label>
 
           <label className="developer-expansion-replace-field">
               <span>待替换目标块</span>
-            <select value={selectedParagraphId} onChange={(event) => handleParagraphChange(event.target.value)} disabled={running || !paragraphOptions.length}>
+            <AppSelect aria-label="待替换目标块" value={selectedParagraphId} onValueChange={(val) => handleParagraphChange(val)} disabled={running || !paragraphOptions.length}>
               {paragraphOptions.map((paragraph) => (
                 <option key={paragraph.id} value={paragraph.id}>{paragraph.label}</option>
               ))}
-            </select>
+            </AppSelect>
           </label>
 
           <label className="developer-expansion-replace-field">
@@ -233,7 +233,7 @@ function ContentExpansionReplaceTestPage() {
 
           <div className="developer-expansion-replace-source-note">
             <strong>数据来源</strong>
-            <span>只读取 window.yibiao.technicalPlan.loadState() 返回的 outlineData.outline[*].content。</span>
+            <span>只读取 window.milobid.technicalPlan.loadState() 返回的 outlineData.outline[*].content。</span>
           </div>
         </section>
 

@@ -7,6 +7,7 @@ const validSteps: TechnicalPlanStep[] = [
   'outline-generation',
   'global-facts',
   'content-edit',
+  'review-delivery',
   'expand',
 ];
 
@@ -16,7 +17,7 @@ function isTechnicalPlanState(state: TechnicalPlanState | null): state is Techni
 
 export const technicalPlanStorage = {
   async load(): Promise<TechnicalPlanState | null> {
-    const state = await window.yibiao?.technicalPlan.loadState();
+    const state = await window.milobid?.technicalPlan.loadState();
 
     if (!isTechnicalPlanState(state || null)) {
       return null;

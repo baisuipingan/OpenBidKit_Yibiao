@@ -1,6 +1,11 @@
+import { useSyncExternalStore } from 'react';
 import type { SectionId } from '../shared/types/navigation';
+import { getDocumentId, getProjectId, onWebDocumentChange, onWebProjectChange } from '../shared/bridge/web';
+import { useCanManageWorkspace } from '../shared/bridge/webSession';
 import type { SettingsPageRequest } from '../features/settings/types';
 import { getAppMenuItemById } from './menuConfig';
+import DashboardPage from '../features/dashboard/pages/DashboardPage';
+import AiEvaluationPage from '../features/ai-evaluation/pages/AiEvaluationPage';
 import ContentExpansionReplaceTestPage from '../features/developer/pages/ContentExpansionReplaceTestPage';
 import ContentLayoutBudgetTestPage from '../features/developer/pages/ContentLayoutBudgetTestPage';
 import DeveloperDemoPage, { isDeveloperDemoSection } from '../features/developer/pages/DeveloperDemoPage';
@@ -14,7 +19,6 @@ import KnowledgeBasePage from '../features/knowledge-base/pages/KnowledgeBasePag
 import RejectionCheckPage from '../features/rejection-check/pages/RejectionCheckPage';
 import BlindCheckPage from '../features/blind-check/pages/BlindCheckPage';
 import PluginsPage from '../features/plugins/pages/PluginsPage';
-import DualLayerPdfPage from '../features/dual-layer-pdf/pages/DualLayerPdfPage';
 import SettingsPage from '../features/settings/pages/SettingsPage';
 import TechnicalPlanHome from '../features/technical-plan/pages/TechnicalPlanHome';
 import FeasibilityReportHome from '../features/feasibility-report/pages/FeasibilityReportHome';
@@ -22,17 +26,65 @@ import SecondaryMenuPage from '../shared/ui/SecondaryMenuPage';
 
 interface AppRouterProps {
   activeSection: SectionId;
+  dashboardTab?: 'workspace' | 'projects';
+  onDashboardTabChange?: (tab: 'workspace' | 'projects') => void;
   developerMode: boolean;
   onDeveloperModeChange: (developerMode: boolean) => void;
   onSectionChange: (section: SectionId) => void;
+  onOpenMembership: () => void;
+  onOpenEngineerAssist: () => void;
   registerLeaveGuard?: (guard: ((nextSection?: string) => Promise<boolean>) | null) => void;
   settingsRequest?: SettingsPageRequest | null;
   onSettingsRequestHandled?: () => void;
 }
 
-function AppRouter({ activeSection, developerMode, onDeveloperModeChange, onSectionChange, registerLeaveGuard, settingsRequest, onSettingsRequestHandled }: AppRouterProps) {
-  const activeMenuItem = getAppMenuItemById(activeSection, developerMode);
+function AppRouter({
+  activeSection,
+  dashboardTab,
+  onDashboardTabChange,
+  developerMode,
+  onDeveloperModeChange,
+  onSectionChange,
+  onOpenMembership,
+  onOpenEngineerAssist,
+  registerLeaveGuard,
+  settingsRequest,
+  onSettingsRequestHandled,
+}: AppRouterProps) {
+  const canManageWorkspace = useCanManageWorkspace();
+  const projectId = useSyncExternalStore(onWebProjectChange, getProjectId);
+  const documentId = useSyncExternalStore(onWebDocumentChange, () => getDocumentId(projectId));
+  const projectKey = projectId || 'default';
+  const docScopeKey = `${projectKey}:${documentId || 'default'}`;
 
+  if ((activeSection === 'settings' && !canManageWorkspace) || (activeSection.startsWith('developer-') && !developerMode)) {
+    return (
+      <DashboardPage
+        key={projectKey}
+        activeTab={dashboardTab}
+        onTabChange={onDashboardTabChange}
+        onSectionChange={onSectionChange}
+        onOpenMembership={onOpenMembership}
+        onOpenEngineerAssist={onOpenEngineerAssist}
+      />
+    );
+  }
+
+  if (activeSection === 'dashboard' || activeSection === 'bid-generation'
+    || (activeSection === 'technical-plan' && (!projectId || !documentId))) {
+    return (
+      <DashboardPage
+        key={projectKey}
+        activeTab={dashboardTab}
+        onTabChange={onDashboardTabChange}
+        onSectionChange={onSectionChange}
+        onOpenMembership={onOpenMembership}
+        onOpenEngineerAssist={onOpenEngineerAssist}
+      />
+    );
+  }
+
+  const activeMenuItem = getAppMenuItemById(activeSection, developerMode);
   if (activeMenuItem?.children?.length) {
     return <SecondaryMenuPage menuItem={activeMenuItem} onNavigate={onSectionChange} />;
   }
@@ -43,23 +95,40 @@ function AppRouter({ activeSection, developerMode, onDeveloperModeChange, onSect
 
   switch (activeSection) {
     case 'technical-plan':
-      return <TechnicalPlanHome registerLeaveGuard={registerLeaveGuard} />;
+      return (
+        <TechnicalPlanHome
+          key={docScopeKey}
+          registerLeaveGuard={registerLeaveGuard}
+          onNavigateSection={section => {
+            if (section === 'dashboard') onDashboardTabChange?.('workspace');
+            onSectionChange(section);
+          }}
+          onOpenMembership={onOpenMembership}
+          onOpenEngineerAssist={onOpenEngineerAssist}
+        />
+      );
+    case 'ai-evaluation':
+      return (
+        <AiEvaluationPage
+          key={projectKey}
+          onOpenWorkbench={() => onSectionChange('technical-plan')}
+          onOpenEngineerAssist={onOpenEngineerAssist}
+        />
+      );
     case 'feasibility-report':
-      return <FeasibilityReportHome registerLeaveGuard={registerLeaveGuard} />;
+      return <FeasibilityReportHome key={projectKey} registerLeaveGuard={registerLeaveGuard} />;
     case 'document-knowledge-base':
       return <KnowledgeBasePage />;
     case 'credential-library':
       return <CredentialLibraryPage developerMode={developerMode} />;
     case 'plugin-manager':
-      return <PluginsPage />;
-    case 'dual-layer-pdf':
-      return <DualLayerPdfPage />;
+      return <PluginsPage onOpenWorkbench={() => onSectionChange('technical-plan')} />;
     case 'duplicate-check':
-      return <DuplicateCheckPage />;
+      return <DuplicateCheckPage key={projectKey} />;
     case 'rejection-check':
-      return <RejectionCheckPage />;
+      return <RejectionCheckPage key={projectKey} />;
     case 'blind-check':
-      return <BlindCheckPage />;
+      return <BlindCheckPage key={projectKey} />;
     case 'template-settings':
       return <MyTemplatesPage />;
     case 'developer-test':
@@ -75,9 +144,24 @@ function AppRouter({ activeSection, developerMode, onDeveloperModeChange, onSect
     case 'developer-agent-test':
       return <AgentTestPage />;
     case 'settings':
-      return <SettingsPage onDeveloperModeChange={onDeveloperModeChange} request={settingsRequest} onRequestHandled={onSettingsRequestHandled} registerLeaveGuard={registerLeaveGuard} />;
+      return (
+        <SettingsPage
+          onDeveloperModeChange={onDeveloperModeChange}
+          request={settingsRequest}
+          onRequestHandled={onSettingsRequestHandled}
+          registerLeaveGuard={registerLeaveGuard}
+        />
+      );
     default:
-      return null;
+      return (
+        <DashboardPage
+          activeTab={dashboardTab}
+          onTabChange={onDashboardTabChange}
+          onSectionChange={onSectionChange}
+          onOpenMembership={onOpenMembership}
+          onOpenEngineerAssist={onOpenEngineerAssist}
+        />
+      );
   }
 }
 

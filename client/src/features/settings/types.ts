@@ -1,15 +1,12 @@
-import type { ClientConfig, ComponentsConfig, ImageModelConfig, ImageModelProfiles, TextModelConfig, TextModelProfiles, TextModelProvider, UpdateChannel } from '../../shared/types';
+import type { ClientConfig, ComponentsConfig, ImageModelConfig, ImageModelProfiles, ModelPreset, TextModelConfig, TextModelProfiles, TextModelProvider, UpdateChannel } from '../../shared/types';
 
-export type SettingsTab = 'general' | 'text-model' | 'image-model' | 'components' | 'agent' | 'about';
+export type SettingsTab = 'general' | 'text-model' | 'image-model' | 'components' | 'agent' | 'service-orders' | 'about';
 
 /** 应用级跳转传给设置页的一次性请求，设置页消费后由应用清除。 */
 export interface SettingsPageRequest {
   tab: SettingsTab;
-  focusTextProvider?: boolean;
-  showOfficialOrders?: boolean;
+  openRecharge: boolean;
 }
-
-export type TextModelSetupReason = 'startup' | 'balance-insufficient';
 
 export interface SettingsPageState {
   textModel: Omit<TextModelConfig, 'context_length_limit' | 'output_token_limit' | 'concurrency_limit'> & {
@@ -19,6 +16,7 @@ export interface SettingsPageState {
     provider: TextModelProvider;
   };
   textModelProfiles: TextModelProfiles;
+  modelPresets: ModelPreset[];
   officialApiModelType: ClientConfig['official_api_model_type'];
   imageModel: Omit<ImageModelConfig, 'concurrency_limit'> & {
     concurrency_limit: number | '';

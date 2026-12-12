@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using DocumentFormat.OpenXml.Packaging;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 sealed class ReadTemplateLayoutRequest
 {

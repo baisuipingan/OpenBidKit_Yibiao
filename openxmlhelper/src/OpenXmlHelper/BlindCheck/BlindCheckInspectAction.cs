@@ -4,12 +4,12 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Rules;
-using Yibiao.OpenXmlHelper.Jobs;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Rules;
+using MiloBid.OpenXmlHelper.Jobs;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck;
+namespace MiloBid.OpenXmlHelper.BlindCheck;
 
 sealed class SensitiveWord
 {

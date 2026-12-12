@@ -1,9 +1,9 @@
 using System.Globalization;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
 /// <summary>命名空间；Ns + "p" 得到元素名，写法与原 LINQ to XML 版一致。</summary>
 readonly record struct WNamespace(string Uri)

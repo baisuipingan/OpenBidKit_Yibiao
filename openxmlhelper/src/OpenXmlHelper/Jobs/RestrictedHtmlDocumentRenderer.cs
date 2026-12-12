@@ -4,23 +4,23 @@ using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using A = DocumentFormat.OpenXml.Drawing;
 using DW = DocumentFormat.OpenXml.Drawing.Wordprocessing;
 using PIC = DocumentFormat.OpenXml.Drawing.Pictures;
 using Wps = DocumentFormat.OpenXml.Office2010.Word.DrawingShape;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>用受限 HTML 和导出格式配置生成可直接预览的 Word 文档。</summary>
 static class RestrictedHtmlDocumentRenderer
 {
-    const string HeadingMarker = "YIBIAOHEADING";
-    const string TableCaptionMarker = "YIBIAOTABLECAPTION:";
-    const string FigureCaptionMarker = "YIBIAOFIGURECAPTION:";
-    const string UnorderedListMarker = "YIBIAOLISTU:";
-    const string OrderedListMarker = "YIBIAOLISTO:";
+    const string HeadingMarker = "MILOBIDHEADING";
+    const string TableCaptionMarker = "MILOBIDTABLECAPTION:";
+    const string FigureCaptionMarker = "MILOBIDFIGURECAPTION:";
+    const string UnorderedListMarker = "MILOBIDLISTU:";
+    const string OrderedListMarker = "MILOBIDLISTO:";
 
     static readonly IReadOnlyDictionary<string, (double Width, double Height)> PaperSizes =
         new Dictionary<string, (double Width, double Height)>(StringComparer.OrdinalIgnoreCase)
@@ -104,11 +104,12 @@ static class RestrictedHtmlDocumentRenderer
         ChromeAssets? chrome = null,
         bool wholeDocument = false,
         IReadOnlyDictionary<string, string>? assetTypes = null,
-        BusinessTemplateSource? businessTemplate = null)
+        BusinessTemplateSource? businessTemplate = null,
+        FeasibilityReportMatter? feasibility = null)
     {
         chrome ??= ChromeAssets.Empty;
         var assets = new FigureAssets(assetTypes);
-        if (wholeDocument) return RenderWholeDocument(assetRoot, outputPath, html, exportFormat, chrome, assets, businessTemplate);
+        if (wholeDocument) return RenderWholeDocument(assetRoot, outputPath, html, exportFormat, chrome, assets, businessTemplate, feasibility);
         var format = new FormatReader(exportFormat);
         var prepared = PrepareHtml(html, format);
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
@@ -134,14 +135,18 @@ static class RestrictedHtmlDocumentRenderer
     /// 在同一 Word 包内转换各样式范围，共享图片关系；仅在页面范围切换时分节。
     /// 商务模版章节以空的 business 范围标记，按模版原样并入，单独成页面组并使用模版的页面设置。
     /// </summary>
-    static RenderResult RenderWholeDocument(string assetRoot, string outputPath, string html, JsonElement exportFormat, ChromeAssets chrome, FigureAssets assets, BusinessTemplateSource? businessTemplate)
+    static RenderResult RenderWholeDocument(string assetRoot, string outputPath, string html, JsonElement exportFormat, ChromeAssets chrome, FigureAssets assets, BusinessTemplateSource? businessTemplate, FeasibilityReportMatter? feasibility)
     {
         var format = new FormatReader(exportFormat);
         // 纸张、方向、双栏、页边距、一级标题另起页和各级标题样式（首行缩进除外）始终全文生效，样式范围外的段落也按这些设置排版。
         var basicPage = new Dictionary<string, JsonElement>();
-        foreach (var name in new[] { "paper_size", "orientation", "two_column", "margin_top_cm", "margin_bottom_cm", "margin_left_cm", "margin_right_cm" })
+        var page = format.Section("page");
+        if (page.ValueKind == JsonValueKind.Object)
         {
-            if (format.Section("page").TryGetProperty(name, out var value)) basicPage[name] = value;
+            foreach (var name in new[] { "paper_size", "orientation", "two_column", "margin_top_cm", "margin_bottom_cm", "margin_left_cm", "margin_right_cm" })
+            {
+                if (page.TryGetProperty(name, out var value)) basicPage[name] = value;
+            }
         }
         var level1PageBreak = format.Bool(format.Root, "heading_level1_page_break_before", false);
         var basicHeadings = format.Root.TryGetProperty("headings", out var headingList) && headingList.ValueKind == JsonValueKind.Array
@@ -164,6 +169,7 @@ static class RestrictedHtmlDocumentRenderer
         var blockCount = 0;
         var index = 0;
         TocState? toc = null;
+        var hasTemplatePage = false;
         var anchorId = PageReferenceBuilder.FirstBookmarkId;
         string NextAnchorId() => (anchorId++).ToString(CultureInfo.InvariantCulture);
         while (index < ranges.Count)
@@ -176,8 +182,10 @@ static class RestrictedHtmlDocumentRenderer
                     .Any(item => item.GetAttribute("data-yb-export-template") == "true")
                 : pageKind == "true";
             var pageFormat = pageTemplate ? format : basic;
-            // 首页不同为封面预留；整本导出尚未接入封面，暂不应用该设置。
-            var section = CreateSectionProperties(mainPart, pageFormat, pageTemplate ? chrome : ChromeAssets.Empty, firstPageDifferent: false);
+            // 首页不同属于第一个套用排版模版的页面组。AI 样式范围前面的商务页和目录不占用它。
+            var firstPageDifferent = pageTemplate && !hasTemplatePage && format.Bool(page, "first_page_different", false);
+            hasTemplatePage |= pageTemplate;
+            var section = CreateSectionProperties(mainPart, pageFormat, pageTemplate ? chrome : ChromeAssets.Empty, firstPageDifferent);
             if (businessPage)
             {
                 (merger ?? throw new InvalidOperationException("整本导出缺少商务模版")).ApplyPageSettings(section, pageTemplate && chrome.HasLayout);
@@ -233,7 +241,7 @@ static class RestrictedHtmlDocumentRenderer
                 var rangeFormat = range.GetAttribute("data-yb-export-template") == "true" ? format : basic;
                 WordStructure.ClearContent(body);
                 body.AppendChild(section.CloneNode(true));
-                var prepared = PrepareHtml(range.InnerHtml, rangeFormat, outlineOnly: true);
+                var prepared = PrepareHtml(range.InnerHtml, rangeFormat, outlineOnly: true, feasibility: feasibility is not null);
                 blockCount += RestrictedHtmlWordInserter.InsertIntoContent(assetRoot, mainPart, body,
                     rangeFormat.Number(rangeFormat.Section("image"), "max_width_percent", 90), prepared.Document, assets, cacheAssets: true);
                 ApplyLayoutBookmarks(body, result.Concat(pageElements).SelectMany(item => item.Descendants<Wp.BookmarkStart>()).Count());
@@ -251,6 +259,16 @@ static class RestrictedHtmlDocumentRenderer
                 }
             }
             while (index < ranges.Count && (ranges[index].GetAttribute("data-yb-export-page-template") ?? "false") == pageKind);
+
+            if (feasibility is not null && result.Count == 0)
+            {
+                if ((feasibility.IncludeCover || feasibility.IncludePreparationNotes) && pageElements.FirstOrDefault() is Wp.Paragraph firstParagraph)
+                {
+                    EnsureParagraphProperties(firstParagraph).PageBreakBefore = new Wp.PageBreakBefore();
+                }
+                pageElements.InsertRange(0, feasibility.FrontMatter());
+            }
+            if (feasibility?.IncludeAppendixTables == true && index == ranges.Count) pageElements.AddRange(feasibility.Appendix());
 
             WordStructure.ClearContent(body);
             body.Append(pageElements);
@@ -384,14 +402,14 @@ static class RestrictedHtmlDocumentRenderer
 
     static void ApplyLayoutBookmarks(Wp.Body body, int bookmarkId)
     {
-        const string prefix = "YIBIAOLAYOUT:yb_layout_";
+        const string prefix = "MILOBIDLAYOUT:yb_layout_";
         foreach (var marker in body.Elements<Wp.Paragraph>().Where(p => p.InnerText.StartsWith(prefix, StringComparison.Ordinal)).ToList())
         {
             var next = marker.NextSibling();
             var target = next as Wp.Paragraph ?? next?.Descendants<Wp.Paragraph>().FirstOrDefault();
             if (target is null) throw new InvalidOperationException("格式自检书签缺少对应正文块");
             var id = (bookmarkId++).ToString(CultureInfo.InvariantCulture);
-            var start = new Wp.BookmarkStart { Id = id, Name = marker.InnerText["YIBIAOLAYOUT:".Length..] };
+            var start = new Wp.BookmarkStart { Id = id, Name = marker.InnerText["MILOBIDLAYOUT:".Length..] };
             if (target.ParagraphProperties is { } properties) target.InsertAfter(start, properties);
             else target.PrependChild(start);
             target.InsertAfter(new Wp.BookmarkEnd { Id = id }, start);
@@ -434,7 +452,7 @@ static class RestrictedHtmlDocumentRenderer
             var clone = (Wp.AbstractNum)source.CloneNode(true);
             clone.AbstractNumberId = nextAbstract++;
             // HtmlToOpenXml 用名称索引内置列表；副本不能继续占用 disc/decimal 名称。
-            clone.AbstractNumDefinitionName = new Wp.AbstractNumDefinitionName { Val = $"yibiao-range-{clone.AbstractNumberId}" };
+            clone.AbstractNumDefinitionName = new Wp.AbstractNumDefinitionName { Val = $"milobid-range-{clone.AbstractNumberId}" };
             numbering.InsertBefore(clone, numbering.Elements<Wp.NumberingInstance>().First());
             var number = (Wp.NumberingInstance)instance.CloneNode(true);
             number.NumberID = nextNumber++;
@@ -480,7 +498,7 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     /// <summary>给标题、列表和图表标题加入临时标记，供 Word 后处理精确识别。</summary>
-    static PreparedHtml PrepareHtml(string html, FormatReader format, bool outlineOnly = false)
+    static PreparedHtml PrepareHtml(string html, FormatReader format, bool outlineOnly = false, bool feasibility = false)
     {
         var document = ParseHtml(html);
         var counters = new int[6];
@@ -506,7 +524,7 @@ static class RestrictedHtmlDocumentRenderer
             item.InsertBefore(document.CreateTextNode(marker), item.FirstChild);
         }
 
-        var tables = document.QuerySelectorAll("table").Select(ReadTableSpec).ToList();
+        var tables = document.QuerySelectorAll("table").Select(table => ReadTableSpec(table, feasibility)).ToList();
         foreach (var table in document.QuerySelectorAll("table").ToList())
         {
             var caption = table.Children.FirstOrDefault(item => item.LocalName == "caption");
@@ -526,8 +544,17 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     /// <summary>记录每张源表格的行列角色，转换后据此设置单元格样式。</summary>
-    static TableSpec ReadTableSpec(IElement table)
+    static TableSpec ReadTableSpec(IElement table, bool feasibility)
     {
+        ImageGuidanceSpec? guidance = null;
+        if (feasibility && table.GetAttribute("data-yb-feasibility-image-guidance") == "true"
+            && table.QuerySelectorAll("tr").Length == 1
+            && table.QuerySelectorAll("td").Length == 1
+            && table.QuerySelector("td")?.Children is { Length: 2 } paragraphs
+            && paragraphs.All(paragraph => paragraph.LocalName == "p"))
+        {
+            guidance = new ImageGuidanceSpec(paragraphs[0].TextContent, paragraphs[1].TextContent);
+        }
         var rows = new List<(IElement Row, bool IsHeaderRow)>();
         foreach (var child in table.Children)
         {
@@ -544,7 +571,7 @@ static class RestrictedHtmlDocumentRenderer
             new TableRowSpec(source.IsHeaderRow, source.Row.Children
                 .Where(item => item.LocalName is "th" or "td")
                 .Select(cell => ResolveCellRole(cell, source.IsHeaderRow))
-                .ToList())).ToList());
+                .ToList())).ToList(), guidance);
     }
 
     static CellRole ResolveCellRole(IElement cell, bool isHeaderRow)
@@ -1151,10 +1178,10 @@ static class RestrictedHtmlDocumentRenderer
             if (paragraph.Ancestors<Wp.TableCell>().Any()) continue;
             ApplyParagraph(paragraph, format);
         }
-        ApplyTables(content, format, tableSpecs);
+        var imageGuidance = ApplyTables(content, format, tableSpecs);
         ApplyNumbering(mainPart, format, rangeOnly ? IsolateNumbering(mainPart, content) : null);
         // 页框和一级标题通栏沿用现有互斥规则；整本导出的分栏在页面范围合并后应用。
-        if (ChapterFrameEnabled(format)) ApplyChapterFrames(content, format, tableCaptions);
+        if (ChapterFrameEnabled(format)) ApplyChapterFrames(content, format, tableCaptions, imageGuidance);
         else if (!rangeOnly) ApplyTwoColumnHeadingSections(mainPart, content, format);
         if (!rangeOnly) RemoveLeadingPageBreak(content);
         mainPart.Document.Save();
@@ -1289,16 +1316,26 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     /// <summary>按源 HTML 的表格顺序设置边框、宽度、内边距和单元格角色。</summary>
-    static void ApplyTables(
+    static HashSet<Wp.Table> ApplyTables(
         Wp.Body content,
         FormatReader format,
         IReadOnlyList<TableSpec> tableSpecs)
     {
         var tables = content.Descendants<Wp.Table>().ToList();
+        var imageGuidance = new HashSet<Wp.Table>();
         for (var tableIndex = 0; tableIndex < tables.Count; tableIndex += 1)
         {
             var table = tables[tableIndex];
             var spec = tableIndex < tableSpecs.Count ? tableSpecs[tableIndex] : null;
+            if (spec?.Guidance is { } guidance)
+            {
+                var box = FeasibilityReportMatter.ImageGuidance(guidance.Title, guidance.Description, ContentWidthTwips(format));
+                table.InsertBeforeSelf(box);
+                table.InsertBeforeSelf(FeasibilityReportMatter.ImageGuidanceSpacer());
+                WordStructure.Remove(table);
+                imageGuidance.Add(box);
+                continue;
+            }
             ApplyTableProperties(table, format);
             var rows = table.Elements<Wp.TableRow>().ToList();
             for (var rowIndex = 0; rowIndex < rows.Count; rowIndex += 1)
@@ -1326,6 +1363,7 @@ static class RestrictedHtmlDocumentRenderer
                 }
             }
         }
+        return imageGuidance;
     }
 
     /// <summary>覆盖 HTML 转换器的默认表格轮廓，使用模板配置。</summary>
@@ -1595,7 +1633,7 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     /// <summary>建立一个带指定字体属性的普通文本运行。</summary>
-    static Wp.Run CreateRun(
+    internal static Wp.Run CreateRun(
         string text,
         string font,
         int halfPoints,
@@ -1757,7 +1795,7 @@ static class RestrictedHtmlDocumentRenderer
     const uint ChapterFrameLineSpacePt = 1;
 
     /// <summary>标题保留在正文顶层；标题、分节或样式范围之间的内容共用一张平面表格。</summary>
-    static void ApplyChapterFrames(Wp.Body content, FormatReader format, HashSet<Wp.Paragraph> tableCaptions)
+    static void ApplyChapterFrames(Wp.Body content, FormatReader format, HashSet<Wp.Paragraph> tableCaptions, HashSet<Wp.Table> imageGuidance)
     {
         var border = format.Section("heading_border");
         var color = Color(format.Text(border, "border_color", "#cfd8ee"), "CFD8EE");
@@ -1798,7 +1836,8 @@ static class RestrictedHtmlDocumentRenderer
                     bottomLineSpacePt: headingBottomBorderSpacePt);
                 if (!includeHeadings) WordStructure.RemoveChildren<Wp.ParagraphBorders>(paragraph.ParagraphProperties!);
             }
-            else if (element is Wp.Paragraph { ParagraphProperties.SectionProperties: not null }
+            else if ((element is Wp.Table table && imageGuidance.Contains(table))
+                || element is Wp.Paragraph { ParagraphProperties.SectionProperties: not null }
                 || element is not (Wp.Paragraph or Wp.Table)) FlushContent();
             else pending.Add(element);
         }
@@ -2330,7 +2369,8 @@ static class RestrictedHtmlDocumentRenderer
     }
 
     sealed record PreparedHtml(IDocument Document, IReadOnlyList<TableSpec> Tables);
-    sealed record TableSpec(IReadOnlyList<TableRowSpec> Rows);
+    sealed record TableSpec(IReadOnlyList<TableRowSpec> Rows, ImageGuidanceSpec? Guidance);
+    sealed record ImageGuidanceSpec(string Title, string Description);
     sealed record TableRowSpec(bool IsHeaderRow, IReadOnlyList<CellRole> Cells);
     enum CellRole { Header, FirstColumn, Body }
 

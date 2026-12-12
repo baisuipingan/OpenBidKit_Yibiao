@@ -7,7 +7,7 @@
  * 与 C# 侧 RestrictedHtmlWordInserter/RestrictedHtmlDocumentRenderer 的几何保持一致：
  * 图片按内容宽定宽、按纵横比推高，改一处就要改两处。
  */
-import { resolveChromeLayout } from '../../../electron/shared/chrome/index.mjs';
+import { resolveChromeLayout } from '../../../shared/chrome/index.mjs';
 import type { ExportFormatConfig, PageSetupConfig } from '../types/exportFormat';
 import { SIZE_TO_PT } from '../types/exportFormat';
 

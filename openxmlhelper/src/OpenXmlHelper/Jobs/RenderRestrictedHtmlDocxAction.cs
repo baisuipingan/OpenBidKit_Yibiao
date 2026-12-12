@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 sealed class RenderRestrictedHtmlDocxRequest
 {
@@ -33,6 +33,9 @@ sealed class RenderRestrictedHtmlDocxRequest
     [JsonPropertyName("business_template")]
     public BusinessTemplateRequest? BusinessTemplate { get; set; }
 
+    [JsonPropertyName("feasibility_report")]
+    public FeasibilityReportMatter? FeasibilityReport { get; set; }
+
     /// <summary>整本导出有目录时另存只含目录页的小文档，供 Main 复测目录页数。</summary>
     [JsonPropertyName("toc_measure")]
     public bool TocMeasure { get; set; }
@@ -43,6 +46,10 @@ sealed class BusinessTemplateRequest
 {
     public string Input { get; set; } = "";
     public List<TemplateChapterRange> Chapters { get; set; } = [];
+    [JsonPropertyName("signature_field_ids")]
+    public List<string> SignatureFieldIds { get; set; } = [];
+    [JsonPropertyName("idle_list_field_ids")]
+    public List<string> IdleListFieldIds { get; set; } = [];
 }
 
 /// <summary>把受限 HTML 按导出模板配置生成一份新的 Word 文档。</summary>
@@ -104,7 +111,10 @@ static class RenderRestrictedHtmlDocxAction
                 chrome,
                 request.WholeDocument,
                 request.AssetTypes,
-                businessTemplatePath is null ? null : new BusinessTemplateSource(businessTemplatePath, request.BusinessTemplate!.Chapters));
+                businessTemplatePath is null ? null : new BusinessTemplateSource(
+                    businessTemplatePath, request.BusinessTemplate!.Chapters,
+                    request.BusinessTemplate.SignatureFieldIds, request.BusinessTemplate.IdleListFieldIds),
+                request.FeasibilityReport);
             var result = JobResult.Success(Name, outputName, rendered.BlockCount);
             result.ParagraphRoles = rendered.ParagraphRoles;
             result.ImageWarnings = rendered.ImageWarnings;

@@ -1,12 +1,12 @@
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Rules;
-using static Yibiao.OpenXmlHelper.BlindCheck.Fix.PropertyWriter;
-using HeadingNumber = Yibiao.OpenXmlHelper.BlindCheck.Rules.StructureRules.HeadingNumber;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Rules;
+using static MiloBid.OpenXmlHelper.BlindCheck.Fix.PropertyWriter;
+using HeadingNumber = MiloBid.OpenXmlHelper.BlindCheck.Rules.StructureRules.HeadingNumber;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 /// <summary>
 /// 标题序号改为阿拉伯数字分级编号（招标文件要求时）。只改有把握的三种情况，其余记一条说明留给人工：

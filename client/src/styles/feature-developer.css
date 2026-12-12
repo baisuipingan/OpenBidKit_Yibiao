@@ -160,7 +160,7 @@
 
 .developer-multimodal-prompt textarea:focus {
   background: var(--yb-surface);
-  border-color: rgba(33, 116, 253, 0.5);
+  border-color: rgba(79, 70, 229, 0.5);
   box-shadow: var(--yb-focus-ring);
 }
 
@@ -280,32 +280,23 @@
   font-size: 13px;
 }
 
-.developer-expansion-replace-field select,
 .developer-expansion-replace-field textarea {
   width: 100%;
   min-width: 0;
   color: var(--yb-text);
-  background: #ffffff;
-  border: 1px solid var(--yb-border-soft);
-  border-radius: var(--yb-radius-lg);
+  background-color: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius);
   outline: none;
-}
-
-.developer-expansion-replace-field select {
-  height: 42px;
-  padding: 0 12px;
-}
-
-.developer-expansion-replace-field textarea {
   resize: vertical;
   min-height: 150px;
-  padding: 12px 14px;
+  padding: 10px 12px;
   line-height: 1.7;
 }
 
-.developer-expansion-replace-field select:focus,
 .developer-expansion-replace-field textarea:focus {
-  border-color: rgba(33, 116, 253, 0.5);
+  background-color: var(--yb-control-bg-focus);
+  border-color: var(--yb-control-border-focus);
   box-shadow: var(--yb-focus-ring);
 }
 
@@ -446,7 +437,7 @@
   color: #ffffff;
   background: linear-gradient(150deg, var(--yb-primary-deep), var(--yb-violet));
   border-radius: var(--yb-radius-xl);
-  box-shadow: 0 24px 54px rgba(33, 116, 253, 0.22);
+  box-shadow: 0 24px 54px rgba(79, 70, 229, 0.22);
 }
 
 .developer-secondary-accent-card span,
@@ -831,12 +822,12 @@ body.agent-monitor-root #root {
 }
 
 .agent-monitor-task-list button:hover {
-  background: rgba(33, 116, 253, 0.04);
+  background: rgba(79, 70, 229, 0.04);
 }
 
 .agent-monitor-task-list button.is-active {
-  background: rgba(33, 116, 253, 0.09);
-  border-color: rgba(33, 116, 253, 0.16);
+  background: rgba(79, 70, 229, 0.09);
+  border-color: rgba(79, 70, 229, 0.16);
 }
 
 .agent-monitor-task-dot {
@@ -848,7 +839,7 @@ body.agent-monitor-root #root {
 
 .agent-monitor-task-dot.is-running {
   background: var(--yb-primary);
-  box-shadow: 0 0 0 3px rgba(33, 116, 253, 0.1);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1);
 }
 
 .agent-monitor-task-dot.is-success {
@@ -884,8 +875,8 @@ body.agent-monitor-root #root {
   font-weight: 650;
   line-height: 1.5;
   vertical-align: middle;
-  background: rgba(33, 116, 253, 0.09);
-  border: 1px solid rgba(33, 116, 253, 0.16);
+  background: rgba(79, 70, 229, 0.09);
+  border: 1px solid rgba(79, 70, 229, 0.16);
   border-radius: var(--yb-radius-pill);
 }
 
@@ -1474,14 +1465,14 @@ body.agent-monitor-root #root {
   color: var(--yb-text-muted);
 }
 
-.developer-layout-budget-field select,
 .developer-layout-budget-field input {
-  padding: 6px 8px;
-  background: var(--yb-bg);
-  border: 1px solid var(--yb-border-soft);
-  border-radius: var(--yb-radius-md);
+  min-height: var(--yb-control-height-sm);
+  padding: 5px 10px;
+  background-color: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius-sm);
   color: var(--yb-text);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .developer-layout-budget-checks {
@@ -1564,4 +1555,199 @@ body.agent-monitor-root #root {
 
 .developer-layout-budget-page strong.is-danger {
   color: var(--yb-danger);
+}
+
+.web-agent-monitor {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: clamp(16px, 4vw, 48px);
+}
+
+.web-agent-monitor-content {
+  display: grid;
+  gap: 16px;
+  max-width: 960px;
+  margin-inline: auto;
+}
+
+.web-agent-monitor-header,
+.web-agent-monitor-runtime,
+.web-agent-monitor-active li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.web-agent-monitor-header {
+  margin-bottom: 8px;
+}
+
+.web-agent-monitor-header h1 {
+  margin: 0;
+  font-size: clamp(21px, 4vw, 28px);
+}
+
+.web-agent-monitor-runtime,
+.web-agent-monitor-section {
+  padding: 20px;
+}
+
+.web-agent-monitor h2 {
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.web-agent-monitor-runtime p,
+.web-agent-monitor-feedback {
+  color: var(--yb-text-soft);
+  margin: 8px 0 0;
+}
+
+.web-agent-monitor-runtime-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--yb-text-soft);
+  font-size: 13px;
+}
+
+.web-agent-monitor-status,
+.web-agent-monitor-count {
+  display: inline-block;
+  padding: 2px 9px;
+  background: var(--yb-border-soft);
+  color: var(--yb-text-soft);
+  border-radius: var(--yb-radius-pill);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.web-agent-monitor-status.is-idle,
+.web-agent-monitor-status.is-success {
+  background: var(--yb-success-soft);
+  color: var(--yb-success-deep);
+}
+
+.web-agent-monitor-status.is-running {
+  background: var(--yb-border-soft);
+  color: var(--yb-primary-deep);
+}
+
+.web-agent-monitor-status.is-unhealthy,
+.web-agent-monitor-status.is-error {
+  background: var(--yb-danger-soft);
+  color: var(--yb-danger-deep);
+}
+
+.web-agent-monitor-active {
+  padding: 0;
+  margin: 12px 0 0;
+  list-style: none;
+}
+
+.web-agent-monitor-active li {
+  padding: 10px 0;
+  border-top: 1px solid var(--yb-border);
+}
+
+.web-agent-monitor-active li > span {
+  color: var(--yb-text-soft);
+}
+
+.web-agent-monitor-table {
+  overflow-x: auto;
+  margin-top: 12px;
+}
+
+.web-agent-monitor-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.web-agent-monitor-table th,
+.web-agent-monitor-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--yb-border);
+}
+
+.web-agent-monitor-table th {
+  color: var(--yb-text-soft);
+  font-size: 13px;
+}
+
+.web-agent-monitor-table td time {
+  white-space: nowrap;
+}
+
+.web-agent-monitor-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.web-agent-monitor-task-dialog.app-dialog-card {
+  width: min(900px, calc(100vw - 32px));
+  max-height: min(85dvh, 850px);
+}
+
+.web-agent-monitor-task-details {
+  display: grid;
+  gap: 18px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.web-agent-monitor-task-details h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.web-agent-monitor-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 22px;
+  margin: 0;
+}
+
+.web-agent-monitor-task-meta dt {
+  color: var(--yb-text-soft);
+  font-size: 13px;
+}
+
+.web-agent-monitor-task-meta dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.web-agent-monitor-task-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--yb-danger, #b42318);
+  background: color-mix(in srgb, var(--yb-danger, #b42318) 8%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.web-agent-monitor-download-error {
+  margin: 10px 0 0;
+  color: var(--yb-danger);
+}
+
+.web-agent-monitor-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 4px 6px;
+  color: var(--yb-primary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.web-agent-monitor-download:disabled {
+  cursor: wait;
+  opacity: 0.65;
 }

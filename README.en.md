@@ -1,22 +1,34 @@
-# Bid Workbench
+# MiloBid — AI Bid Production Platform
 
-Bid Workbench is a native, single-user web workspace for tender proposals. The browser handles interaction. Go handles file parsing, background jobs, and export. PostgreSQL stores project state, and the server filesystem stores uploads, sessions, and exported files. C# OpenXmlHelper produces Word documents.
+MiloBid is a native web AI bid production workspace built for teams and bid engineers, supporting collaboration between administrators and workspace members. The browser handles project management, guided bid authoring, interactive engineering charts, AI mock evaluation, and delivery review. The Go backend manages document parsing, multi-model preset routing, long-running Agent jobs, and export pipelines. PostgreSQL stores project, multi-document, and task state; server local storage holds uploads, sessions, and export artifacts; C# OpenXmlHelper and Chromium render sidecars produce editable Word (DOCX) files and paginated A4 PDF previews.
 
 [简体中文](README.md)
 
-## Using the workbench
+## Core Capabilities
 
-Sign in at the deployment's HTTPS address using a workbench account. Configure your text and image models in Settings, then upload a tender document. The workbench supports lot selection, outlining, technical chapters, commercial templates, credential attachments, job recovery, AI revisions, Word downloads, and paginated PDF previews. It also includes feasibility reports, knowledge and template libraries, document checks, and batch Word conversion.
+- **Projects and bid documents.** Create projects from the Projects (工程项目) workspace. A new workspace starts empty. Each project supports multiple bid documents and schemes, along with cloning, status tracking, and primary-bid selection (`technical_plan`, `business_response`, `special_scheme`, `feasibility_report`, `clarification`, `custom_text`).
+- **Shared tender preparation.** Upload the main tender document, review and confirm the scoring criteria and disqualification rules, then confirm the engineering facts for the selected lot. Projects reopen at the current stage. Uploading an addendum prompts a review and preserves existing outlines and drafts.
+- **Guided bid authoring.** A confirmed foundation unlocks outline generation. Each document keeps its own drafting assumptions and commitments.
+  1. **Rubric-driven outlining and layout preview.** Review scoring coverage, add AI-assisted subchapters, preview open or blind bid layouts, and revise the outline.
+  2. **Content authoring and engineering charts.** Write and validate long bids in batches, resume paused work, revise individual sections, and trim to a page budget.
+  3. **Quality review and delivery.** Resolve consistency issues, fill business templates and credential attachments, download DOCX, preview or print paginated PDFs, and deliver finished bids by email.
+- **Multimodal Drawing & BOQ Parsing**: Local parsing by default, enhanced with multimodal engineering extraction for `.png/.jpg/.webp` drawings/scans and structured technical summaries for multi-sheet Excel bills of quantities; MinerU Advanced parsing can be enabled as needed.
+- **Editable Engineering Charts**: Built-in construction schedule editor (CPM critical path, Gantt & double-code network diagrams) and site layout workbench (basemap upload, draggable construction primitives, auto legend/north arrow), rendered in high resolution (automatic grayscale for blind bids) and embedded into exported Word documents.
+- **AI Mock Evaluation & Multi-Variant Comparison**: Scores real bid drafts item-by-item against tender rubrics with deduction reasons, one-click section fixes, and side-by-side comparison across candidate schemes.
+- **Supporting Modules & Compliance Checks**: Feasibility report authoring (Beta), layout template center, document knowledge base, enterprise credential library, duplicate check, rejection-item check, and blind-bid compliance check & auto-repair.
+- **Model Presets & Commercial Operations**: Administrators configure workspace default models, up to 20 encrypted text model presets, and image models in Settings, alongside credit ledgers, preview-limit export unlocking, engineer assistance tickets, and SMTP delivery.
 
-Local parsing is the default. MinerU Advanced can be configured when needed.
+## Repository Layout
 
-## Deployment and releases
+- `client/`: React 19 + TypeScript + Vite web frontend and shared pure modules (`client/shared/`).
+- `milobid-web/`: Go backend API, PostgreSQL migrations (`00001..00038`), Pi Agent / Chromium Render sidecars, and Docker deployment configs.
+- `openxmlhelper/`: C# .NET OpenXmlHelper Word engine.
+- `docs/`: UI Design System and MiloBid v2 architecture & design specs.
 
-The deployment administrator builds and updates the web frontend, Go API, and supporting services on the server. Refresh the browser to load a published version. Settings → About provides the installed version, release notes, and corresponding source.
+## Documentation
 
-- [Web deployment](web/yibiao-web/deploy/README.web.md)
-- [Feature matrix and acceptance](docs/web-migration-plan.md)
-
-## License and attribution
-
-This project is based on OpenBidKit and is licensed under the GNU Affero General Public License v3.0. Original author attribution and copyright are in [NOTICE](NOTICE). The full license is in [LICENSE](LICENSE).
+- [Development handoff & local setup](开发交接.md)
+- [Engineering guidelines (`AGENTS.md`)](AGENTS.md)
+- [MiloBid UI Design System](docs/UI_DESIGN_SYSTEM.md)
+- [MiloBid v2 Architecture & Specs](docs/milobid-v2/README.md)
+- [Production deployment guide](milobid-web/deploy/README.web.md)

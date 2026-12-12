@@ -1,11 +1,11 @@
 /// <reference types="vite/client" />
 
-import type { YibiaoBridge } from './shared/types';
+import type { MiloBidBridge } from './shared/types';
 
 declare global {
   interface Window {
-    yibiao: YibiaoBridge;
-    yibiaoClient?: {
+    milobid: MiloBidBridge;
+    milobidClient?: {
       appName: string;
       platform: string;
     };

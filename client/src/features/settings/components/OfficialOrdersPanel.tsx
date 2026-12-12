@@ -30,6 +30,7 @@ function OrdersList({ account }: { account: OfficialAccountState }) {
   const [detail, setDetail] = useState<OfficialRechargeOrder | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [confirmClosing, setConfirmClosing] = useState(false);
   const [resuming, setResuming] = useState<string | null>(null);
   const [paymentOrder, setPaymentOrder] = useState<OfficialRechargeOrder | null>(null);
   const detailRequest = useRef(0);
@@ -48,7 +49,7 @@ function OrdersList({ account }: { account: OfficialAccountState }) {
     let disposed = false;
     setStatus('loading');
     setData(null);
-    void window.yibiao.officialAccount.getRechargeOrders({ current: page, sourceAccountId: source || undefined }).then((result) => {
+    void window.milobid.officialAccount.getRechargeOrders({ current: page, sourceAccountId: source || undefined }).then((result) => {
       if (disposed) return;
       // 刷新后数据减少时，重新查询最后一页。
       const lastPage = Math.max(1, Math.ceil(result.total / result.size));
@@ -64,7 +65,7 @@ function OrdersList({ account }: { account: OfficialAccountState }) {
   }, [page, source, attempt, showToast]);
 
   // 当前页已有的订单就地更新；只有本机刚创建的订单在查看当前账户第一页时插到最前，其余不在本页的通知忽略。加载中的事件来自本次查询本身，忽略。
-  useEffect(() => window.yibiao.officialAccount.onRechargeOrderChanged((order, created) => {
+  useEffect(() => window.milobid.officialAccount.onRechargeOrderChanged((order, created) => {
     setDetail((current) => current?.orderNo === order.orderNo ? order : current);
     const { data: current, ready, latest } = view.current;
     if (!current || !ready) return;
@@ -79,10 +80,11 @@ function OrdersList({ account }: { account: OfficialAccountState }) {
   const openDetail = async (order: OfficialRechargeOrder, trigger: HTMLButtonElement) => {
     const request = ++detailRequest.current;
     detailTrigger.current = trigger;
+    setConfirmClosing(false);
     setDetail(order);
     setDetailLoading(true);
     try {
-      const latest = await window.yibiao.officialAccount.getRechargeOrder(order.orderNo);
+      const latest = await window.milobid.officialAccount.getRechargeOrder(order.orderNo);
       if (request === detailRequest.current) setDetail(latest);
     } catch (error) {
       if (request === detailRequest.current) showToast(error instanceof Error ? error.message : '订单详情加载失败', 'error');
@@ -95,6 +97,7 @@ function OrdersList({ account }: { account: OfficialAccountState }) {
   const closeDetail = () => {
     detailRequest.current++;
     setDetail(null);
+    setConfirmClosing(false);
     setPaymentOrder(null);
     requestAnimationFrame(() => detailTrigger.current?.focus());
   };
@@ -106,7 +109,7 @@ function OrdersList({ account }: { account: OfficialAccountState }) {
     if (trigger) detailTrigger.current = trigger;
     setResuming(order.orderNo);
     try {
-      const latest = await window.yibiao.officialAccount.getRechargeOrder(order.orderNo);
+      const latest = await window.milobid.officialAccount.getRechargeOrder(order.orderNo);
       if (request !== detailRequest.current) return;
       setDetail((current) => current?.orderNo === latest.orderNo ? latest : current);
       if (latest.status !== 'WAITING') showToast(paymentLabels[latest.status], 'info');
@@ -122,12 +125,17 @@ function OrdersList({ account }: { account: OfficialAccountState }) {
   // 明确关单操作，拒绝时由 Main 重查状态，页面保留订单详情。
   const closeOrder = async () => {
     if (!detail || closing) return;
+    if (window.milobid.platform === 'web' && !confirmClosing) {
+      setConfirmClosing(true);
+      return;
+    }
     const request = detailRequest.current;
     setClosing(true);
     try {
-      const latest = await window.yibiao.officialAccount.closeRechargeOrder(detail.orderNo);
+      const latest = await window.milobid.officialAccount.closeRechargeOrder(detail.orderNo);
       if (request !== detailRequest.current) return;
       setDetail(latest);
+      setConfirmClosing(false);
       showToast(latest.status === 'CLOSED' ? '订单已关闭' : paymentLabels[latest.status], 'success');
     } catch (error) {
       if (request === detailRequest.current) showToast(error instanceof Error ? error.message : '关闭订单失败', 'error');
@@ -176,7 +184,7 @@ function OrdersList({ account }: { account: OfficialAccountState }) {
           <>
             <button type="button" className="secondary-action" disabled={closing || !!resuming} onClick={closeDetail}>关闭</button>
             {detail.status === 'WAITING' && <>
-              <button type="button" className="secondary-action" disabled={closing || !!resuming || detailLoading} onClick={() => { void closeOrder(); }}>{closing ? '正在关闭…' : '关闭订单'}</button>
+              <button type="button" className="secondary-action" disabled={closing || !!resuming || detailLoading} onClick={() => { void closeOrder(); }}>{closing ? '正在关闭…' : confirmClosing ? '确认关闭订单' : '关闭订单'}</button>
               <button type="button" className="primary-action" disabled={closing || !!resuming || detailLoading} onClick={() => { void resumePayment(detail); }}>{resuming ? '正在读取…' : '继续支付'}</button>
             </>}
           </>

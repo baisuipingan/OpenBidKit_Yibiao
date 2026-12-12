@@ -30,7 +30,7 @@ export function AiHttpErrorDialogProvider({ children }: { children: ReactNode })
   const htmlPayload = useMemo(() => isHtmlPayload(currentError), [currentError]);
 
   useEffect(() => {
-    const unsubscribe = window.yibiao?.ai?.onHttpError?.((event) => {
+    const unsubscribe = window.milobid?.ai?.onHttpError?.((event) => {
       setErrors((prev) => [...prev, { ...event, body: String(event.body || '') }]);
     });
 
@@ -76,7 +76,7 @@ export function AiHttpErrorDialogProvider({ children }: { children: ReactNode })
               {errors.length > 1 && <span>还有 {errors.length - 1} 个错误待查看</span>}
             </div>
             <div className="ai-http-error-preview">
-              {htmlPayload ? (
+              {htmlPayload && window.milobid?.platform !== 'web' ? (
                 <iframe
                   title="AI 服务商原始错误页"
                   sandbox=""

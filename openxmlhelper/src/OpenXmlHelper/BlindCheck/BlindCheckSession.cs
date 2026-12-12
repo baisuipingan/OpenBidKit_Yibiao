@@ -1,11 +1,11 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Rules;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck;
+namespace MiloBid.OpenXmlHelper.BlindCheck;
 
 /// <summary>进度写在任务目录的 progress.json（先写临时文件再替换），Main 定时读取。</summary>
 sealed class ProgressWriter(string path)

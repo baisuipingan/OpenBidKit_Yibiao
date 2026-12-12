@@ -43,7 +43,7 @@ export default function OfficialRedeemAction({ account }: { account: OfficialAcc
     setBusy(true);
     setError('');
     try {
-      const result = await window.yibiao.officialAccount.redeemCode({ code: normalized });
+      const result = await window.milobid.officialAccount.redeemCode({ code: normalized });
       setCode('');
       close();
       showToast(`兑换成功，获得 ${result.redeemedPoint} 点`, 'success');

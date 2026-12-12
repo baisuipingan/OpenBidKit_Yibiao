@@ -1,8 +1,8 @@
 using System.Text;
 using System.Text.Json;
-using Yibiao.OpenXmlHelper.Jobs;
+using MiloBid.OpenXmlHelper.Jobs;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Review;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Review;
 
 /// <summary>导出标书结构：按段落编号逐行列出正文、页眉页脚、分节页码和图片，供 AI 复核阅读和定位。</summary>
 static class BlindCheckDumpAction

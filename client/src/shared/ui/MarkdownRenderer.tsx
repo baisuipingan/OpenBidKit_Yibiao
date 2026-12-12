@@ -27,8 +27,8 @@ function isExternalHttpUrl(value: string) {
 }
 
 function openExternal(url: string) {
-  if (window.yibiao?.openExternal) {
-    void window.yibiao.openExternal(url);
+  if (window.milobid?.openExternal) {
+    void window.milobid.openExternal(url);
     return;
   }
 

@@ -27,7 +27,19 @@ export interface ChatMessage {
   content: string | ChatContentPart[];
 }
 
+export interface ChatProviderOverride {
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  presetId?: string;
+  profileId?: string;
+  requestMode?: 'normal' | 'stream';
+  reasoningEffort?: string;
+}
+
 export interface ChatRequestOptions {
+  provider?: ChatProviderOverride;
+  temperature?: number;
   response_format?: { type: 'json_object' };
   timeout_ms?: number;
   timeout_message?: string;

@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>
 /// 匿名性检查：敏感词、自称、企业名称、联系方式、证件号、网址、占位符。

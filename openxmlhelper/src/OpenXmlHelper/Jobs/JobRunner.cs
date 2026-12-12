@@ -1,4 +1,4 @@
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>按任务目录执行一个 action，一次只跑一个任务。</summary>
 sealed class JobRunner
@@ -47,6 +47,7 @@ sealed class JobRunner
             ApplyTemplateFieldsAction.Name => ApplyTemplateFieldsAction.Execute(_workspace, jobId),
             FillTemplateFieldsAction.Name => FillTemplateFieldsAction.Execute(_workspace, jobId),
             AppendGeneratedChaptersAction.Name => AppendGeneratedChaptersAction.Execute(_workspace, jobId),
+            EditBusinessTemplateAction.Name => EditBusinessTemplateAction.Execute(_workspace, jobId),
             ReadTemplateLayoutAction.Name => ReadTemplateLayoutAction.Execute(_workspace, jobId),
             SliceTemplateChapterAction.Name => SliceTemplateChapterAction.Execute(_workspace, jobId),
             InsertBodyHtmlAction.Name => InsertBodyHtmlAction.Execute(_workspace, jobId),

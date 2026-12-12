@@ -1,11 +1,14 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { getProjectId, onWebEventReconnect, onWebProjectChange } from '../bridge/web';
+import { useCanManageWorkspace } from '../bridge/webSession';
 import type { AgentQuestion } from '../types';
 import AppSwitch from './AppSwitch';
 import MarkdownRenderer from './MarkdownRenderer';
 import { useToast } from './ToastProvider';
 
 interface AutoAnswerContextValue {
+  canSetEnabled: boolean;
   enabled: boolean;
   saving: boolean;
   setEnabled: (enabled: boolean) => Promise<void>;
@@ -22,41 +25,90 @@ export function useAutoAnswer() {
 
 // 全局承接 Agent 的待确认问题，并将用户回答返回 Main 进程。
 export function AgentQuestionDialogProvider({ children }: { children: ReactNode }) {
+  const canSetEnabled = useCanManageWorkspace();
   const [question, setQuestion] = useState<AgentQuestion | null>(null);
+  const [minimized, setMinimized] = useState(false);
   const [selectedOptionId, setSelectedOptionId] = useState('');
   const [customAnswer, setCustomAnswer] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [autoAnswerEnabled, setAutoAnswerEnabledState] = useState(false);
   const [autoAnswerSaving, setAutoAnswerSaving] = useState(false);
   const [countdownSeconds, setCountdownSeconds] = useState(0);
+  const syncSeqRef = useRef(0);
+  const questionRef = useRef<AgentQuestion | null>(null);
   const { showToast } = useToast();
 
-  useEffect(() => {
-    let active = true;
-    let receivedEvent = false;
-    const unsubscribe = window.yibiao.agent.onQuestion((nextQuestion) => {
-      receivedEvent = true;
-      if (active) setQuestion(nextQuestion);
-    });
-    void window.yibiao.agent.getPendingQuestion()
-      .then((pendingQuestion) => {
-        if (active && !receivedEvent) setQuestion(pendingQuestion);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-      unsubscribe();
-    };
+  questionRef.current = question;
+
+  const syncPendingQuestion = useCallback(async (): Promise<AgentQuestion | null | undefined> => {
+    const seq = ++syncSeqRef.current;
+    try {
+      const pendingQuestion = await window.milobid.agent.getPendingQuestion();
+      if (seq !== syncSeqRef.current) return undefined;
+      const currentProjectId = getProjectId();
+      if (pendingQuestion?.project_id && currentProjectId && pendingQuestion.project_id !== currentProjectId) {
+        setQuestion(null);
+        return null;
+      }
+      const next = pendingQuestion ?? null;
+      setQuestion(next);
+      return next;
+    } catch {
+      return undefined;
+    }
   }, []);
 
   useEffect(() => {
     let active = true;
+    const unsubscribe = window.milobid.agent.onQuestion((nextQuestion) => {
+      if (!active) return;
+      if (nextQuestion) {
+        const currentProjectId = getProjectId();
+        if (nextQuestion.project_id && currentProjectId && nextQuestion.project_id !== currentProjectId) {
+          return;
+        }
+        syncSeqRef.current += 1;
+        setQuestion(nextQuestion);
+        return;
+      }
+      syncSeqRef.current += 1;
+      setQuestion(null);
+      void syncPendingQuestion();
+    });
+    const unsubscribeReconnect = onWebEventReconnect(() => {
+      if (active) void syncPendingQuestion();
+    });
+    const unsubscribeProject = onWebProjectChange(() => {
+      if (!active) return;
+      syncSeqRef.current += 1;
+      setQuestion(null);
+      setMinimized(false);
+      void syncPendingQuestion();
+    });
+    const handleVisibilityChange = () => {
+      if (active && document.visibilityState === 'visible' && questionRef.current) {
+        void syncPendingQuestion();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    void syncPendingQuestion();
+    return () => {
+      active = false;
+      unsubscribe();
+      unsubscribeReconnect();
+      unsubscribeProject();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [syncPendingQuestion]);
+
+  useEffect(() => {
+    let active = true;
     let receivedEvent = false;
-    const unsubscribe = window.yibiao.autoConfirmation.onChanged((state) => {
+    const unsubscribe = window.milobid.autoConfirmation.onChanged((state) => {
       receivedEvent = true;
       if (active) setAutoAnswerEnabledState(state.enabled);
     });
-    void window.yibiao.autoConfirmation.getState()
+    void window.milobid.autoConfirmation.getState()
       .then((state) => {
         if (active && !receivedEvent) setAutoAnswerEnabledState(state.enabled);
       })
@@ -71,6 +123,7 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
     setSelectedOptionId('');
     setCustomAnswer('');
     setSubmitting(false);
+    setMinimized(false);
   }, [question?.question_id]);
 
   const recommendedOption = question?.options.find((option) => option.recommended && !option.custom);
@@ -97,10 +150,10 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
 
   // 两处开关共用 Main 侧配置，修改后立即持久化。
   const setAutoAnswerEnabled = async (enabled: boolean) => {
-    if (autoAnswerSaving) return;
+    if (!canSetEnabled || autoAnswerSaving) return;
     setAutoAnswerSaving(true);
     try {
-      const result = await window.yibiao.autoConfirmation.setEnabled(enabled);
+      const result = await window.milobid.autoConfirmation.setEnabled(enabled);
       setAutoAnswerEnabledState(result.enabled);
     } catch (error) {
       showToast(error instanceof Error ? error.message : '自动回答设置保存失败', 'error');
@@ -116,19 +169,34 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
     && (!selectedOption.custom || customAnswer.trim()),
   );
 
+  const dismissDialog = () => {
+    if (submitting) return;
+    setMinimized(true);
+    void syncPendingQuestion();
+  };
+
   const submitAnswer = async () => {
     if (!question || !selectedOption || !canSubmit || submitting) return;
     const questionId = question.question_id;
     setSubmitting(true);
     try {
-      await window.yibiao.agent.answerQuestion({
+      await window.milobid.agent.answerQuestion({
         question_id: questionId,
+        session_id: question.session_id,
         option_id: selectedOption.id,
         custom_answer: selectedOption.custom ? customAnswer.trim() : undefined,
       });
       setQuestion((current) => current?.question_id === questionId ? null : current);
+      setMinimized(false);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '提交回答失败，请重试', 'error');
+      const message = error instanceof Error ? error.message : '提交回答失败，请重试';
+      const latest = await syncPendingQuestion();
+      if (latest === null || (latest && latest.question_id !== questionId)) {
+        setMinimized(false);
+        showToast(`${message}，已更新为最新状态`, 'info');
+        return;
+      }
+      showToast(message, 'error');
       setSubmitting(false);
     }
   };
@@ -137,29 +205,43 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
   const selectOption = (optionId: string) => {
     setSelectedOptionId(optionId);
     if (question) {
-      void window.yibiao.agent.suppressQuestionAutoAnswer({ question_id: question.question_id }).catch(() => undefined);
+      void window.milobid.agent.suppressQuestionAutoAnswer({ question_id: question.question_id }).catch(() => undefined);
     }
   };
 
   return (
     <AutoAnswerContext.Provider value={{
+      canSetEnabled,
       enabled: autoAnswerEnabled,
       saving: autoAnswerSaving,
       setEnabled: setAutoAnswerEnabled,
     }}>
       {children}
-      <Dialog.Root open={Boolean(question)}>
+      <Dialog.Root open={Boolean(question) && !minimized}>
         <Dialog.Portal>
           <Dialog.Overlay className="agent-question-modal" />
           <Dialog.Content
             className="agent-question-card"
             aria-describedby={undefined}
-            onEscapeKeyDown={(event) => event.preventDefault()}
+            onEscapeKeyDown={(event) => {
+              event.preventDefault();
+              dismissDialog();
+            }}
             onPointerDownOutside={(event) => event.preventDefault()}
             onInteractOutside={(event) => event.preventDefault()}
           >
             <header className="agent-question-head">
               <Dialog.Title>需要您确认以下问题</Dialog.Title>
+              <button
+                type="button"
+                className="agent-question-close"
+                aria-label="暂时关闭弹窗"
+                title="暂时关闭（可从右下角重新打开）"
+                disabled={submitting}
+                onClick={dismissDialog}
+              >
+                ×
+              </button>
             </header>
 
             <div className="agent-question-body">
@@ -208,10 +290,10 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
 
             <footer className="agent-question-actions">
               <div className="agent-question-auto-answer">
-                <label>
+                {canSetEnabled && <label>
                   <AppSwitch checked={autoAnswerEnabled} disabled={autoAnswerSaving || submitting} onCheckedChange={(checked) => void setAutoAnswerEnabled(checked)} />
                   <span>自动回答</span>
-                </label>
+                </label>}
                 {question?.auto_answer_at && recommendedOption && (
                   <small>{countdownSeconds} 秒后自动执行“{recommendedOption.label}”</small>
                 )}
@@ -228,6 +310,19 @@ export function AgentQuestionDialogProvider({ children }: { children: ReactNode 
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+      {question && minimized && (
+        <button
+          type="button"
+          className="agent-question-reopen-pill"
+          onClick={() => {
+            setMinimized(false);
+            void syncPendingQuestion();
+          }}
+        >
+          <span className="agent-question-reopen-dot" aria-hidden="true" />
+          <span>有待确认的 Agent 问题，点击继续处理</span>
+        </button>
+      )}
     </AutoAnswerContext.Provider>
   );
 }

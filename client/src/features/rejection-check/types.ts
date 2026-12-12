@@ -103,6 +103,7 @@ export interface RejectionCheckResultState {
   findings: RejectionCheckFinding[];
   inputSignature?: string;
   activeFindingId?: string;
+  progress?: number;
   progressMessage?: string;
   updatedAt?: string;
   error?: string;
@@ -123,6 +124,7 @@ export interface TypoCheckResultState {
   findings: TypoCheckFinding[];
   inputSignature?: string;
   activeFindingId?: string;
+  progress?: number;
   progressMessage?: string;
   updatedAt?: string;
   error?: string;
@@ -143,6 +145,7 @@ export interface LogicCheckResultState {
   findings: LogicCheckFinding[];
   inputSignature?: string;
   activeFindingId?: string;
+  progress?: number;
   progressMessage?: string;
   updatedAt?: string;
   error?: string;

@@ -1,4 +1,4 @@
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>严重度：high 可能直接废标（身份泄露等），medium 明确违反格式要求，low 需人工确认。</summary>
 enum Severity

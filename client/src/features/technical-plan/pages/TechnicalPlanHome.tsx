@@ -1,23 +1,44 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import DocumentAnalysisPage from './DocumentAnalysisPage';
-import GenerationSettingsPage from './GenerationSettingsPage';
-import BidAnalysisPage from './BidAnalysisPage';
-import OutlineEditPage from './OutlineEditPage';
 import GlobalFactsPage from './GlobalFactsPage';
+import QuickSetupCards from '../components/QuickSetupCards';
+import AdvancedSettingsDrawer from '../components/AdvancedSettingsDrawer';
+import { isProjectFoundationReady } from '../services/projectFoundation';
+import OutlineEditPage from './OutlineEditPage';
 import ContentEditPage from './ContentEditPage';
+import ReviewAndDeliveryStage, { type ActiveConsistencyFixView } from './ReviewAndDeliveryStage';
+import DocumentAdjustmentConversation from '../components/DocumentAdjustmentConversation';
+import ScheduleChartEditor from '../components/ScheduleChartEditor';
+import SiteLayoutEditor from '../components/SiteLayoutEditor';
 import { useTechnicalPlanWorkflow } from '../hooks/useTechnicalPlanWorkflow';
-import { generationSettingsTabs, type GenerationSettingsTab } from '../generationSettingsTabs';
-import { bidAnalysisTasks, getRequiredBidAnalysisTasks, isMissingBidAnalysisResult, isMissingTechnicalScoreItems } from '../services/bidAnalysisWorkflow';
+import type { GenerationSettingsTab } from '../generationSettingsTabs';
+import { getLeafContentStatus } from '../services/contentProgress';
 import { trackPageView } from '../../../shared/analytics/analytics';
-import { AppDialog, FloatingToolbar, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, ToolbarSparkleIcon, useToast } from '../../../shared/ui';
-import type { BackgroundTaskState, BidAnalysisTasks, BidTemplateInspection, BusinessFillReviewSubmission, ContentGenerationOptions, GlobalFactGroupState, GlobalFactsMode, SaveOutlineRequest, SaveOutlineSelectionRequest, TechnicalPlanState, TechnicalPlanStep } from '../types';
-import type { TechnicalPlanOutlineData as OutlineData, TechnicalPlanOutlineItem as OutlineItem, OutlineMode, OutlineWordControlOptions, WordExportProgressEvent } from '../../../shared/types';
+import { BridgeError } from '../../../shared/bridge/web';
+import ProcessStepBar from '../../../shared/ui/ProcessStepBar';
+import WordExportPreview from '../../../shared/ui/WordExportPreview';
+import { AppDialog, FloatingToolbar, ProgressBar, ToolbarArrowLeftIcon, ToolbarDocumentIcon, ToolbarSparkleIcon, useToast } from '../../../shared/ui';
+import type { BackgroundTaskState, BidFormatMode, BidTemplateInspection, BusinessFillReviewSubmission, ContentConsistencyIssue, ContentGenerationOptions, GlobalFactGroupState, GlobalFactsMode, ResolvedConsistencyIssueRecord, SaveOutlineRequest, SaveOutlineSelectionRequest, ScoringPointItem, SectionAdjustmentTask, TechnicalPlanState, TechnicalPlanStep } from '../types';
+import type {
+  CommercialAccountView,
+  EngineeringChartOutlineSection,
+  EngineeringChartSummary,
+  TechnicalPlanOutlineData as OutlineData,
+  TechnicalPlanOutlineItem as OutlineItem,
+  OutlineMode,
+  OutlineWordControlOptions,
+  WordExportProgressEvent,
+} from '../../../shared/types';
 import type { ExportTemplateRecord, ExportTemplateScope } from '../../../shared/types/exportFormat';
+import type { WordExportSectionIssue } from '../../../shared/types/ipc';
+import type { SectionId } from '../../../shared/types/navigation';
 import { ExportTemplateEditorDialog } from '../../export-format/pages/ExportFormatPage';
 
 interface TechnicalPlanHomeProps {
   registerLeaveGuard?: (guard: ((nextSection?: string) => Promise<boolean>) | null) => void;
+  onNavigateSection?: (section: SectionId) => void;
+  onOpenMembership?: () => void;
+  onOpenEngineerAssist?: () => void;
 }
 
 interface OutlineSortGuard {
@@ -27,6 +48,7 @@ interface OutlineSortGuard {
 }
 
 type BidTemplateMismatchChoice = 'extract' | 'continue' | 'cancel';
+type AdjustmentTaskType = 'outline-adjustment' | 'global-facts-adjustment';
 
 interface WordControlWarningMetric {
   label: string;
@@ -41,36 +63,24 @@ interface WordControlWarningDialogState {
   metrics: WordControlWarningMetric[];
 }
 
-const PET_PLUGIN_ID = 'openbidkit-pet';
+const PET_PLUGIN_ID = 'milobid-pet';
+function adjustmentSubject(type: AdjustmentTaskType | undefined) {
+  return type === 'outline-adjustment' ? '目录' : '方案编写口径';
+}
 
-const technicalPlanSteps: TechnicalPlanStep[] = [
-  'document-analysis',
-  'generation-settings',
-  'bid-analysis',
-  'outline-generation',
-  'global-facts',
-  'content-edit',
-  'expand',
-];
+const technicalPlanSteps: TechnicalPlanStep[] = ['outline-generation', 'content-edit', 'review-delivery'];
 
-const stepLabels: Record<TechnicalPlanStep, string> = {
-  'document-analysis': '选择标书',
-  'generation-settings': '生成设置',
-  'bid-analysis': '招标文件解析',
-  'outline-generation': '目录生成',
-  'global-facts': '全局事实设定',
-  'content-edit': '生成正文',
-  expand: '扩写改写',
-};
+/** 递归统计目录节点总数（含所有层级）。 */
+function countOutlineNodes(items: OutlineItem[]): number {
+  return items.reduce((sum, item) => sum + 1 + countOutlineNodes(item.children || []), 0);
+}
 
 function collectLeafItems(items: OutlineItem[]): OutlineItem[] {
   return items.flatMap((item) => item.children?.length ? collectLeafItems(item.children) : [item]);
 }
 
-// 全局事实只服务 AI 正文的统一口径；目录已生成但没有 AI 小节时跳过该步骤。
-function shouldSkipGlobalFacts(outlineData: OutlineData | null | undefined) {
-  return Boolean(outlineData?.outline?.length)
-    && !collectLeafItems(outlineData?.outline || []).some((item) => item.content_mode === 'ai-generate');
+function hasOutlineContent(items: OutlineItem[]): boolean {
+  return items.some(item => Boolean(item.content) || hasOutlineContent(item.children || []));
 }
 
 function isOutlineLeafCountOutsideRange(outlineData: OutlineData, options: OutlineWordControlOptions) {
@@ -91,7 +101,35 @@ interface ExportProgressState {
   message: string;
   warnings: string[];
   filePath?: string;
+  assetId?: string;
+  fileName?: string;
+  showPreview?: boolean;
+  locked?: boolean;
+  previewPages?: number;
   error?: string;
+  invalidSectionId?: string;
+  sectionIssues?: (WordExportSectionIssue & { repairable: boolean })[];
+  adjustmentFailureId?: string;
+}
+
+function readExportSectionIssues(payload: unknown, outline: OutlineItem[]): ExportProgressState['sectionIssues'] {
+  if (!payload || typeof payload !== 'object' || !('sectionIssues' in payload) || !Array.isArray(payload.sectionIssues)) {
+    return undefined;
+  }
+  const editable = new Set(collectLeafItems(outline).filter(item => item.content_mode === 'ai-generate').map(item => item.id));
+  return payload.sectionIssues.flatMap((issue: unknown) => {
+    if (!issue || typeof issue !== 'object' || !('sectionId' in issue) || typeof issue.sectionId !== 'string'
+      || !('title' in issue) || typeof issue.title !== 'string' || !('problem' in issue) || typeof issue.problem !== 'string') {
+      return [];
+    }
+    return [{
+      sectionId: issue.sectionId,
+      number: 'number' in issue && typeof issue.number === 'string' ? issue.number : undefined,
+      title: issue.title,
+      problem: issue.problem,
+      repairable: editable.has(issue.sectionId),
+    }];
+  });
 }
 
 const initialExportProgress: ExportProgressState = {
@@ -114,6 +152,22 @@ function trimTaskLogs(task?: BackgroundTaskState): BackgroundTaskState | undefin
   }
 
   return { ...task, logs: task.logs.slice(-MAX_UI_TASK_LOGS) };
+}
+
+function applySectionAdjustmentPatch(
+  prev: TechnicalPlanState,
+  patch: Partial<TechnicalPlanState>,
+  task: SectionAdjustmentTask,
+): TechnicalPlanState {
+  return {
+    ...prev,
+    sectionAdjustmentTask: task,
+    outlineData: hasOwnField(patch, 'outlineData') ? patch.outlineData ?? null : prev.outlineData,
+    contentGenerationTask: hasOwnField(patch, 'contentGenerationTask') ? trimTaskLogs(patch.contentGenerationTask) : prev.contentGenerationTask,
+    contentGenerationSections: hasOwnField(patch, 'contentGenerationSections') ? patch.contentGenerationSections || {} : prev.contentGenerationSections,
+    contentGenerationPlans: hasOwnField(patch, 'contentGenerationPlans') ? patch.contentGenerationPlans || {} : prev.contentGenerationPlans,
+    contentGenerationRuntime: hasOwnField(patch, 'contentGenerationRuntime') ? patch.contentGenerationRuntime : prev.contentGenerationRuntime,
+  };
 }
 
 function formatCountRange(minimum: number, maximum: number, unit: string) {
@@ -158,13 +212,6 @@ function buildWordControlWarningDialog(task: BackgroundTaskState): WordControlWa
   return null;
 }
 
-function areRequiredBidAnalysisTasksReady(tasks: BidAnalysisTasks, outlineMode: OutlineMode) {
-  return getRequiredBidAnalysisTasks(outlineMode).every((task) => {
-    const state = tasks[task.id];
-    return state?.status === 'success' && state.content.trim();
-  });
-}
-
 function updateOutlineItemContent(items: OutlineItem[], itemId: string, content: string): OutlineItem[] {
   return items.map((item) => {
     if (item.id === itemId) {
@@ -177,14 +224,27 @@ function updateOutlineItemContent(items: OutlineItem[], itemId: string, content:
   });
 }
 
-function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
+function TechnicalPlanHome({
+  registerLeaveGuard,
+  onNavigateSection,
+  onOpenMembership,
+  onOpenEngineerAssist,
+}: TechnicalPlanHomeProps) {
   const { hydrated, state, setState } = useTechnicalPlanWorkflow();
   const { showToast } = useToast();
-  const [tenderMarkdown, setTenderMarkdown] = useState('');
+  const [chartDialogKind, setChartDialogKind] = useState<'schedule' | 'site-layout' | 'email-delivery' | null>(null);
+  const [deliveryEmail, setDeliveryEmail] = useState('');
+  const [deliveringEmail, setDeliveringEmail] = useState(false);
+  const [commercialAccount, setCommercialAccount] = useState<CommercialAccountView | null>(null);
+  const [unlockingExport, setUnlockingExport] = useState(false);
+  const [showQuickSetup, setShowQuickSetup] = useState(false);
+  const [reviewingFoundation, setReviewingFoundation] = useState(false);
+  const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false);
+  const [showSchemeFacts, setShowSchemeFacts] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgressState>(initialExportProgress);
-  // 启用 AI 调整的确认：按钮入口为空对象；导出失败入口携带失败现场和原错误。
-  const [adjustmentEnableDialog, setAdjustmentEnableDialog] = useState<{ exportFailureId?: string; exportMessage?: string } | null>(null);
-  const [enablingAdjustment, setEnablingAdjustment] = useState(false);
+  const [documentAdjustmentDialog, setDocumentAdjustmentDialog] = useState<{ requirement?: string; failureId?: string } | null>(null);
+  const [submittingDocumentAdjustment, setSubmittingDocumentAdjustment] = useState(false);
+  const [sectionRepairRequest, setSectionRepairRequest] = useState<{ sectionId: string }>();
   // 整本导出前发现正文结构问题时，由用户决定是否继续；继续导出沿用同一次请求。
   const [exportTemplates, setExportTemplates] = useState<ExportTemplateRecord[]>([]);
   const [exportTemplatesLoading, setExportTemplatesLoading] = useState(false);
@@ -197,40 +257,160 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   const [savingSortBeforeLeave, setSavingSortBeforeLeave] = useState(false);
   const [petInstallDialogOpen, setPetInstallDialogOpen] = useState(false);
   const [installingPetPlugin, setInstallingPetPlugin] = useState(false);
-  const [bidAnalysisFocusRequest, setBidAnalysisFocusRequest] = useState<{ taskId: string } | null>(null);
-  const [globalFactsFocusRequest, setGlobalFactsFocusRequest] = useState<{ groupId: string } | null>(null);
+  const [adjustmentDraft, setAdjustmentDraft] = useState<{ type: AdjustmentTaskType; requirement: string } | null>(null);
+  const [submittingAdjustment, setSubmittingAdjustment] = useState(false);
   const [generationSettingsTab, setGenerationSettingsTab] = useState<GenerationSettingsTab>('content');
-  const [isResetting, setIsResetting] = useState(false);
+  const [contentStageMode, setContentStageMode] = useState<'writing' | 'delivery'>('writing');
+  const [fixingIssueKey, setFixingIssueKey] = useState<string | null>(null);
+  const [activeConsistencyFix, setActiveConsistencyFix] = useState<{
+    issueKeys: string[];
+    subjects: string[];
+    taskId: string;
+    taskType: 'section-adjustment' | 'bid-document-adjustment';
+  } | null>(null);
+  const [lastFixErrors, setLastFixErrors] = useState<Record<string, string>>({});
+  const [latestExportedAsset, setLatestExportedAsset] = useState<{ id: string; fileName?: string } | null>(null);
+  const [engineeringCharts, setEngineeringCharts] = useState<EngineeringChartSummary[]>([]);
   const sortGuardRef = useRef<OutlineSortGuard | null>(null);
   const sortLeaveResolverRef = useRef<((allowed: boolean) => void) | null>(null);
   const outlineWordControlLeaveResolverRef = useRef<((allowed: boolean) => void) | null>(null);
   const bidTemplateMismatchResolverRef = useRef<((choice: BidTemplateMismatchChoice) => void) | null>(null);
   const shownWordControlWarningTaskIdsRef = useRef(new Set<string>());
-  const skipGlobalFacts = shouldSkipGlobalFacts(state.outlineData);
-  const steps = skipGlobalFacts ? technicalPlanSteps.filter((step) => step !== 'global-facts') : technicalPlanSteps;
-  const activeIndex = Math.max(0, steps.indexOf(state.step));
-  const activeStepNumber = String(activeIndex + 1).padStart(2, '0');
-  const requiredBidAnalysisReady = areRequiredBidAnalysisTasksReady(state.bidAnalysisTasks, state.outlineMode);
-  const isBidSectionExtractionRunning = state.bidSectionExtractionTask?.status === 'running' || state.bidSectionExtractionTask?.status === 'pausing';
-  const isBidAnalysisTaskRunning = state.bidAnalysisTask?.status === 'running' || state.bidAnalysisTask?.status === 'pausing';
-  const selectedBidSectionValid = state.bidSectionMode !== 'multiple'
-    || Boolean(state.tenderFile?.selectedSectionId && state.bidSections.some((section) => section.id === state.tenderFile?.selectedSectionId));
-  const autoSectionReady = !state.bidSectionAutoEnabled || state.bidSectionAutoMode === state.bidSectionMode;
-  const bidSectionReady = autoSectionReady && !isBidSectionExtractionRunning && (state.bidSectionMode !== 'multiple'
-    || (state.bidSectionExtractionStatus === 'success' && selectedBidSectionValid));
-  const bidAnalysisReady = requiredBidAnalysisReady && !isBidAnalysisTaskRunning && bidSectionReady;
-  const technicalScoreMissing = state.bidAnalysisTasks.techRequirements?.status === 'success'
-    && isMissingTechnicalScoreItems(state.bidAnalysisTasks.techRequirements.content);
-  // 技术评分项缺失另有无技术评分项模式；商务评分要求整项缺失（如最低价法）按没有商务评分处理，都不拦截下一步。
-  const firstMissingBidAnalysisTask = bidAnalysisTasks.find((task) => (
-    task.id !== 'techRequirements'
-    && task.id !== 'businessScoring'
-    && state.bidAnalysisSelectedTaskIds.includes(task.id)
-    && isMissingBidAnalysisResult(task, state.bidAnalysisTasks[task.id]?.content)
-  ));
-  const globalFactsReady = state.globalFacts.length > 0 && state.globalFactsTask?.status === 'success';
-  const firstGlobalFactWithPlaceholder = state.globalFacts.find((group) => `${group.title || ''}${group.content || ''}`.includes('【待填写】'));
-  const globalFactsHasPlaceholder = Boolean(firstGlobalFactWithPlaceholder);
+  const shownAdjustmentTaskIdsRef = useRef(new Set<string>());
+  const isWebRuntime = window.milobid?.platform === 'web';
+  const persistedStep: string = state.step;
+  const workbenchStep = persistedStep === 'review-delivery' ? 'review-delivery'
+    : persistedStep === 'content-edit' || persistedStep === 'content-generation' || persistedStep === 'export'
+      || (persistedStep === 'global-facts' && state.outlineData)
+      ? 'content-edit' : 'outline-generation';
+  const isDeliveryStage = workbenchStep === 'review-delivery' || (workbenchStep === 'content-edit' && contentStageMode === 'delivery');
+  const activeStageKey = workbenchStep === 'outline-generation' ? 'outline' : isDeliveryStage ? 'delivery' : 'content';
+  const activeStepNumber = activeStageKey === 'outline' ? '01' : activeStageKey === 'content' ? '02' : '03';
+  const foundation = state.projectFoundation;
+  const foundationReady = isProjectFoundationReady(foundation);
+  const reference = state.documentFoundation;
+  const wrongLot = Boolean(reference?.revision && (reference.sectionId !== foundation?.sectionId || reference.sectionTitle !== foundation?.sectionTitle));
+  const needsFoundationReview = reference?.revision
+    ? reference.revision !== foundation?.revision
+    : Boolean(state.outlineData && foundation?.materialsUpdatedForDrafts);
+
+  const effectiveScoringPoints = state.scoringPoints ?? state.technicalScoring?.points ?? [];
+
+  const contentLeaves = useMemo(
+    () => collectLeafItems(state.outlineData?.outline || []).filter((item) => item.content_mode === 'ai-generate'),
+    [state.outlineData?.outline],
+  );
+  const completedContentLeaves = useMemo(
+    () => contentLeaves.filter((item) => getLeafContentStatus(item, state.contentGenerationSections) === 'success').length,
+    [contentLeaves, state.contentGenerationSections],
+  );
+  const totalContentWords = useMemo(() => {
+    const runtimeWords = state.contentGenerationRuntime?.section_words;
+    if (runtimeWords && Object.keys(runtimeWords).length > 0) {
+      return Object.values(runtimeWords).reduce((sum, n) => sum + (Number(n) || 0), 0);
+    }
+    return state.contentGenerationTask?.stats?.content?.current_words
+      || contentLeaves.reduce((sum, item) => sum + ((item.content || state.contentGenerationSections[item.id]?.content || '').length), 0);
+  }, [contentLeaves, state.contentGenerationRuntime?.section_words, state.contentGenerationSections, state.contentGenerationTask?.stats?.content?.current_words]);
+  const fallbackChartSections = useMemo<EngineeringChartOutlineSection[]>(() => {
+    const out: EngineeringChartOutlineSection[] = [];
+    const walk = (items: OutlineItem[], prefix: string) => {
+      items.forEach((item, idx) => {
+        const num = item.number || (prefix ? `${prefix}.${idx + 1}` : `${idx + 1}`);
+        const kids = item.children || [];
+        out.push({
+          id: item.id,
+          number: num,
+          title: item.title,
+          level: prefix ? prefix.split('.').length + 1 : 1,
+          isLeaf: kids.length === 0,
+        });
+        if (kids.length) walk(kids, num);
+      });
+    };
+    walk(state.outlineData?.outline || [], '');
+    return out;
+  }, [state.outlineData?.outline]);
+
+  const refreshEngineeringCharts = useCallback(async (invalidateExport = false) => {
+    if (invalidateExport) {
+      setExportProgress((prev) => (prev.assetId ? { ...prev, assetId: undefined, fileName: undefined, showPreview: false } : prev));
+    }
+    if (!window.milobid?.charts) return;
+    try {
+      const res = await window.milobid.charts.list();
+      setEngineeringCharts(res.items || []);
+    } catch {
+      // 忽略静默拉取失败
+    }
+  }, []);
+
+  useEffect(() => {
+    if (workbenchStep === 'content-edit' || workbenchStep === 'review-delivery') {
+      void refreshEngineeringCharts(false);
+    }
+  }, [refreshEngineeringCharts, workbenchStep]);
+
+  useEffect(() => {
+    if (!isWebRuntime || !isDeliveryStage || !window.milobid?.assets?.list) return;
+    let cancelled = false;
+    window.milobid.assets.list({ kind: 'export' }).then((res) => {
+      if (cancelled) return;
+      const latest = res?.assets?.[0];
+      if (latest?.id) {
+        setLatestExportedAsset({ id: latest.id, fileName: latest.name });
+      }
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isDeliveryStage, isWebRuntime]);
+
+  const scheduleChartCount = useMemo(
+    () => engineeringCharts.filter((c) => c.chartType === 'schedule_gantt' || c.chartType === 'schedule_network').length,
+    [engineeringCharts],
+  );
+  const siteLayoutChartCount = useMemo(
+    () => engineeringCharts.filter((c) => c.chartType === 'site_layout').length,
+    [engineeringCharts],
+  );
+  const boundEngineeringChartCount = useMemo(
+    () => engineeringCharts.filter((c) => Boolean(c.sectionId)).length,
+    [engineeringCharts],
+  );
+
+  const consistencyIssueDetails = state.contentGenerationTask?.stats?.content?.consistency_issue_details || [];
+  const consistencyFallbackTexts = state.contentGenerationTask?.stats?.content?.consistency_remaining_issues || [];
+  const resolvedConsistencyIssues = state.resolvedConsistencyIssues || {};
+  const totalConsistencyIssues = useMemo(() => {
+    if (consistencyIssueDetails.length > 0) {
+      return consistencyIssueDetails.filter((issue, idx) => {
+        const key = `${issue.severity}-${issue.subject}-${idx}`;
+        return !resolvedConsistencyIssues[key];
+      }).length;
+    }
+    return consistencyFallbackTexts.filter((_, idx) => !resolvedConsistencyIssues[`fallback-${idx}`]).length;
+  }, [consistencyFallbackTexts, consistencyIssueDetails, resolvedConsistencyIssues]);
+
+  const processSteps = [
+    {
+      key: 'outline',
+      label: '大纲与版式',
+      meta: state.outlineData ? countOutlineNodes(state.outlineData.outline) + ' 节点' : '待生成',
+    },
+    {
+      key: 'content',
+      label: '正文与施工图件',
+      meta: contentLeaves.length ? completedContentLeaves + '/' + contentLeaves.length + ' 节' : '待编写',
+    },
+    {
+      key: 'delivery',
+      label: '质检与交付',
+      meta: totalConsistencyIssues > 0 ? totalConsistencyIssues + ' 项待核对' : '',
+    },
+  ];
+  const technicalScoreMissing = state.bidAnalysisTasks.businessScoring?.status === 'success'
+    && effectiveScoringPoints.length === 0;
   const isGlobalFactsAdjusting = state.globalFactsAdjustmentTask?.status === 'running' || state.globalFactsAdjustmentTask?.status === 'pausing';
   const contentTaskStatus = state.contentGenerationTask?.status;
   const isBidTemplateExtracting = state.bidTemplateExtractionTask?.status === 'running' || state.bidTemplateExtractionTask?.status === 'pausing';
@@ -241,6 +421,14 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       || Object.hasOwn(state.contentGenerationRuntime?.section_words || {}, item.id)
       || state.contentGenerationRuntime?.html_output?.word_sections.some(section => section.section_id === item.id)
     ));
+  const adjustmentClearsBody = hasOutlineContent(state.outlineData?.outline || [])
+    || Object.values(state.contentGenerationSections || {}).some(section => section.content || section.status === 'success')
+    || Object.keys(state.contentGenerationPlans || {}).length > 0;
+  const adjustmentClearsBidTemplate = adjustmentDraft?.type === 'outline-adjustment' && Boolean(state.bidTemplateExists);
+  const adjustmentClears = [
+    adjustmentClearsBody && '当前正文及编排',
+    adjustmentClearsBidTemplate && '投标模版',
+  ].filter(Boolean).join('和');
   // 任一技术方案任务进行中（含正文已暂停）都锁定导出；失败不算进行中，导出时由 Main 跳过未完成小节。
   const exportBlockingTask = ([
     ['标段识别', state.bidSectionExtractionTask],
@@ -249,53 +437,161 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
     ['目录AI调整', state.outlineAdjustmentTask],
     ['投标模版提取', state.bidTemplateExtractionTask],
     ['规则和页码编制', state.rulePageCompileTask],
-    ['全局事实设定', state.globalFactsTask],
-    ['全局事实AI调整', state.globalFactsAdjustmentTask],
+    ['方案口径生成', state.globalFactsTask],
+    ['方案口径 AI 调整', state.globalFactsAdjustmentTask],
     ['正文生成', state.contentGenerationTask],
-    ['投标文件AI调整', state.bidDocumentAdjustmentTask],
+    ['小节 AI 调整', state.sectionAdjustmentTask],
+    ['整本 AI 调整', state.bidDocumentAdjustmentTask],
   ] as const).find(([, task]) => task?.status === 'running' || task?.status === 'pausing' || task?.status === 'paused');
   const isExporting = exportProgress.running;
+  const activeSectionAdjustment = state.sectionAdjustmentTask?.status === 'running' ? state.sectionAdjustmentTask.task_id : undefined;
+  const acceptSectionAdjustmentStart = (task: SectionAdjustmentTask) => {
+    setState(prev => prev.sectionAdjustmentTask?.task_id === task.task_id
+      ? prev
+      : { ...prev, sectionAdjustmentTask: task });
+  };
+  const showSectionAdjustmentOutcome = useCallback((task: SectionAdjustmentTask) => {
+    if (task.status === 'running' || shownAdjustmentTaskIdsRef.current.has(task.task_id)) return;
+    shownAdjustmentTaskIdsRef.current.add(task.task_id);
+    if (task.status === 'success') {
+      showToast(task.message || '小节正文已按要求调整', 'success');
+    } else {
+      showToast(task.error || task.message || '小节 AI 调整失败', 'error');
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!isWebRuntime || !activeSectionAdjustment) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = await window.milobid.technicalPlan.loadState();
+        const task = latest.sectionAdjustmentTask;
+        if (!active || task?.task_id !== activeSectionAdjustment) return;
+        if (task.status === 'running') {
+          setState(prev => prev.sectionAdjustmentTask?.task_id === activeSectionAdjustment
+            ? { ...prev, sectionAdjustmentTask: task }
+            : prev);
+          return;
+        }
+        setState(prev => prev.sectionAdjustmentTask?.task_id === activeSectionAdjustment
+          && prev.sectionAdjustmentTask.status === 'running' ? applySectionAdjustmentPatch(prev, latest, task) : prev);
+        showSectionAdjustmentOutcome(task);
+      } catch {
+        // The next poll can recover from a temporary network error.
+      }
+    }, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeSectionAdjustment, isWebRuntime, setState, showSectionAdjustmentOutcome]);
+  const documentTask = state.bidDocumentAdjustmentTask;
+  const documentTaskRunning = documentTask?.status === 'running';
+  const documentTaskDetails = documentTask?.stats?.adjustment;
+  const repairedWordAssetId = documentTask?.status === 'success' && documentTaskDetails?.export_verified
+    ? documentTaskDetails.asset_id : undefined;
+  const documentAdjustmentConversation = state.documentAdjustmentConversation || [];
+  const canAdjustDocument = Boolean(state.documentAdjustmentEnabled || (contentTaskStatus === 'success'
+    && collectLeafItems(state.outlineData?.outline || []).every(item => item.content_mode !== 'ai-generate'
+      || Boolean(item.content?.trim() || state.contentGenerationSections[item.id]?.content?.trim()))));
+
+  const applyDocumentAdjustment = useCallback((patch: Partial<TechnicalPlanState>) => {
+    const task = patch.bidDocumentAdjustmentTask;
+    setState(prev => {
+      if (task && prev.bidDocumentAdjustmentTask?.task_id === task.task_id
+        && prev.bidDocumentAdjustmentTask.status !== 'running' && task.status === 'running') return prev;
+      return { ...prev, ...patch };
+    });
+    if (!task || task.status === 'running' || shownAdjustmentTaskIdsRef.current.has(task.task_id)) return;
+    shownAdjustmentTaskIdsRef.current.add(task.task_id);
+    const message = task.stats?.adjustment?.export_verified ? '导出问题已修复，整本 Word 已验证，可下载修复版' : task.message;
+    showToast(message || '投标文件调整已结束', task.status === 'success' ? 'success' : 'error');
+  }, [setState, showToast]);
+
+  useEffect(() => {
+    if (!isWebRuntime || !documentTaskRunning || !documentTask?.task_id) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void window.milobid.technicalPlan.loadState().then(latest => {
+        if (!active || latest.bidDocumentAdjustmentTask?.task_id !== documentTask.task_id) return;
+        applyDocumentAdjustment(latest);
+      }).catch(() => {});
+    }, 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [applyDocumentAdjustment, documentTask?.task_id, documentTaskRunning, isWebRuntime]);
+
+  const submitDocumentAdjustment = async (resume = false) => {
+    if (submittingDocumentAdjustment || documentTaskRunning) return;
+    setSubmittingDocumentAdjustment(true);
+    try {
+      if (!resume && documentAdjustmentDialog
+        && (!state.documentAdjustmentEnabled || documentAdjustmentDialog.failureId)) {
+        const enable = window.milobid.technicalPlan.enableDocumentAdjustment;
+        if (!enable) throw new Error('投标文件 AI 调整尚未就绪');
+        const latest = await enable({ exportFailureId: documentAdjustmentDialog.failureId });
+        applyDocumentAdjustment(latest);
+        if (documentAdjustmentDialog.failureId) {
+          setDocumentAdjustmentDialog(null);
+          return;
+        }
+        setDocumentAdjustmentDialog({ requirement: '' });
+        return;
+      }
+      const start = window.milobid.tasks.startBidDocumentAdjustment;
+      if (!start) throw new Error('投标文件 AI 调整尚未就绪');
+      const req = resume ? { resume: true as const } : { requirement: documentAdjustmentDialog?.requirement?.trim() || '' };
+      const result = await start(req);
+      applyDocumentAdjustment({
+        bidDocumentAdjustmentTask: result.task,
+        documentAdjustmentEnabled: true,
+        documentAdjustmentHistory: result.documentAdjustmentHistory,
+        documentAdjustmentConversation: result.documentAdjustmentConversation,
+      });
+      setDocumentAdjustmentDialog(dialog => dialog ? { requirement: '' } : null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '启动投标文件 AI 调整失败', 'error');
+    } finally {
+      setSubmittingDocumentAdjustment(false);
+    }
+  };
+
+  const downloadWordAsset = async (assetId: string, fileName?: string) => {
+    try {
+      const link = document.createElement('a');
+      link.href = await window.milobid.assets.download(assetId);
+      link.download = fileName || '投标文件.docx';
+      link.click();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '下载 Word 失败', 'error');
+    }
+  };
+
+  const previewAdjustedWord = isWebRuntime && repairedWordAssetId ? () => {
+    setDocumentAdjustmentDialog(null);
+    setExportProgress({
+      ...initialExportProgress,
+      open: true,
+      progress: 100,
+      showPreview: true,
+      assetId: repairedWordAssetId,
+      fileName: documentTaskDetails?.file_name,
+    });
+  } : undefined;
+
+  const downloadAdjustedWord = () => {
+    if (documentTaskDetails?.asset_id) {
+      void downloadWordAsset(documentTaskDetails.asset_id, documentTaskDetails.file_name);
+    }
+  };
+
   const generatedOutlineMode = state.outlineGenerationTask?.stats?.agent?.resume_payload?.outline_mode;
   const outlineModeRequiresRegeneration = Boolean(
     state.outlineData && generatedOutlineMode && generatedOutlineMode !== state.outlineMode,
   );
-  const isNextDisabled = activeIndex >= steps.length - 1
-    || (state.step === 'document-analysis' && !state.tenderFile)
-    || (state.step === 'bid-analysis' && !bidAnalysisReady)
-    || (state.step === 'outline-generation' && (!state.outlineData || !state.outlineWordControlSnapshot || isBidTemplateExtracting))
-    || (state.step === 'global-facts' && (!globalFactsReady || isGlobalFactsAdjusting));
-  const nextTooltip = state.step === 'document-analysis' && !state.tenderFile
-      ? '上传完招标文件后才能进入下一步'
-      : state.step === 'bid-analysis' && isBidSectionExtractionRunning
-          ? '标段识别任务仍在运行，请等待当前任务结束'
-          : state.step === 'bid-analysis' && !autoSectionReady
-            ? '请先完成自动识别标段'
-          : state.step === 'bid-analysis' && state.bidSectionMode === 'multiple' && state.bidSectionExtractionStatus === 'error'
-            ? '请重新识别标段或切回单标段'
-            : state.step === 'bid-analysis' && state.bidSectionMode === 'multiple' && !selectedBidSectionValid
-              ? '请先选择本次投标范围'
-              : state.step === 'bid-analysis' && isBidAnalysisTaskRunning
-                ? '招标文件解析任务仍在运行，请等待当前任务结束'
-                : state.step === 'bid-analysis' && firstMissingBidAnalysisTask
-                  ? `${firstMissingBidAnalysisTask.label}未提取到有效内容，点击后定位到该项`
-                : state.step === 'bid-analysis' && !requiredBidAnalysisReady
-                  ? '招标文件解析完成后才能进入目录生成'
-                  : state.step === 'outline-generation' && !state.outlineData
-                    ? '目录生成完成后才能进入全局事实设定'
-                    : state.step === 'outline-generation' && !state.outlineWordControlSnapshot
-                      ? '当前目录缺少字数控制生效配置，请重新生成目录'
-                    : state.step === 'outline-generation' && isBidTemplateExtracting
-                      ? '投标模版正在重新提取，请等待结束后再进入下一步'
-                    : state.step === 'global-facts' && isGlobalFactsAdjusting
-                      ? '全局事实正在 AI 调整，请等待结束后再进入正文生成'
-                    : state.step === 'global-facts' && !globalFactsReady
-                      ? '全局事实设定完成后才能进入正文生成'
-                      : state.step === 'global-facts' && globalFactsHasPlaceholder
-                        ? '请先将【待填写】替换为实际内容后再进入正文生成'
-                        : activeIndex >= steps.length - 1
-                          ? '当前已经是最后一步'
-                          : `进入${stepLabels[steps[activeIndex + 1]]}`;
-
   const resolveSortLeave = (allowed: boolean) => {
     sortLeaveResolverRef.current?.(allowed);
     sortLeaveResolverRef.current = null;
@@ -331,7 +627,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
 
   const startBidTemplateExtraction = async () => {
     try {
-      await window.yibiao!.tasks.startBidTemplateExtraction();
+      await window.milobid!.tasks.startBidTemplateExtraction();
       showToast('投标模版提取已在后台启动', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '启动投标模版提取失败', 'error');
@@ -383,24 +679,15 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
     if (!hydrated) return;
 
     const analyticsSection = state.originalPlanFile ? 'existing-plan-expansion' : 'technical-plan';
-    trackPageView(`${analyticsSection}/${state.step}`);
-    void window.yibiao?.ui?.setCurrentView({ section: 'technical-plan', step: state.step });
-  }, [hydrated, state.originalPlanFile, state.step]);
-
-  // 停在已跳过的全局事实步骤时退回目录生成，避免步骤序号和上一步、下一步错位。
-  useEffect(() => {
-    if (!hydrated || !skipGlobalFacts || state.step !== 'global-facts') return;
-    setState((prev) => ({ ...prev, step: 'outline-generation' }));
-    window.yibiao?.technicalPlan.updateStep('outline-generation').catch((error) => {
-      showToast(error instanceof Error ? error.message : '保存技术方案步骤失败', 'error');
-    });
-  }, [hydrated, setState, showToast, skipGlobalFacts, state.step]);
+    trackPageView(`${analyticsSection}/${workbenchStep}`);
+    void window.milobid?.ui?.setCurrentView({ section: 'technical-plan', step: workbenchStep });
+  }, [hydrated, state.originalPlanFile, workbenchStep]);
 
   useEffect(() => {
     if (!hydrated || wordControlWarningDialog) return;
-    const currentStepTask = state.step === 'outline-generation'
+    const currentStepTask = workbenchStep === 'outline-generation'
       ? state.outlineGenerationTask
-      : state.step === 'content-edit'
+      : workbenchStep === 'content-edit'
         ? state.contentGenerationTask
         : undefined;
     const task = pendingWordControlWarningTaskId
@@ -421,29 +708,19 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
     return () => registerLeaveGuard(null);
   }, [confirmPendingSortLeave, registerLeaveGuard]);
 
-  const switchStep = async (step: TechnicalPlanStep, options?: { generationSettingsTab?: GenerationSettingsTab }) => {
-    if (step === state.step) {
-      return;
-    }
-    if (state.step === 'bid-analysis' && step === 'outline-generation' && firstMissingBidAnalysisTask) {
-      setBidAnalysisFocusRequest({ taskId: firstMissingBidAnalysisTask.id });
-      showToast(`“${firstMissingBidAnalysisTask.label}”自动重试后仍未提取到有效内容，请重新解析该项后再进入下一步`, 'info');
-      return;
-    }
-    if (state.step === 'global-facts' && step === 'content-edit' && firstGlobalFactWithPlaceholder) {
-      setGlobalFactsFocusRequest({ groupId: firstGlobalFactWithPlaceholder.id });
-      showToast('存在待填写，请您改为真实数据后再继续', 'info');
-      return;
-    }
+  const switchStep = async (
+    step: TechnicalPlanStep,
+    options?: { contentMode?: 'writing' | 'delivery' },
+  ) => {
+    setContentStageMode(step === 'review-delivery' ? 'delivery' : options?.contentMode || 'writing');
+    if (step === workbenchStep) return;
     const allowed = await confirmPendingSortLeave();
     if (!allowed) {
       return;
     }
 
-    let targetStep = step;
-    // 从目录生成进入下一步前核对最新目录，并按其是否有 AI 小节决定进入全局事实还是生成正文。
-    if (state.step === 'outline-generation' && (step === 'global-facts' || step === 'content-edit')) {
-      const latestState = await window.yibiao!.technicalPlan.loadState();
+    if (workbenchStep === 'outline-generation' && step === 'content-edit') {
+      const latestState = await window.milobid!.technicalPlan.loadState();
       setState((prev) => ({ ...prev, ...latestState }));
       const finalOutlineData = latestState.outlineData;
       const snapshot = latestState.outlineWordControlSnapshot;
@@ -461,52 +738,71 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         const continueAnyway = await confirmOutlineWordControlLeave();
         if (!continueAnyway) return;
       }
-      // 启用 AI 调整后商务模版由 AI 维护，不再提示重新提取。
-      if (!latestState.documentAdjustmentEnabled) {
-        const inspection = await window.yibiao!.technicalPlan.inspectBidTemplate();
-        if (inspection.added.length || inspection.changed.length) {
-          const choice = await confirmBidTemplateMismatch(inspection);
+      // 投标模版核对失败不得把用户卡在目录页：字数警告已确认「仍然继续」后必须能前进。
+      try {
+        const inspection = await window.milobid!.technicalPlan.inspectBidTemplate();
+        const added = Array.isArray(inspection?.added) ? inspection.added : [];
+        const changed = Array.isArray(inspection?.changed) ? inspection.changed : [];
+        if (added.length || changed.length) {
+          const choice = await confirmBidTemplateMismatch({ added, changed });
           if (choice === 'cancel') return;
           if (choice === 'extract') {
             await startBidTemplateExtraction();
             return;
           }
         }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '核对投标模版失败，已跳过并继续', 'info');
       }
-      targetStep = shouldSkipGlobalFacts(finalOutlineData) ? 'content-edit' : 'global-facts';
     }
-
-    // 进入生成设置时决定落在哪个页签：默认第一项，从后一步退回时落在最后一项。
-    if (step === 'generation-settings') {
-      setGenerationSettingsTab(options?.generationSettingsTab ?? 'content');
-    }
-
-    setState((prev) => ({ ...prev, step: targetStep }));
-    window.yibiao?.technicalPlan.updateStep(targetStep).catch((error) => {
+    setShowSchemeFacts(false);
+    setState((prev) => ({ ...prev, step }));
+    window.milobid?.technicalPlan.updateStep(step).catch((error) => {
       showToast(error instanceof Error ? error.message : '保存技术方案步骤失败', 'error');
     });
   };
 
-  const goToOffset = async (offset: number) => {
-    const nextStep = steps[activeIndex + offset];
-    if (nextStep) {
-      await switchStep(nextStep, offset < 0 && nextStep === 'generation-settings'
-        ? { generationSettingsTab: generationSettingsTabs[generationSettingsTabs.length - 1].id }
-        : undefined);
+  const reviewFoundation = async () => {
+    if (!foundation?.revision) return;
+    setReviewingFoundation(true);
+    try {
+      setState(await window.milobid.technicalPlan.reviewProjectFoundation({ revision: foundation.revision }));
+      showToast('已记录本方案核对的项目底料版本', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '记录底料复核失败', 'error');
+    } finally {
+      setReviewingFoundation(false);
     }
   };
 
+  const handleStageBarClick = (key: string) => {
+    const index = processSteps.findIndex(step => step.key === key);
+    if (index >= 0) void switchStep(technicalPlanSteps[index]);
+  };
+
   useEffect(() => {
-    if (!window.yibiao?.tasks) {
+    if (!window.milobid?.tasks) {
       return;
     }
 
-    const unsubscribe = window.yibiao.tasks.onTaskEvent<typeof state>((event) => {
+    const unsubscribe = window.milobid.tasks.onTaskEvent<typeof state>((event) => {
       const taskType = (event.task as { type?: string } | undefined)?.type;
       const latestTask = trimTaskLogs(event.task as BackgroundTaskState | undefined);
       const technicalPlan = event.technicalPlanPatch || event.technicalPlan;
 
       if (!technicalPlan) {
+        return;
+      }
+
+      if (isWebRuntime && taskType === 'bid-document-adjustment') {
+        applyDocumentAdjustment(technicalPlan);
+        return;
+      }
+
+      if (isWebRuntime && taskType === 'section-adjustment' && technicalPlan.sectionAdjustmentTask) {
+        const task = technicalPlan.sectionAdjustmentTask;
+        setState(prev => applySectionAdjustmentPatch(prev, technicalPlan, task));
+        showSectionAdjustmentOutcome(task);
         return;
       }
 
@@ -517,78 +813,19 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         }
       }
 
+      if (isWebRuntime && (taskType === 'global-facts-adjustment' || taskType === 'outline-adjustment') && latestTask
+        && ['success', 'error', 'interrupted'].includes(latestTask.status)
+        && !shownAdjustmentTaskIdsRef.current.has(latestTask.task_id)) {
+        shownAdjustmentTaskIdsRef.current.add(latestTask.task_id);
+        const subject = adjustmentSubject(taskType);
+        if (latestTask.status === 'success') {
+          showToast(event.task.message || `${subject}已按要求调整`, 'success');
+        } else {
+          showToast(latestTask.error || event.task.message || `${subject} AI 调整失败`, 'error');
+        }
+      }
+
       setState((prev) => {
-        if (hasOwnField(technicalPlan, 'bidDocumentAdjustmentTask')) {
-          prev = { ...prev, bidDocumentAdjustmentTask: trimTaskLogs(technicalPlan.bidDocumentAdjustmentTask) };
-        }
-        if (hasOwnField(technicalPlan, 'documentAdjustmentEnabled')) {
-          prev = { ...prev, documentAdjustmentEnabled: technicalPlan.documentAdjustmentEnabled };
-        }
-        if (taskType === 'bid-document-adjustment') {
-          return { ...prev, ...technicalPlan,
-            bidDocumentAdjustmentTask: trimTaskLogs(technicalPlan.bidDocumentAdjustmentTask) || latestTask };
-        }
-        if (taskType === 'bid-section-extraction') {
-          return {
-            ...prev,
-            bidSectionExtractionTask: trimTaskLogs(technicalPlan.bidSectionExtractionTask) || latestTask,
-            bidSectionMode: technicalPlan.bidSectionMode ?? prev.bidSectionMode,
-            bidSectionAutoEnabled: technicalPlan.bidSectionAutoEnabled ?? prev.bidSectionAutoEnabled,
-            bidSectionAutoMode: hasOwnField(technicalPlan, 'bidSectionAutoMode') ? technicalPlan.bidSectionAutoMode ?? null : prev.bidSectionAutoMode,
-            bidSections: Array.isArray(technicalPlan.bidSections) ? technicalPlan.bidSections : prev.bidSections,
-            bidSectionExtractionStatus: technicalPlan.bidSectionExtractionStatus ?? prev.bidSectionExtractionStatus,
-            bidSectionExtractionError: hasOwnField(technicalPlan, 'bidSectionExtractionError') ? technicalPlan.bidSectionExtractionError : prev.bidSectionExtractionError,
-            tenderFile: technicalPlan.tenderFile ?? prev.tenderFile,
-            bidAnalysisTask: hasOwnField(technicalPlan, 'bidAnalysisTask') ? trimTaskLogs(technicalPlan.bidAnalysisTask) : prev.bidAnalysisTask,
-            bidAnalysisTasks: hasOwnField(technicalPlan, 'bidAnalysisTasks') ? (technicalPlan.bidAnalysisTasks || {}) : prev.bidAnalysisTasks,
-            bidAnalysisProgress: technicalPlan.bidAnalysisProgress ?? prev.bidAnalysisProgress,
-            projectOverview: technicalPlan.projectOverview ?? prev.projectOverview,
-            techRequirements: technicalPlan.techRequirements ?? prev.techRequirements,
-            outlineData: hasOwnField(technicalPlan, 'outlineData') ? (technicalPlan.outlineData || null) : prev.outlineData,
-            outlineWordControlSnapshot: hasOwnField(technicalPlan, 'outlineWordControlSnapshot') ? technicalPlan.outlineWordControlSnapshot : prev.outlineWordControlSnapshot,
-            outlineGenerationTask: hasOwnField(technicalPlan, 'outlineGenerationTask') ? trimTaskLogs(technicalPlan.outlineGenerationTask) : prev.outlineGenerationTask,
-            referenceKnowledgeDocumentIds: Array.isArray(technicalPlan.referenceKnowledgeDocumentIds) ? technicalPlan.referenceKnowledgeDocumentIds : prev.referenceKnowledgeDocumentIds,
-            globalFactsTask: hasOwnField(technicalPlan, 'globalFactsTask') ? trimTaskLogs(technicalPlan.globalFactsTask) : prev.globalFactsTask,
-            globalFactsAdjustmentTask: hasOwnField(technicalPlan, 'globalFactsAdjustmentTask') ? trimTaskLogs(technicalPlan.globalFactsAdjustmentTask) : prev.globalFactsAdjustmentTask,
-            globalFacts: hasOwnField(technicalPlan, 'globalFacts') ? (technicalPlan.globalFacts || []) : prev.globalFacts,
-            contentGenerationTask: hasOwnField(technicalPlan, 'contentGenerationTask') ? trimTaskLogs(technicalPlan.contentGenerationTask) : prev.contentGenerationTask,
-            contentGenerationOptions: hasOwnField(technicalPlan, 'contentGenerationOptions') ? technicalPlan.contentGenerationOptions : prev.contentGenerationOptions,
-            contentGenerationSections: hasOwnField(technicalPlan, 'contentGenerationSections') ? (technicalPlan.contentGenerationSections || {}) : prev.contentGenerationSections,
-            contentGenerationPlans: hasOwnField(technicalPlan, 'contentGenerationPlans') ? (technicalPlan.contentGenerationPlans || {}) : prev.contentGenerationPlans,
-            contentGenerationRuntime: hasOwnField(technicalPlan, 'contentGenerationRuntime') ? technicalPlan.contentGenerationRuntime : prev.contentGenerationRuntime,
-          };
-        }
-
-        if (taskType === 'bid-analysis') {
-          const outlineDataReset = hasOwnField(technicalPlan, 'outlineData') && technicalPlan.outlineData === null;
-          return {
-            ...prev,
-            bidAnalysisTask: trimTaskLogs(technicalPlan.bidAnalysisTask) || latestTask,
-            bidAnalysisMode: technicalPlan.bidAnalysisMode ?? prev.bidAnalysisMode,
-            bidAnalysisSelectedTaskIds: Array.isArray(technicalPlan.bidAnalysisSelectedTaskIds)
-              ? technicalPlan.bidAnalysisSelectedTaskIds
-              : prev.bidAnalysisSelectedTaskIds,
-            bidAnalysisTasks: {
-              ...prev.bidAnalysisTasks,
-              ...(technicalPlan.bidAnalysisTasks || {}),
-              ...(event.bidItem ? { [event.bidItem.id]: event.bidItem } : {}),
-            },
-            bidAnalysisProgress: technicalPlan.bidAnalysisProgress ?? prev.bidAnalysisProgress,
-            projectOverview: technicalPlan.projectOverview ?? prev.projectOverview,
-            techRequirements: technicalPlan.techRequirements ?? prev.techRequirements,
-            outlineGenerationTask: outlineDataReset ? undefined : prev.outlineGenerationTask,
-            globalFactsTask: outlineDataReset ? undefined : prev.globalFactsTask,
-            globalFactsAdjustmentTask: outlineDataReset ? undefined : prev.globalFactsAdjustmentTask,
-            globalFacts: outlineDataReset ? [] : prev.globalFacts,
-            contentGenerationTask: outlineDataReset ? undefined : prev.contentGenerationTask,
-            contentGenerationSections: outlineDataReset ? {} : prev.contentGenerationSections,
-            contentGenerationPlans: outlineDataReset ? {} : prev.contentGenerationPlans,
-            contentGenerationRuntime: outlineDataReset ? undefined : prev.contentGenerationRuntime,
-            outlineWordControlSnapshot: outlineDataReset ? undefined : prev.outlineWordControlSnapshot,
-            outlineData: hasOwnField(technicalPlan, 'outlineData') ? (technicalPlan.outlineData || null) : prev.outlineData,
-          };
-        }
-
         if (taskType === 'outline-generation') {
           const hasOutlineData = hasOwnField(technicalPlan, 'outlineData');
           const nextOutlineData = hasOutlineData ? (technicalPlan.outlineData || null) : prev.outlineData;
@@ -597,6 +834,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           return {
             ...prev,
             outlineGenerationTask: trimTaskLogs(technicalPlan.outlineGenerationTask) || latestTask,
+            documentFoundation: technicalPlan.documentFoundation ?? prev.documentFoundation,
             outlineMode: technicalPlan.outlineMode ?? prev.outlineMode,
             outlineExpansionMode: technicalPlan.outlineExpansionMode ?? prev.outlineExpansionMode,
             outlineWordControlOptions: technicalPlan.outlineWordControlOptions ?? prev.outlineWordControlOptions,
@@ -623,6 +861,12 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
             ...prev,
             outlineAdjustmentTask: trimTaskLogs(technicalPlan.outlineAdjustmentTask) || latestTask,
             outlineData: hasOutlineData ? (technicalPlan.outlineData || null) : prev.outlineData,
+            bidTemplateExists: hasOwnField(technicalPlan, 'bidTemplateExists') ? Boolean(technicalPlan.bidTemplateExists) : prev.bidTemplateExists,
+            bidTemplateChapterIds: hasOwnField(technicalPlan, 'bidTemplateChapterIds') ? technicalPlan.bidTemplateChapterIds : prev.bidTemplateChapterIds,
+            bidTemplateExtractionTask: hasOwnField(technicalPlan, 'bidTemplateExtractionTask') ? trimTaskLogs(technicalPlan.bidTemplateExtractionTask) : prev.bidTemplateExtractionTask,
+            globalFacts: hasOwnField(technicalPlan, 'globalFacts') ? (technicalPlan.globalFacts || []) : prev.globalFacts,
+            globalFactsTask: hasOwnField(technicalPlan, 'globalFactsTask') ? trimTaskLogs(technicalPlan.globalFactsTask) : prev.globalFactsTask,
+            globalFactsAdjustmentTask: hasOwnField(technicalPlan, 'globalFactsAdjustmentTask') ? trimTaskLogs(technicalPlan.globalFactsAdjustmentTask) : prev.globalFactsAdjustmentTask,
             contentGenerationTask: hasOwnField(technicalPlan, 'contentGenerationTask') ? trimTaskLogs(technicalPlan.contentGenerationTask) : prev.contentGenerationTask,
             contentGenerationSections: hasOwnField(technicalPlan, 'contentGenerationSections') ? (technicalPlan.contentGenerationSections || {}) : prev.contentGenerationSections,
             contentGenerationPlans: hasOwnField(technicalPlan, 'contentGenerationPlans') ? (technicalPlan.contentGenerationPlans || {}) : prev.contentGenerationPlans,
@@ -667,6 +911,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
             ...prev,
             globalFactsAdjustmentTask: trimTaskLogs(technicalPlan.globalFactsAdjustmentTask) || latestTask,
             globalFacts: hasGlobalFacts ? (technicalPlan.globalFacts || []) : prev.globalFacts,
+            outlineData: hasOwnField(technicalPlan, 'outlineData') ? technicalPlan.outlineData ?? null : prev.outlineData,
             contentGenerationTask: hasOwnField(technicalPlan, 'contentGenerationTask') ? trimTaskLogs(technicalPlan.contentGenerationTask) : prev.contentGenerationTask,
             contentGenerationSections: hasOwnField(technicalPlan, 'contentGenerationSections') ? (technicalPlan.contentGenerationSections || {}) : prev.contentGenerationSections,
             contentGenerationPlans: hasOwnField(technicalPlan, 'contentGenerationPlans') ? (technicalPlan.contentGenerationPlans || {}) : prev.contentGenerationPlans,
@@ -706,36 +951,17 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         return prev;
       });
     });
-    window.yibiao.tasks.getActiveTasks().catch((error) => {
+    window.milobid.tasks.getActiveTasks().catch((error) => {
       console.warn('获取后台任务状态失败', error);
     });
 
     return unsubscribe;
-  }, [setState, showToast]);
-
-  useEffect(() => {
-    if (state.step !== 'document-analysis') {
-      return;
-    }
-    if (!state.tenderFile) {
-      setTenderMarkdown('');
-      return;
-    }
-    let mounted = true;
-    window.yibiao?.technicalPlan.readTenderMarkdown().then((markdown) => {
-      if (mounted) setTenderMarkdown(markdown || '');
-    }).catch((error) => {
-      if (mounted) showToast(error instanceof Error ? error.message : '读取招标文件 Markdown 失败', 'error');
-    });
-    return () => {
-      mounted = false;
-    };
-  }, [showToast, state.step, state.tenderFile]);
+  }, [applyDocumentAdjustment, isWebRuntime, setState, showSectionAdjustmentOutcome, showToast]);
 
   const loadExportTemplates = useCallback(async () => {
     setExportTemplatesLoading(true);
     try {
-      const templates = await window.yibiao?.templates.list();
+      const templates = await window.milobid?.templates.list();
       const nextTemplates = templates || [];
       setExportTemplates(nextTemplates);
     } catch (error) {
@@ -747,8 +973,8 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   }, [showToast]);
 
   useEffect(() => {
-    if (state.step === 'generation-settings') void loadExportTemplates();
-  }, [loadExportTemplates, state.step]);
+    if (showQuickSetup || advancedSettingsOpen) void loadExportTemplates();
+  }, [advancedSettingsOpen, loadExportTemplates, showQuickSetup]);
 
   // 检查不通过时只提示转入正文修复，成功导出才提供文件入口。
   const runExportWord = async () => {
@@ -769,7 +995,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         warnings: [],
       });
 
-      unsubscribe = window.yibiao?.export.onWordExportProgress((event: WordExportProgressEvent) => {
+      unsubscribe = window.milobid?.export.onWordExportProgress((event: WordExportProgressEvent) => {
         if (event.requestId && event.requestId !== requestId) {
           return;
         }
@@ -785,7 +1011,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         }));
       });
 
-      const result = await window.yibiao?.export.exportWord({
+      const result = await window.milobid?.export.exportWord({
         requestId,
         source: 'technical-plan',
       });
@@ -796,57 +1022,85 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       }
       if (result?.success === false) {
         const message = result.message || '本次未导出 Word。';
-        setExportProgress({ open: true, running: false, progress: 100, message, warnings: [] });
-        // 尚未启用 AI 调整时由用户确认是否启用并修复。
-        if (result.adjustment_failure_id) {
-          setAdjustmentEnableDialog({ exportFailureId: result.adjustment_failure_id, exportMessage: message });
-          return;
-        }
-        showToast(message, 'info');
+        const sectionIssues = readExportSectionIssues(result, state.outlineData.outline);
+        setExportProgress({ open: true, running: false, progress: 100, warnings: [],
+          message: sectionIssues?.length ? result.autoRepairError || '' : message,
+          error: result.adjustment_failure_id ? message : undefined,
+          sectionIssues,
+          adjustmentFailureId: result.adjustment_failure_id,
+        });
+        if (!sectionIssues?.length) showToast(message, 'info');
         return;
+      }
+      if (result?.assetId) {
+        setLatestExportedAsset({ id: result.assetId, fileName: result.fileName });
       }
       setExportProgress((prev) => ({
         ...prev,
         open: true,
         running: false,
         progress: 100,
+        showPreview: result?.locked ? true : prev.showPreview,
+        locked: Boolean(result?.locked),
+        previewPages: result?.previewPages,
         message: result?.message || 'Word 已导出，请打开文档核对图片、表格和版式。',
         warnings: result?.warnings || prev.warnings,
-        filePath: result?.path,
+        filePath: result?.locked ? undefined : result?.path,
+        assetId: result?.assetId,
+        fileName: result?.fileName,
       }));
-      showToast(result?.message || 'Word 已导出', result?.warnings?.length ? 'info' : 'success');
+      void refreshCommercialAccount();
+      showToast(result?.message || 'Word 已导出', (result?.warnings?.length || result?.locked) ? 'info' : 'success');
     } catch (error) {
       const message = error instanceof Error ? error.message : '导出 Word 失败';
+      const detail = isWebRuntime && error instanceof BridgeError && error.code === 'INVALID_SECTION_BODY'
+        ? error.detail : undefined;
+      const sectionId = detail && typeof detail === 'object' && 'sectionId' in detail
+        && typeof detail.sectionId === 'string' ? detail.sectionId : undefined;
+      const sectionIssues = readExportSectionIssues(detail, state.outlineData.outline);
+      const repairable = !sectionIssues?.length && sectionId && collectLeafItems(state.outlineData.outline)
+        .some(item => item.id === sectionId && item.content_mode === 'ai-generate');
       setExportProgress((prev) => ({
         ...prev,
         open: true,
         running: false,
         progress: 100,
-        message,
+        message: sectionIssues?.length ? '' : message,
         error: message,
+        invalidSectionId: repairable ? sectionId : undefined,
+        sectionIssues,
       }));
-      showToast(message, 'error');
+      if (!sectionIssues?.length) showToast(message, 'error');
     } finally {
       unsubscribe?.();
     }
   };
 
-  const handleOpenExportedFile = async () => {
-    if (!exportProgress.filePath) return;
+  const openInvalidSection = (sectionId: string) => {
+    setExportProgress(initialExportProgress);
+    setSectionRepairRequest({ sectionId });
+    void switchStep('content-edit');
+  };
 
+  const handleOpenExportedFile = async () => {
+    if (isWebRuntime && exportProgress.assetId) {
+      await downloadWordAsset(exportProgress.assetId, exportProgress.fileName);
+      return;
+    }
+    if (!exportProgress.filePath) return;
     try {
-      await window.yibiao?.export.openFile(exportProgress.filePath);
+      await window.milobid?.export.openFile(exportProgress.filePath);
     } catch (error) {
       const message = error instanceof Error ? error.message : '打开文件失败';
       showToast(message, 'error');
     }
   };
 
-  // 使用“长嘛样”保存的模板直接导出，不再临时改选。
+  // 使用「导出模板」中保存的模板直接导出，不再临时改选。
   const exportWordWithConfiguredTemplate = async () => {
     const templateId = state.exportTemplateId.trim();
     if (!templateId) {
-      showToast('请先到生成设置的“长嘛样”选择导出模板', 'info');
+      showToast('请先到「生成设置 → 导出模板」选择模板', 'info');
       return;
     }
     await runExportWord();
@@ -857,7 +1111,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   };
 
   const saveBusinessFillReview = async (submission: BusinessFillReviewSubmission) => {
-    const saved = await window.yibiao!.technicalPlan.saveBusinessFillReview(submission);
+    const saved = await window.milobid!.technicalPlan.saveBusinessFillReview(submission);
     setState((prev) => ({ ...prev, ...saved }));
   };
 
@@ -871,7 +1125,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       throw error;
     } finally {
       try {
-        const latestState = await window.yibiao!.technicalPlan.loadState();
+        const latestState = await window.milobid!.technicalPlan.loadState();
         setState(latestState);
       } catch (error) {
         const message = `刷新技术方案状态失败：${error instanceof Error ? error.message : String(error)}`;
@@ -882,87 +1136,505 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
     }
   };
 
-  // 重置整个投标流程，并在成功、失败时同步后台实际状态。
-  const resetTechnicalPlan = async () => {
-    if (isResetting) return;
-    if (!window.confirm('会清空整个技术方案编写进度，是否确认？')) {
-      return;
-    }
-
-    setIsResetting(true);
-    showToast('正在重置技术方案，将停止后台任务并清理工作区文件，请稍候…', 'info');
-    try {
-      const result = await runAndRefreshTechnicalPlan(async () => {
-        const response = await window.yibiao!.technicalPlan.clear();
-        if (!response.success) throw new Error(response.message || '重置技术方案失败');
-        return response;
-      });
-      showToast(result.message || '技术方案已重置', 'success');
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : '重置技术方案失败', 'error');
-    } finally {
-      setIsResetting(false);
-    }
+  // 重置正文阶段；清理报错后也同步已提交的正文状态。
+  const resetContentGeneration = async () => {
+    await runAndRefreshTechnicalPlan(() => window.milobid!.technicalPlan.resetContentGeneration());
   };
 
   const saveContentGenerationOptions = async (contentGenerationOptions: ContentGenerationOptions) => {
-    const saved = await window.yibiao?.technicalPlan.saveContentGenerationOptions(contentGenerationOptions);
-    setState((prev) => ({ ...prev, ...(saved || {}), contentGenerationOptions }));
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ contentGenerationOptions });
+    setState(prev => ({ ...prev, contentGenerationOptions: saved?.contentGenerationOptions ?? contentGenerationOptions }));
   };
 
-  // 重置正文阶段；清理报错后也同步已提交的正文状态。
-  const resetContentGeneration = async () => {
-    await runAndRefreshTechnicalPlan(() => window.yibiao!.technicalPlan.resetContentGeneration());
-  };
-
-  // 保存全局事实后同步快照，包含已失效的正文与任务。
+  // 保存后同步当前方案口径及任务状态。
   const saveGlobalFacts = async (globalFacts: GlobalFactGroupState[]) => {
-    await runAndRefreshTechnicalPlan(() => window.yibiao!.technicalPlan.saveGlobalFacts(globalFacts));
+    await runAndRefreshTechnicalPlan(() => window.milobid!.technicalPlan.saveGlobalFacts(globalFacts));
   };
 
   // 保存目录后同步快照，不用提交前的目录覆盖后台实际结果。
   const saveOutline = async (request: SaveOutlineRequest) => {
-    await runAndRefreshTechnicalPlan(() => window.yibiao!.technicalPlan.saveOutline(request));
+    await runAndRefreshTechnicalPlan(() => window.milobid!.technicalPlan.saveOutline(request));
   };
 
   const saveOutlineSelection = async (request: SaveOutlineSelectionRequest) => {
-    await window.yibiao?.technicalPlan.saveOutlineSelection(request);
+    await window.milobid?.technicalPlan.saveOutlineSelection(request);
   };
 
   const saveGenerationOutlineMode = async (outlineMode: TechnicalPlanState['outlineMode']) => {
-    const saved = await window.yibiao!.technicalPlan.saveGenerationConfig({ outlineMode });
-    setState((prev) => ({ ...prev, outlineMode: saved.outlineMode }));
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ outlineMode });
+    setState((prev) => ({ ...prev, outlineMode: saved?.outlineMode ?? outlineMode }));
   };
 
   const saveGenerationOutlineExpansionMode = async (outlineExpansionMode: TechnicalPlanState['outlineExpansionMode']) => {
-    const saved = await window.yibiao!.technicalPlan.saveGenerationConfig({ outlineExpansionMode });
-    setState((prev) => ({ ...prev, outlineExpansionMode: saved.outlineExpansionMode }));
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ outlineExpansionMode });
+    setState((prev) => ({ ...prev, outlineExpansionMode: saved?.outlineExpansionMode ?? outlineExpansionMode }));
   };
 
   const saveGenerationWordControlOptions = async (outlineWordControlOptions: OutlineWordControlOptions) => {
-    const saved = await window.yibiao!.technicalPlan.saveGenerationConfig({ outlineWordControlOptions });
-    setState((prev) => ({ ...prev, outlineWordControlOptions: saved.outlineWordControlOptions }));
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ outlineWordControlOptions });
+    setState((prev) => ({
+      ...prev,
+      outlineWordControlOptions: saved?.outlineWordControlOptions ?? outlineWordControlOptions,
+    }));
   };
 
   const saveGenerationReferenceKnowledge = async (referenceKnowledgeDocumentIds: string[]) => {
-    const saved = await window.yibiao!.technicalPlan.saveGenerationConfig({ referenceKnowledgeDocumentIds });
-    setState((prev) => ({ ...prev, referenceKnowledgeDocumentIds: saved.referenceKnowledgeDocumentIds }));
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ referenceKnowledgeDocumentIds });
+    setState((prev) => ({
+      ...prev,
+      referenceKnowledgeDocumentIds: saved?.referenceKnowledgeDocumentIds ?? referenceKnowledgeDocumentIds,
+    }));
   };
 
   const saveGenerationGlobalFactsMode = async (globalFactsMode: GlobalFactsMode) => {
-    const saved = await window.yibiao!.technicalPlan.saveGenerationConfig({ globalFactsMode });
-    setState((prev) => ({ ...prev, globalFactsMode: saved.globalFactsMode }));
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ globalFactsMode });
+    setState((prev) => ({ ...prev, globalFactsMode: saved?.globalFactsMode ?? globalFactsMode }));
   };
 
   const saveGenerationExportTemplate = async (exportTemplateId: string) => {
-    const saved = await window.yibiao!.technicalPlan.saveGenerationConfig({ exportTemplateId });
-    setState((prev) => ({ ...prev, exportTemplateId: saved.exportTemplateId }));
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ exportTemplateId });
+    setState((prev) => ({ ...prev, exportTemplateId: saved?.exportTemplateId ?? exportTemplateId }));
   };
 
   // 独立保存模板样式范围，只合并本字段，避免覆盖同时保存的模板和任务状态。
   const saveGenerationExportTemplateScope = async (exportTemplateScope: ExportTemplateScope) => {
-    const saved = await window.yibiao!.technicalPlan.saveGenerationConfig({ exportTemplateScope });
-    setState((prev) => ({ ...prev, exportTemplateScope: saved.exportTemplateScope }));
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ exportTemplateScope });
+    setState((prev) => ({ ...prev, exportTemplateScope: saved?.exportTemplateScope ?? exportTemplateScope }));
+  };
+
+  const saveBidFormatMode = async (
+    bidFormatMode: BidFormatMode,
+    linkedPatch?: { exportTemplateId?: string; contentGenerationOptions?: ContentGenerationOptions },
+  ) => {
+    const patch: Record<string, unknown> = { bidFormatMode };
+    if (linkedPatch?.exportTemplateId !== undefined) patch.exportTemplateId = linkedPatch.exportTemplateId;
+    if (linkedPatch?.contentGenerationOptions) patch.contentGenerationOptions = linkedPatch.contentGenerationOptions;
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig(patch);
+    setState((prev) => ({
+      ...prev,
+      bidFormatMode: saved?.bidFormatMode ?? bidFormatMode,
+      exportTemplateId: saved?.exportTemplateId ?? linkedPatch?.exportTemplateId ?? prev.exportTemplateId,
+      contentGenerationOptions: saved?.contentGenerationOptions ?? linkedPatch?.contentGenerationOptions ?? prev.contentGenerationOptions,
+    }));
+  };
+
+  const saveTargetPages = async (targetPages: number, outlineWordControlOptions: OutlineWordControlOptions) => {
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({
+      targetPages,
+      outlineWordControlOptions,
+    });
+    setState((prev) => ({
+      ...prev,
+      targetPages: saved?.targetPages ?? targetPages,
+      outlineWordControlOptions: saved?.outlineWordControlOptions ?? outlineWordControlOptions,
+    }));
+  };
+
+  const saveModelPresetId = async (modelPresetId: string) => {
+    const saved = await window.milobid!.technicalPlan.saveGenerationConfig({ modelPresetId });
+    setState((prev) => ({ ...prev, modelPresetId: saved?.modelPresetId ?? modelPresetId }));
+  };
+
+  const handleAiRefineChapter = async (chapter: OutlineItem, range: '3-5' | '6-10') => {
+    const requirement = `请将章节「${chapter.number} ${chapter.title}」按照招标评分要点与现场工程施工逻辑，细化拆分为 ${range} 条具体可执行的子目（保留其余章节结构不变），每条子目补充清晰的编制要点描述。`;
+    if (!isWebRuntime || !window.milobid?.tasks.startOutlineAdjustment) {
+      setAdjustmentDraft({ type: 'outline-adjustment', requirement });
+      return;
+    }
+    try {
+      const result = await window.milobid.tasks.startOutlineAdjustment({
+        requirement,
+        confirmInvalidateContent: Boolean(adjustmentClears),
+      });
+      if (!result?.success || !result.taskId) {
+        throw new Error('启动 AI 细化子目失败');
+      }
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        outlineAdjustmentTask: {
+          task_id: result.taskId,
+          type: 'outline-adjustment',
+          status: result.status,
+          progress: 5,
+          logs: [`正在按评分细则细化「${chapter.title}」（${range} 条子目）...`],
+          started_at: now,
+          updated_at: now,
+        },
+      }));
+      showToast(`已启动「${chapter.title}」AI 拆解（${range} 条子目）`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'AI 细化子目失败', 'error');
+    }
+  };
+
+  const handlePageBudgetTrim = async (payload: { targetPages: number; targetWords: number; requirement: string }) => {
+    try {
+      const nextWordOptions: OutlineWordControlOptions = {
+        minimumWords: Math.max(1000, Math.round((payload.targetWords * 0.9) / 1000) * 1000),
+        maximumWords: Math.max(2000, Math.round((payload.targetWords * 1.1) / 1000) * 1000),
+        sectionWords: state.outlineWordControlOptions?.sectionWords || 3000,
+      };
+      await saveTargetPages(payload.targetPages, nextWordOptions);
+
+      if (isWebRuntime && window.milobid?.tasks.startBidDocumentAdjustment) {
+        if (!state.documentAdjustmentEnabled && window.milobid.technicalPlan.enableDocumentAdjustment) {
+          const enabled = await window.milobid.technicalPlan.enableDocumentAdjustment({});
+          applyDocumentAdjustment(enabled);
+        }
+        const result = await window.milobid.tasks.startBidDocumentAdjustment({ requirement: payload.requirement });
+        if (!result?.success || !result.task) {
+          throw new Error('启动按页数精简任务失败');
+        }
+        applyDocumentAdjustment({
+          bidDocumentAdjustmentTask: result.task,
+          documentAdjustmentEnabled: true,
+          documentAdjustmentHistory: result.documentAdjustmentHistory,
+          documentAdjustmentConversation: result.documentAdjustmentConversation,
+        });
+        showToast(`已启动整本按页数调整任务（目标约 ${payload.targetPages} 页）`, 'success');
+      } else {
+        setDocumentAdjustmentDialog({ requirement: payload.requirement });
+        showToast(`目标篇幅已更新为约 ${payload.targetPages} 页，请在调整窗口中确认提交`, 'info');
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '发起按页数调整失败', 'error');
+      throw error;
+    }
+  };
+
+  const handleAiSupplementScoringPoint = async (point: ScoringPointItem) => {
+    const requirement = `请针对当前大纲尚未覆盖的招标评分点「${point.title}」（分值权重：${point.weight === null ? '未单列' : `${point.weight} 分`}；评分要求：${point.requirement || '完整响应该项技术评分细则'}），在当前目录结构中最合理的位置增补专门的对应章节或子目（保留其余已有章节结构与编排不变），并写明该新增章节的编制思路与关键技术响应点。`;
+    if (!isWebRuntime || !window.milobid?.tasks.startOutlineAdjustment) {
+      setAdjustmentDraft({ type: 'outline-adjustment', requirement });
+      return;
+    }
+    try {
+      const result = await window.milobid.tasks.startOutlineAdjustment({
+        requirement,
+        confirmInvalidateContent: Boolean(adjustmentClears),
+      });
+      if (!result?.success || !result.taskId) {
+        throw new Error('启动 AI 增补章节失败');
+      }
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        outlineAdjustmentTask: {
+          task_id: result.taskId,
+          type: 'outline-adjustment',
+          status: result.status,
+          progress: 8,
+          logs: [`正在针对评分点「${point.title}」（${point.weight}分）增补对应章节...`],
+          started_at: now,
+          updated_at: now,
+        },
+      }));
+      showToast(`已启动 AI 针对「${point.title}」自动增补章节`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'AI 增补章节失败', 'error');
+    }
+  };
+
+  const persistResolvedConsistencyIssues = useCallback(async (nextResolved: Record<string, ResolvedConsistencyIssueRecord>) => {
+    setState((prev) => ({ ...prev, resolvedConsistencyIssues: nextResolved }));
+    try {
+      await window.milobid?.technicalPlan?.saveResolvedConsistencyIssues?.(nextResolved);
+    } catch {
+      // 保留本地状态，避免打断用户流程
+    }
+  }, [setState]);
+
+  // 监听阶段 5 一致性 AI 修复后台任务：实时跟踪进度，完成后自动核销并记录变更摘要
+  useEffect(() => {
+    if (!activeConsistencyFix) return;
+    const task = activeConsistencyFix.taskType === 'section-adjustment'
+      ? state.sectionAdjustmentTask
+      : state.bidDocumentAdjustmentTask;
+    if (!task || task.task_id !== activeConsistencyFix.taskId) return;
+    if (task.status === 'running' || task.status === 'pausing') return;
+
+    if (task.status === 'success') {
+      const now = new Date().toISOString();
+      const adjustmentStats = activeConsistencyFix.taskType === 'bid-document-adjustment'
+        ? state.bidDocumentAdjustmentTask?.stats?.adjustment
+        : undefined;
+      const summaryText = adjustmentStats?.summary
+        || task.message
+        || `已完成「${activeConsistencyFix.subjects.join('、')}」的一致性统一修订`;
+      const nextResolved: Record<string, ResolvedConsistencyIssueRecord> = {
+        ...(state.resolvedConsistencyIssues || {}),
+      };
+      activeConsistencyFix.issueKeys.forEach((issueKey, idx) => {
+        nextResolved[issueKey] = {
+          issueKey,
+          subject: activeConsistencyFix.subjects[idx] || '一致性冲突',
+          summary: summaryText,
+          sectionIds: adjustmentStats?.changed_node_ids,
+          resolvedAt: now,
+          taskId: task.task_id,
+        };
+      });
+      void persistResolvedConsistencyIssues(nextResolved);
+      setLastFixErrors((prev) => {
+        const next = { ...prev };
+        activeConsistencyFix.issueKeys.forEach((k) => delete next[k]);
+        return next;
+      });
+      // 正文已更新，清除旧导出缓存提示用户重新合成最新成品
+      setExportProgress((prev) => (prev.assetId ? { ...prev, assetId: undefined, fileName: undefined, showPreview: false } : prev));
+      setLatestExportedAsset(null);
+      setActiveConsistencyFix(null);
+      showToast(`已完成「${activeConsistencyFix.subjects.slice(0, 2).join('、')}${activeConsistencyFix.subjects.length > 2 ? ` 等 ${activeConsistencyFix.subjects.length} 项` : ''}」AI 修复并自动核销`, 'success');
+      return;
+    }
+
+    const errMsg = task.error || task.message || 'AI 修复任务未完成，请重试';
+    setLastFixErrors((prev) => {
+      const next = { ...prev };
+      activeConsistencyFix.issueKeys.forEach((k) => {
+        next[k] = errMsg;
+      });
+      return next;
+    });
+    setActiveConsistencyFix(null);
+  }, [activeConsistencyFix, persistResolvedConsistencyIssues, showToast, state.bidDocumentAdjustmentTask, state.resolvedConsistencyIssues, state.sectionAdjustmentTask]);
+
+  const activeConsistencyFixView = useMemo<ActiveConsistencyFixView | null>(() => {
+    if (!activeConsistencyFix) return null;
+    const task = activeConsistencyFix.taskType === 'section-adjustment'
+      ? state.sectionAdjustmentTask
+      : state.bidDocumentAdjustmentTask;
+    const progressVal = task?.task_id === activeConsistencyFix.taskId
+      ? Math.max(8, Math.min(99, task.progress || 12))
+      : 10;
+    const latestLog = task?.logs?.[task.logs.length - 1];
+    const message = (task?.task_id === activeConsistencyFix.taskId ? (task.message || latestLog) : '')
+      || `正在修订「${activeConsistencyFix.subjects.slice(0, 2).join('、')}」涉及章节...`;
+    return {
+      issueKeys: activeConsistencyFix.issueKeys,
+      taskId: activeConsistencyFix.taskId,
+      taskType: activeConsistencyFix.taskType,
+      progress: progressVal,
+      message,
+      status: task?.status || 'running',
+    };
+  }, [activeConsistencyFix, state.bidDocumentAdjustmentTask, state.sectionAdjustmentTask]);
+
+  const handleAiFixConsistencyIssue = async (issue: ContentConsistencyIssue, key: string) => {
+    if (activeConsistencyFix || fixingIssueKey) {
+      showToast('当前已有 AI 修复任务正在执行，请等待完成后继续', 'info');
+      return;
+    }
+    const sectionIds = Array.from(new Set((issue.evidence || []).map((ev) => ev.sectionId).filter(Boolean)));
+    const requirement = `请修复全文一致性风险【${issue.subject}】：${issue.description}${issue.suggestion ? `。修改要求：${issue.suggestion}` : '。请严格对照全局锁定工程指标统一相关数值与表述。'}`;
+    setFixingIssueKey(key);
+    setLastFixErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    try {
+      if (isWebRuntime && sectionIds.length === 1 && !state.documentAdjustmentEnabled && window.milobid?.tasks.startSectionAdjustment) {
+        const result = await window.milobid.tasks.startSectionAdjustment({ sectionId: sectionIds[0], requirement });
+        if (!result?.success || !result.task) throw new Error('启动小节 AI 修复失败');
+        acceptSectionAdjustmentStart(result.task);
+        setActiveConsistencyFix({
+          issueKeys: [key],
+          subjects: [issue.subject],
+          taskId: result.task.task_id,
+          taskType: 'section-adjustment',
+        });
+        showToast(`已启动「${issue.subject}」AI 修复，进度将在问题卡片内实时更新`, 'info');
+        return;
+      }
+      if (isWebRuntime && window.milobid?.tasks.startBidDocumentAdjustment) {
+        if (!state.documentAdjustmentEnabled && window.milobid.technicalPlan.enableDocumentAdjustment) {
+          const enabled = await window.milobid.technicalPlan.enableDocumentAdjustment({});
+          applyDocumentAdjustment(enabled);
+        }
+        const result = await window.milobid.tasks.startBidDocumentAdjustment({
+          requirement,
+          ...(sectionIds.length ? { sectionIds } : {}),
+        });
+        if (!result?.success || !result.task) throw new Error('启动整本 AI 修复失败');
+        applyDocumentAdjustment({
+          bidDocumentAdjustmentTask: result.task,
+          documentAdjustmentEnabled: true,
+          documentAdjustmentHistory: result.documentAdjustmentHistory,
+          documentAdjustmentConversation: result.documentAdjustmentConversation,
+        });
+        setActiveConsistencyFix({
+          issueKeys: [key],
+          subjects: [issue.subject],
+          taskId: result.task.task_id,
+          taskType: 'bid-document-adjustment',
+        });
+        showToast(`已启动「${issue.subject}」跨节一致性 AI 修复`, 'info');
+        return;
+      }
+      setDocumentAdjustmentDialog({ requirement });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '一键 AI 修复启动失败';
+      setLastFixErrors((prev) => ({ ...prev, [key]: msg }));
+      showToast(msg, 'error');
+    } finally {
+      setFixingIssueKey(null);
+    }
+  };
+
+  const handleAiBatchFixConsistencyIssues = async (issues: Array<ContentConsistencyIssue & { key: string }>) => {
+    if (!issues.length) return;
+    if (activeConsistencyFix || fixingIssueKey) {
+      showToast('当前已有 AI 修复任务正在执行，请等待完成后继续', 'info');
+      return;
+    }
+    const issueKeys = issues.map((item) => item.key);
+    const subjects = issues.map((item) => item.subject);
+    const sectionIds = Array.from(new Set(
+      issues.flatMap((issue) => (issue.evidence || []).map((ev) => ev.sectionId).filter(Boolean)),
+    ));
+    const detailsText = issues
+      .map((issue, idx) => `${idx + 1}. 【${issue.subject}】${issue.description}${issue.suggestion ? `；建议：${issue.suggestion}` : ''}`)
+      .join('\n');
+    const requirement = `请一次性批量修复以下 ${issues.length} 项全文一致性冲突，严格保持全文口径统一且不改变其他无关段落：\n${detailsText}`;
+
+    setFixingIssueKey(issueKeys[0]);
+    try {
+      if (isWebRuntime && window.milobid?.tasks.startBidDocumentAdjustment) {
+        if (!state.documentAdjustmentEnabled && window.milobid.technicalPlan.enableDocumentAdjustment) {
+          const enabled = await window.milobid.technicalPlan.enableDocumentAdjustment({});
+          applyDocumentAdjustment(enabled);
+        }
+        const result = await window.milobid.tasks.startBidDocumentAdjustment({
+          requirement,
+          ...(sectionIds.length ? { sectionIds } : {}),
+        });
+        if (!result?.success || !result.task) throw new Error('启动批量 AI 修复失败');
+        applyDocumentAdjustment({
+          bidDocumentAdjustmentTask: result.task,
+          documentAdjustmentEnabled: true,
+          documentAdjustmentHistory: result.documentAdjustmentHistory,
+          documentAdjustmentConversation: result.documentAdjustmentConversation,
+        });
+        setActiveConsistencyFix({
+          issueKeys,
+          subjects,
+          taskId: result.task.task_id,
+          taskType: 'bid-document-adjustment',
+        });
+        showToast(`已启动 ${issues.length} 项一致性冲突批量 AI 修复`, 'info');
+        return;
+      }
+      setDocumentAdjustmentDialog({ requirement });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '启动批量 AI 修复失败', 'error');
+    } finally {
+      setFixingIssueKey(null);
+    }
+  };
+
+  const handleMarkIssueResolvedManually = async (issue: ContentConsistencyIssue & { key: string }) => {
+    const nextResolved: Record<string, ResolvedConsistencyIssueRecord> = {
+      ...(state.resolvedConsistencyIssues || {}),
+      [issue.key]: {
+        issueKey: issue.key,
+        subject: issue.subject,
+        summary: '已由人工核对确认无误并核销',
+        resolvedAt: new Date().toISOString(),
+      },
+    };
+    await persistResolvedConsistencyIssues(nextResolved);
+    showToast(`已将「${issue.subject}」标记为已核对`, 'success');
+  };
+
+  const refreshCommercialAccount = useCallback(async () => {
+    if (!window.milobid?.commercial) return;
+    try {
+      const account = await window.milobid.commercial.getAccount();
+      setCommercialAccount(account);
+    } catch {
+      // ignore if commercial service unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    if (hydrated || exportProgress.open) {
+      void refreshCommercialAccount();
+    }
+  }, [hydrated, contentStageMode, exportProgress.open, refreshCommercialAccount]);
+
+  const handleUnlockProjectExport = async () => {
+    if (!window.milobid?.commercial) return;
+    setUnlockingExport(true);
+    try {
+      const updated = await window.milobid.commercial.unlockExport();
+      setCommercialAccount(updated);
+      setExportProgress((prev) => ({
+        ...prev,
+        locked: false,
+        message: prev.assetId ? '已解锁完整版，可立即下载 DOCX 或发送成品至邮箱。' : prev.message,
+      }));
+      showToast(`已成功解锁完整版导出（当前剩余额度 ${updated.creditsBalance} 点）`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '解锁完整版失败', 'error');
+    } finally {
+      setUnlockingExport(false);
+    }
+  };
+
+  const handleDeliverEmail = async () => {
+    if (!deliveryEmail.trim()) {
+      showToast('请先输入接收邮箱地址', 'info');
+      return;
+    }
+    if (!window.milobid?.commercial) {
+      showToast(`已登记成品交付邮箱 ${deliveryEmail.trim()}`, 'success');
+      setChartDialogKind(null);
+      return;
+    }
+    setDeliveringEmail(true);
+    try {
+      const assetId = exportProgress.assetId || repairedWordAssetId;
+      const res = await window.milobid.commercial.deliverEmail({
+        recipientEmail: deliveryEmail.trim(),
+        ...(assetId ? { assetId } : {}),
+      });
+      showToast(res.message || `已将成品发送至 ${deliveryEmail.trim()}`, 'success');
+      setChartDialogKind(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '发送成品邮件失败', 'error');
+    } finally {
+      setDeliveringEmail(false);
+    }
+  };
+
+  const currentReadyExportAssetId = exportProgress.assetId || repairedWordAssetId || latestExportedAsset?.id;
+  const currentReadyExportFileName = exportProgress.fileName || documentTaskDetails?.file_name || latestExportedAsset?.fileName;
+
+  const handleDownloadWordFromStage5 = () => {
+    if (currentReadyExportAssetId) {
+      void downloadWordAsset(currentReadyExportAssetId, currentReadyExportFileName);
+      return;
+    }
+    void exportWordWithConfiguredTemplate();
+  };
+
+  const handlePreviewPdfFromStage5 = () => {
+    if (currentReadyExportAssetId) {
+      setExportProgress((prev) => ({
+        ...prev,
+        open: true,
+        running: false,
+        progress: 100,
+        showPreview: true,
+        assetId: currentReadyExportAssetId,
+        fileName: currentReadyExportFileName,
+      }));
+      return;
+    }
+    void exportWordWithConfiguredTemplate();
   };
 
   const handleExportTemplateSaved = async (template: ExportTemplateRecord) => {
@@ -975,7 +1647,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   };
 
   const openBidTemplate = async () => {
-    const result = await window.yibiao?.technicalPlan.openBidTemplate();
+    const result = await window.milobid?.technicalPlan.openBidTemplate();
     if (!result?.success) {
       showToast(result?.message || '无法打开投标模版', 'error');
     }
@@ -990,20 +1662,22 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
   const isGlobalFactsGenerating = state.globalFactsTask?.status === 'running' || state.globalFactsTask?.status === 'pausing';
   const globalFactsConfigLocked = generationConfigLocked || isGlobalFactsGenerating || isGlobalFactsAdjusting;
   const contentConfigLocked = generationConfigLocked;
-  const isFactsAiStep = state.step === 'global-facts';
-  const isDocumentAiStep = state.step === 'content-edit';
-  const isDocumentAdjusting = state.bidDocumentAdjustmentTask?.status === 'running' || state.bidDocumentAdjustmentTask?.status === 'pausing';
-  const isAiAdjusting = isDocumentAiStep ? isDocumentAdjusting : isFactsAiStep ? isGlobalFactsAdjusting : isOutlineAdjusting;
-  const aiAdjustDisabled = isDocumentAiStep ? !state.outlineData || Boolean(exportBlockingTask) || isExporting : isFactsAiStep
+  const isFactsAiStep = showSchemeFacts && workbenchStep === 'content-edit';
+  const adjustmentType: AdjustmentTaskType = isFactsAiStep ? 'global-facts-adjustment' : 'outline-adjustment';
+  const webAdjustmentBlocked = isWebRuntime && (Boolean(exportBlockingTask) || submittingAdjustment);
+  const isAiAdjusting = isFactsAiStep ? isGlobalFactsAdjusting : isOutlineAdjusting;
+  const aiAdjustDisabled = webAdjustmentBlocked || (isFactsAiStep
     ? !state.globalFacts.length || isGlobalFactsGenerating || isGlobalFactsAdjusting
-    : !state.outlineData || !state.outlineWordControlSnapshot || isOutlineGenerating || isOutlineAdjusting || isBidTemplateExtracting;
-  const documentAdjustmentEnabled = Boolean(state.documentAdjustmentEnabled);
-  const aiAdjustTooltip = isDocumentAiStep ? (isDocumentAdjusting ? 'AI 正在调整投标文件' : documentAdjustmentEnabled ? '通过桌宠 AI 对话调整投标文件' : '启用 AI 调整后，通过桌宠 AI 对话调整投标文件') : isFactsAiStep
+    : !state.outlineData || !state.outlineWordControlSnapshot || isOutlineGenerating || isOutlineAdjusting || isBidTemplateExtracting);
+  const adjustmentHint = isWebRuntime
+    ? (exportBlockingTask ? '请先结束当前技术方案任务' : `按要求调整当前${adjustmentSubject(adjustmentType)}`)
+    : `通过桌宠 AI 对话调整当前${adjustmentSubject(adjustmentType)}`;
+  const aiAdjustTooltip = isFactsAiStep
     ? (isGlobalFactsAdjusting
-      ? 'AI 正在按要求调整全局事实，请稍候'
+      ? 'AI 正在按要求调整方案编写口径，请稍候'
       : isGlobalFactsGenerating || !state.globalFacts.length
-        ? '全局事实设定结束后才能使用 AI 调整'
-        : '通过桌宠 AI 对话调整当前全局事实')
+        ? '方案口径生成结束后才能使用 AI 调整'
+        : adjustmentHint)
     : (isOutlineAdjusting
       ? 'AI 正在按要求调整目录，请稍候'
       : isBidTemplateExtracting
@@ -1012,16 +1686,19 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         ? '目录生成结束后才能使用 AI 调整'
         : !state.outlineWordControlSnapshot
           ? '当前目录缺少字数控制生效配置，请重新生成目录'
-          : '通过桌宠 AI 对话调整当前目录');
+          : adjustmentHint);
 
   const openPetAiChat = useCallback(async () => {
-    if (isDocumentAiStep) await window.yibiao!.technicalPlan.activateAdjustment();
-    await window.yibiao!.plugins.notifyEvent(PET_PLUGIN_ID, 'open-ai-chat');
-  }, [isDocumentAiStep]);
+    await window.milobid!.plugins.notifyEvent(PET_PLUGIN_ID, 'open-ai-chat');
+  }, []);
 
   const handleAiAdjustClick = useCallback(async () => {
+    if (isWebRuntime) {
+      setAdjustmentDraft({ type: adjustmentType, requirement: '' });
+      return;
+    }
     try {
-      const plugins = await window.yibiao!.plugins.getAvailablePlugins();
+      const plugins = await window.milobid!.plugins.getAvailablePlugins();
       const pet = plugins.find((plugin) => plugin.id === PET_PLUGIN_ID);
       if (!pet) {
         showToast('插件市场中未找到桌宠插件，请在插件市场刷新后重试', 'error');
@@ -1031,61 +1708,67 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         setPetInstallDialogOpen(true);
         return;
       }
-      // 正文页首次使用需确认启用 AI 调整，确认后再打开对话。
-      if (isDocumentAiStep && !documentAdjustmentEnabled) {
-        setAdjustmentEnableDialog({});
-        return;
-      }
       await openPetAiChat();
       showToast('请在桌宠对话框中输入调整要求', 'info');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开桌宠 AI 对话失败', 'error');
     }
-  }, [documentAdjustmentEnabled, isDocumentAiStep, openPetAiChat, showToast]);
+  }, [adjustmentType, isWebRuntime, openPetAiChat, showToast]);
 
-  // 确认启用 AI 调整：导出失败入口同时开始修复，按钮入口打开桌宠对话。
-  const confirmEnableDocumentAdjustment = useCallback(async () => {
-    const exportFailureId = adjustmentEnableDialog?.exportFailureId;
-    setEnablingAdjustment(true);
+  const submitAdjustment = async () => {
+    const requirement = adjustmentDraft?.requirement.trim();
+    if (!adjustmentDraft || !requirement || aiAdjustDisabled) return;
+
+    const type = adjustmentDraft.type;
+    const subject = adjustmentSubject(type);
+    const taskField = type === 'outline-adjustment' ? 'outlineAdjustmentTask' : 'globalFactsAdjustmentTask';
+    setSubmittingAdjustment(true);
     try {
-      const latestState = await window.yibiao!.technicalPlan.enableDocumentAdjustment(exportFailureId ? { exportFailureId } : undefined);
-      setState((prev) => ({ ...prev, documentAdjustmentEnabled: latestState.documentAdjustmentEnabled }));
-      setAdjustmentEnableDialog(null);
-      if (exportFailureId) {
-        showToast('已启用 AI 调整，正在诊断并修复导出问题，结束后请重新导出', 'success');
-        return;
+      const payload = { requirement, confirmInvalidateContent: Boolean(adjustmentClears) };
+      const result = type === 'outline-adjustment'
+        ? await window.milobid?.tasks.startOutlineAdjustment?.(payload)
+        : await window.milobid?.tasks.startGlobalFactsAdjustment?.(payload);
+      if (!result?.success || !result.taskId) {
+        throw new Error(`启动${subject} AI 调整失败`);
       }
-      await openPetAiChat();
-      showToast('已启用 AI 调整，请在桌宠对话框中输入调整要求', 'success');
+      const now = new Date().toISOString();
+      setState(prev => {
+        // 快速完成的任务可能先通过 SSE 到达。
+        if (prev[taskField]?.task_id === result.taskId) return prev;
+        return {
+          ...prev,
+          [taskField]: {
+            task_id: result.taskId,
+            type,
+            status: result.status,
+            progress: 5,
+            logs: [`已启动${subject} AI 调整`],
+            started_at: now,
+            updated_at: now,
+          },
+        };
+      });
+      setAdjustmentDraft(null);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '启用 AI 调整失败', 'error');
+      showToast(error instanceof Error ? error.message : `启动${subject} AI 调整失败`, 'error');
     } finally {
-      setEnablingAdjustment(false);
+      setSubmittingAdjustment(false);
     }
-  }, [adjustmentEnableDialog, openPetAiChat, showToast]);
-
-  const cancelEnableDocumentAdjustment = useCallback(() => {
-    if (adjustmentEnableDialog?.exportMessage) showToast(adjustmentEnableDialog.exportMessage, 'error');
-    setAdjustmentEnableDialog(null);
-  }, [adjustmentEnableDialog, showToast]);
+  };
 
   const installPetPluginAndOpenChat = useCallback(async () => {
     setInstallingPetPlugin(true);
     try {
-      const plugins = await window.yibiao!.plugins.getAvailablePlugins();
+      const plugins = await window.milobid!.plugins.getAvailablePlugins();
       const pet = plugins.find((plugin) => plugin.id === PET_PLUGIN_ID);
       if (!pet) {
         throw new Error('插件市场中未找到桌宠插件');
       }
       if (!pet.installed) {
-        await window.yibiao!.plugins.install(PET_PLUGIN_ID);
+        await window.milobid!.plugins.install(PET_PLUGIN_ID);
       }
-      await window.yibiao!.plugins.enable(PET_PLUGIN_ID);
+      await window.milobid!.plugins.enable(PET_PLUGIN_ID);
       setPetInstallDialogOpen(false);
-      if (isDocumentAiStep && !documentAdjustmentEnabled) {
-        setAdjustmentEnableDialog({});
-        return;
-      }
       await openPetAiChat();
       showToast('桌宠已启用，请在桌宠对话框中输入调整要求', 'success');
     } catch (error) {
@@ -1093,98 +1776,25 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
     } finally {
       setInstallingPetPlugin(false);
     }
-  }, [documentAdjustmentEnabled, isDocumentAiStep, openPetAiChat, showToast]);
-  // 生成设置页内，上一步/下一步先在页签间逐项移动，到首尾页签再切换步骤。
-  // “跳过设置”始终保留、上一项按钮固定最小宽度，保证连续点击时“下一项”位置不变。
-  const isGenerationSettingsStep = state.step === 'generation-settings';
-  const generationSettingsTabIndex = generationSettingsTabs.findIndex((tab) => tab.id === generationSettingsTab);
-  const previousGenerationSettingsTab = isGenerationSettingsStep ? generationSettingsTabs[generationSettingsTabIndex - 1] : undefined;
-  const nextGenerationSettingsTab = isGenerationSettingsStep ? generationSettingsTabs[generationSettingsTabIndex + 1] : undefined;
-  const previousActionClassName = isGenerationSettingsStep ? 'generation-settings-previous-action' : undefined;
-  const navigationActions = state.step === 'content-edit'
-    ? [
-      {
-        id: 'previous-step',
-        label: '上一步',
-        icon: <ToolbarArrowLeftIcon />,
-        disabled: activeIndex <= 0,
-        tooltip: activeIndex <= 0 ? '当前已经是第一步' : `返回${stepLabels[steps[activeIndex - 1]]}`,
-        onClick: () => { void goToOffset(-1); },
-      },
-      {
-        id: 'export-word',
-        label: isExporting ? '导出中...' : '导出 Word',
-        icon: <ToolbarDocumentIcon />,
-        variant: 'primary' as const,
-        disabled: Boolean(exportBlockingTask) || isExporting || !state.outlineData,
-        tooltip: contentTaskStatus === 'paused' ? '正文任务已暂停，请继续完成后导出' : exportBlockingTask ? `${exportBlockingTask[0]}进行中，完成后再导出` : isExporting ? 'Word 正在导出，请稍候' : '导出整本 Word，未完成的 AI 小节只保留标题',
-        onClick: () => { void exportWordWithConfiguredTemplate(); },
-      },
-    ]
-    : [
-      previousGenerationSettingsTab ? {
-        id: 'previous-step',
-        label: `上一项：${previousGenerationSettingsTab.label}`,
-        icon: <ToolbarArrowLeftIcon />,
-        tooltip: `返回“${previousGenerationSettingsTab.label}”设置`,
-        className: previousActionClassName,
-        onClick: () => setGenerationSettingsTab(previousGenerationSettingsTab.id),
-      } : {
-        id: 'previous-step',
-        label: '上一步',
-        icon: <ToolbarArrowLeftIcon />,
-        disabled: activeIndex <= 0,
-        tooltip: activeIndex <= 0 ? '当前已经是第一步' : `返回${stepLabels[steps[activeIndex - 1]]}`,
-        className: previousActionClassName,
-        onClick: () => { void goToOffset(-1); },
-      },
-      ...(isGenerationSettingsStep ? [{
-        id: 'skip-generation-settings',
-        label: '跳过设置',
-        variant: 'secondary' as const,
-        tooltip: `不再逐项查看，直接进入${stepLabels[steps[activeIndex + 1]]}`,
-        onClick: () => { void goToOffset(1); },
-      }] : []),
-      nextGenerationSettingsTab ? {
-        id: 'next-step',
-        label: `下一项：${nextGenerationSettingsTab.label}`,
-        icon: <ToolbarArrowRightIcon />,
-        variant: 'primary' as const,
-        tooltip: `查看“${nextGenerationSettingsTab.label}”设置`,
-        onClick: () => setGenerationSettingsTab(nextGenerationSettingsTab.id),
-      } : {
-        id: 'next-step',
-        label: '下一步',
-        icon: <ToolbarArrowRightIcon />,
-        variant: 'primary' as const,
-        disabled: isNextDisabled,
-        tooltip: nextTooltip,
-        onClick: () => { void goToOffset(1); },
-      },
-    ];
+  }, [openPetAiChat, showToast]);
+  const navigationActions = workbenchStep === 'content-edit' && !isDeliveryStage ? [
+    {
+      id: 'previous-step',
+      label: '返回大纲',
+      icon: <ToolbarArrowLeftIcon />,
+      onClick: () => { void switchStep('outline-generation'); },
+    },
+    {
+      id: 'document-adjustment',
+      label: documentTaskRunning ? 'AI 调整中…' : '整本 AI 调整',
+      disabled: !canAdjustDocument || (Boolean(exportBlockingTask) && !documentTaskRunning) || isExporting || submittingDocumentAdjustment,
+      tooltip: documentTaskRunning ? '查看调整对话' : canAdjustDocument ? '提交整本投标文件的调整要求' : '完成正文生成后可启用整本 AI 调整',
+      onClick: () => setDocumentAdjustmentDialog({ requirement: '' }),
+    },
+  ] : [];
 
   const toolbarGroups = [
-    {
-      id: 'technical-plan-reset',
-      actions: [
-        {
-          id: 'reset',
-          label: isResetting ? '重置中...' : '重置',
-          variant: 'danger' as const,
-          disabled: isResetting,
-          tooltip: isResetting ? '正在停止后台任务并清理工作区文件，请稍候' : '清空当前技术方案流程',
-          onClick: resetTechnicalPlan,
-        },
-        {
-          id: 'home',
-          label: '首页',
-          variant: state.step === 'document-analysis' ? 'primary' as const : 'secondary' as const,
-          tooltip: '回到选择标书',
-          onClick: () => { void switchStep('document-analysis'); },
-        },
-      ],
-    },
-    ...(state.step === 'outline-generation' || state.step === 'global-facts' || state.step === 'content-edit' ? [{
+    ...(workbenchStep === 'outline-generation' || (isFactsAiStep && Boolean(state.globalFacts.length)) ? [{
       id: 'technical-plan-ai',
       actions: [
         {
@@ -1198,7 +1808,7 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         },
       ],
     }] : []),
-    ...((state.step === 'outline-generation' || state.step === 'content-edit') && state.bidTemplateExists ? [{
+    ...((workbenchStep === 'outline-generation' || workbenchStep === 'content-edit') && state.bidTemplateExists ? [{
       id: 'technical-plan-template',
       actions: [
         {
@@ -1211,99 +1821,117 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
         },
       ],
     }] : []),
-    {
+    ...(navigationActions.length > 0 ? [{
       id: 'technical-plan-navigation',
       actions: navigationActions,
-    },
+    }] : []),
   ];
 
   return (
-    <div className="page-stack technical-workbench">
-      {state.step === 'document-analysis' && (
-        <DocumentAnalysisPage
-          tenderFile={state.tenderFile}
-          tenderFiles={state.tenderFiles || []}
-          tenderMarkdown={tenderMarkdown}
-          onFileImported={(nextState, markdown) => {
-            setState((prev) => ({ ...prev, ...nextState }));
-            setTenderMarkdown(markdown);
-          }}
+    <div className="page-stack technical-workbench has-page-toolbar">
+      <ProcessStepBar
+        steps={processSteps}
+        currentKey={activeStageKey}
+        disabled={!hydrated}
+        onStepClick={handleStageBarClick}
+      />
+
+      {hydrated && (
+        <section className="mb-content-extension-bar" aria-label="项目底料与编制设置">
+          <div className="mb-ext-group">
+            <span className="mb-ext-label">{foundation?.sectionTitle || '项目共享底料'}</span>
+            <span role="status">{wrongLot
+              ? '请在看板切回本方案的标段 ' + (reference?.sectionTitle || '')
+              : needsFoundationReview ? '项目底料有更新，请对照最新资料复核已有大纲和正文'
+                : foundationReady ? '底料已确认' : '请先在「工程项目」确认底料，再生成大纲'}</span>
+          </div>
+          <div className="mb-ext-group">
+            <button type="button" className="mb-ext-chip" onClick={() => onNavigateSection?.('dashboard')}>查看项目底料</button>
+            {foundationReady && needsFoundationReview && !wrongLot && state.outlineData && (
+              <button type="button" className="mb-ext-chip" disabled={reviewingFoundation} onClick={() => void reviewFoundation()}>
+                已核对本方案
+              </button>
+            )}
+            {workbenchStep === 'outline-generation' && (
+              <button type="button" className="mb-ext-chip" aria-expanded={showQuickSetup} onClick={() => setShowQuickSetup(open => !open)}>编制设置</button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {workbenchStep === 'outline-generation' && showQuickSetup && (
+        <QuickSetupCards
+          bidFormatMode={state.bidFormatMode || 'open'}
+          outlineMode={state.outlineMode}
+          targetPages={state.targetPages || 0}
+          modelPresetId={state.modelPresetId || ''}
+          modelPresets={commercialAccount?.modelPresets || []}
+          outlineWordControlOptions={state.outlineWordControlOptions}
+          contentGenerationOptions={state.contentGenerationOptions}
+          exportTemplateId={state.exportTemplateId}
+          exportTemplates={exportTemplates}
+          configLocked={generationConfigLocked}
+          onSaveBidFormatMode={saveBidFormatMode}
+          onSaveOutlineMode={saveGenerationOutlineMode}
+          onSaveTargetPages={saveTargetPages}
+          onSaveModelPresetId={saveModelPresetId}
+          onOpenAdvancedDrawer={() => setAdvancedSettingsOpen(true)}
         />
       )}
 
-      {state.step === 'generation-settings' && (
-        <GenerationSettingsPage
-          activeTab={generationSettingsTab}
-          onActiveTabChange={setGenerationSettingsTab}
-          originalPlanFile={state.originalPlanFile}
-          outlineMode={state.outlineMode}
-          outlineModeRequiresRegeneration={outlineModeRequiresRegeneration}
-          outlineExpansionMode={state.outlineExpansionMode || 'ai-complement'}
-          outlineWordControlOptions={state.outlineWordControlOptions}
-          outlineWordControlSnapshot={state.outlineWordControlSnapshot}
-          referenceKnowledgeDocumentIds={state.referenceKnowledgeDocumentIds}
-          globalFactsMode={state.globalFactsMode || 'fabricate'}
-          exportTemplateId={state.exportTemplateId}
-          exportTemplateScope={state.exportTemplateScope}
-          exportTemplates={exportTemplates}
-          exportTemplatesLoading={exportTemplatesLoading}
-          contentGenerationOptions={state.contentGenerationOptions}
-          hasOutlineData={Boolean(state.outlineData)}
-          outlineConfigLocked={outlineConfigLocked}
-          globalFactsConfigLocked={globalFactsConfigLocked}
-          contentConfigLocked={contentConfigLocked}
-          generationConfigLocked={generationConfigLocked}
-          onOriginalPlanChanged={(nextState) => setState((prev) => ({ ...prev, ...nextState }))}
-          onOutlineModeChange={saveGenerationOutlineMode}
-          onOutlineExpansionModeChange={saveGenerationOutlineExpansionMode}
-          onOutlineWordControlOptionsChange={saveGenerationWordControlOptions}
-          onReferenceKnowledgeDocumentIdsChange={saveGenerationReferenceKnowledge}
-          onGlobalFactsModeChange={saveGenerationGlobalFactsMode}
-          onExportTemplateIdChange={saveGenerationExportTemplate}
-          onExportTemplateScopeChange={saveGenerationExportTemplateScope}
-          onCreateExportTemplate={createExportTemplate}
-          onContentGenerationOptionsChange={saveContentGenerationOptions}
-        />
-      )}
+      <AdvancedSettingsDrawer
+        open={advancedSettingsOpen}
+        onOpenChange={setAdvancedSettingsOpen}
+        settingsProps={{
+          activeTab: generationSettingsTab,
+          onActiveTabChange: setGenerationSettingsTab,
+          originalPlanFile: state.originalPlanFile,
+          outlineMode: state.outlineMode,
+          outlineModeRequiresRegeneration: outlineModeRequiresRegeneration,
+          outlineExpansionMode: state.outlineExpansionMode || 'ai-complement',
+          outlineWordControlOptions: state.outlineWordControlOptions,
+          outlineWordControlSnapshot: state.outlineWordControlSnapshot,
+          referenceKnowledgeDocumentIds: state.referenceKnowledgeDocumentIds,
+          globalFactsMode: state.globalFactsMode || 'fabricate',
+          exportTemplateId: state.exportTemplateId,
+          exportTemplateScope: state.exportTemplateScope,
+          exportTemplates: exportTemplates,
+          exportTemplatesLoading: exportTemplatesLoading,
+          contentGenerationOptions: state.contentGenerationOptions,
+          hasOutlineData: Boolean(state.outlineData),
+          outlineConfigLocked: outlineConfigLocked,
+          globalFactsConfigLocked: globalFactsConfigLocked,
+          contentConfigLocked: contentConfigLocked,
+          generationConfigLocked: generationConfigLocked,
+          onOriginalPlanChanged: (nextState) => setState((prev) => ({ ...prev, ...nextState })),
+          onOutlineModeChange: saveGenerationOutlineMode,
+          onOutlineExpansionModeChange: saveGenerationOutlineExpansionMode,
+          onOutlineWordControlOptionsChange: saveGenerationWordControlOptions,
+          onReferenceKnowledgeDocumentIdsChange: saveGenerationReferenceKnowledge,
+          onGlobalFactsModeChange: saveGenerationGlobalFactsMode,
+          onExportTemplateIdChange: saveGenerationExportTemplate,
+          onExportTemplateScopeChange: saveGenerationExportTemplateScope,
+          onCreateExportTemplate: createExportTemplate,
+          onContentGenerationOptionsChange: saveContentGenerationOptions,
+        }}
+      />
 
       <ExportTemplateEditorDialog
         open={exportTemplateEditorOpen}
         mode="create"
-        returnLabel="返回生成设置"
+        returnLabel="返回编制配置"
         onOpenChange={setExportTemplateEditorOpen}
         onSaved={handleExportTemplateSaved}
       />
 
-      {state.step === 'bid-analysis' && (
-        <BidAnalysisPage
-          stepNumber={activeStepNumber}
-          hasTenderFile={Boolean(state.tenderFile)}
-          mode={state.bidAnalysisMode}
-          outlineMode={state.outlineMode}
-          selectedTaskIds={state.bidAnalysisSelectedTaskIds}
-          bidSectionMode={state.bidSectionMode}
-          bidSectionAutoEnabled={state.bidSectionAutoEnabled}
-          bidSectionAutoMode={state.bidSectionAutoMode}
-          bidSections={state.bidSections}
-          bidSectionExtractionTask={state.bidSectionExtractionTask}
-          bidSectionExtractionStatus={state.bidSectionExtractionStatus}
-          bidSectionExtractionError={state.bidSectionExtractionError}
-          selectedSectionTitle={state.tenderFile?.selectedSectionTitle}
-          tasks={state.bidAnalysisTasks}
-          task={state.bidAnalysisTask}
-          progress={state.bidAnalysisProgress}
-          focusTaskRequest={bidAnalysisFocusRequest}
-          onProgressChange={(progress) => setState((prev) => ({ ...prev, bidAnalysisProgress: progress }))}
-          onConfigSaved={(nextState) => setState((prev) => ({ ...prev, ...nextState }))}
-        />
-      )}
-      {state.step === 'outline-generation' && (
+      {workbenchStep === 'outline-generation' && (
         <OutlineEditPage
-          documentAdjustmentEnabled={documentAdjustmentEnabled}
           stepNumber={activeStepNumber}
           hasOriginalPlan={Boolean(state.originalPlanFile)}
           projectOverview={state.projectOverview}
-          bidAnalysisReady={bidAnalysisReady && !firstMissingBidAnalysisTask}
+          scoringPoints={effectiveScoringPoints}
+          bidFormatMode={state.bidFormatMode || 'open'}
+          bidAnalysisReady={foundationReady && !wrongLot}
           technicalScoreMissing={technicalScoreMissing}
           outlineMode={state.outlineMode}
           outlineModeRequiresRegeneration={outlineModeRequiresRegeneration}
@@ -1312,43 +1940,122 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           referenceKnowledgeDocumentIds={state.referenceKnowledgeDocumentIds}
           outlineData={state.outlineData}
           task={state.outlineGenerationTask}
+          outlineAdjustmentTask={state.outlineAdjustmentTask}
           contentTaskStatus={state.contentGenerationTask?.status}
           aiAdjustmentRunning={isOutlineAdjusting}
+          documentAdjustmentEnabled={Boolean(state.documentAdjustmentEnabled)}
           templateExtractionTask={state.bidTemplateExtractionTask}
           rulePageCompileTask={state.rulePageCompileTask}
           onOutlineSaved={saveOutline}
           onOutlineSelectionSaved={saveOutlineSelection}
+          onConfirmAndStartContent={() => {
+            void switchStep('content-edit', { contentMode: 'writing' });
+          }}
+          onAiRefineChapter={handleAiRefineChapter}
+          onAiSupplementScoringPoint={handleAiSupplementScoringPoint}
           onSortGuardChange={(guard) => {
             sortGuardRef.current = guard;
           }}
         />
       )}
-      {state.step === 'global-facts' && (
-        <GlobalFactsPage
-          stepNumber={activeStepNumber}
-          outlineData={state.outlineData}
-          globalFacts={state.globalFacts}
-          globalFactsMode={state.globalFactsMode || 'fabricate'}
-          task={state.globalFactsTask}
-          aiAdjustmentRunning={isGlobalFactsAdjusting}
-          contentTaskStatus={contentTaskStatus}
-          rulePageCompileStatus={state.rulePageCompileTask?.status}
-          hasGeneratedBody={hasGeneratedBody}
-          focusGroupRequest={globalFactsFocusRequest}
-          onGlobalFactsSaved={saveGlobalFacts}
+
+      {isDeliveryStage && (
+        <ReviewAndDeliveryStage
+          bidFormatMode={state.bidFormatMode || 'open'}
+          modelPresetId={state.modelPresetId || ''}
+          totalWords={totalContentWords}
+          completedLeaves={completedContentLeaves}
+          totalLeaves={contentLeaves.length}
+          auditIssueDetails={consistencyIssueDetails}
+          auditIssueFallbackTexts={consistencyFallbackTexts}
+          resolvedIssues={resolvedConsistencyIssues}
+          activeFix={activeConsistencyFixView}
+          lastFixErrors={lastFixErrors}
+          hasExportedAsset={Boolean(currentReadyExportAssetId)}
+          exportedFileName={currentReadyExportFileName}
+          exportDisabled={Boolean(exportBlockingTask)}
+          exporting={isExporting}
+          fixingIssueKey={fixingIssueKey}
+          onLocateSection={(sectionId) => {
+            setSectionRepairRequest({ sectionId });
+            void switchStep('content-edit', { contentMode: 'writing' });
+          }}
+          onAiFixIssue={handleAiFixConsistencyIssue}
+          onAiBatchFixIssues={handleAiBatchFixConsistencyIssues}
+          onMarkIssueResolvedManually={handleMarkIssueResolvedManually}
+          onNavigateSection={onNavigateSection}
+          onExportWord={() => void exportWordWithConfiguredTemplate()}
+          onDownloadWord={handleDownloadWordFromStage5}
+          onPreviewPdf={handlePreviewPdfFromStage5}
+          onOpenEmailDelivery={() => setChartDialogKind('email-delivery')}
+          onOpenEngineerAssist={onOpenEngineerAssist}
+          onOpenMembership={onOpenMembership}
+          boundChartCount={boundEngineeringChartCount}
+          commercialAccount={commercialAccount}
+          unlockingExport={unlockingExport}
+          onUnlockExport={() => void handleUnlockProjectExport()}
+          onOpenScheduleChart={() => setChartDialogKind('schedule')}
+          onOpenSiteLayoutChart={() => setChartDialogKind('site-layout')}
+          onBackToContent={() => void switchStep('content-edit', { contentMode: 'writing' })}
         />
       )}
-      {state.step === 'content-edit' && (
-        <ContentEditPage
-          adjustmentTask={state.bidDocumentAdjustmentTask}
-          documentAdjustmentEnabled={documentAdjustmentEnabled}
-          documentExporting={isExporting}
+
+      {workbenchStep === 'content-edit' && !isDeliveryStage && (
+        <>
+          <section className="mb-content-extension-bar" aria-label="施工图件与方案编写口径">
+            <div className="mb-ext-group">
+              <span className="mb-ext-label">施工图件</span>
+              <button type="button" className="mb-ext-chip" onClick={() => setChartDialogKind('schedule')}>
+                施工进度计划{scheduleChartCount > 0 ? ` · ${scheduleChartCount}` : ''}
+              </button>
+              <button type="button" className="mb-ext-chip" onClick={() => setChartDialogKind('site-layout')}>
+                总平面布置图{siteLayoutChartCount > 0 ? ` · ${siteLayoutChartCount}` : ''}
+              </button>
+            </div>
+            <div className="mb-ext-group">
+              <button type="button" className="mb-ext-chip" aria-expanded={showSchemeFacts} onClick={() => setShowSchemeFacts(open => !open)}>
+                方案编写口径{state.globalFacts.length > 0 ? ` · ${state.globalFacts.length} 组` : ''}
+              </button>
+            </div>
+          </section>
+
+          {showSchemeFacts && (
+            <GlobalFactsPage
+              stepNumber={activeStepNumber}
+              outlineData={state.outlineData}
+              globalFacts={state.globalFacts}
+              globalFactsMode={state.globalFactsMode || 'placeholder'}
+              task={isGlobalFactsAdjusting ? state.globalFactsAdjustmentTask : state.globalFactsTask}
+              aiAdjustmentRunning={isGlobalFactsAdjusting}
+              contentTaskStatus={contentTaskStatus}
+              rulePageCompileStatus={state.rulePageCompileTask?.status}
+              hasGeneratedBody={hasGeneratedBody}
+              onGlobalFactsSaved={saveGlobalFacts}
+            />
+          )}
+          <ContentEditPage
           stepNumber={activeStepNumber}
           hasOriginalPlan={Boolean(state.originalPlanFile?.markdownPath)}
           originalPlanContentHash={state.originalPlanFile?.contentHash}
           outlineWordControlSnapshot={state.outlineWordControlSnapshot}
           outlineData={state.outlineData}
           task={state.contentGenerationTask}
+          sectionAdjustmentTask={state.sectionAdjustmentTask}
+          documentAdjustmentEnabled={Boolean(state.documentAdjustmentEnabled)}
+          documentAdjustmentTask={documentTask}
+          onResumeDocumentAdjustment={() => void submitDocumentAdjustment(true)}
+          onDownloadAdjustedWord={downloadAdjustedWord}
+          onPreviewAdjustedWord={previewAdjustedWord}
+          onDocumentAdjustmentStarted={(task, history, conversation) => applyDocumentAdjustment({
+            bidDocumentAdjustmentTask: task,
+            documentAdjustmentEnabled: true,
+            documentAdjustmentHistory: history,
+            documentAdjustmentConversation: conversation,
+          })}
+          sectionAdjustmentBlocked={Boolean(exportBlockingTask) || isExporting}
+          onSectionAdjustmentStarted={acceptSectionAdjustmentStart}
+          sectionRepairRequest={sectionRepairRequest}
+          onSectionRepairOpened={() => setSectionRepairRequest(undefined)}
           rulePageCompileTask={state.rulePageCompileTask}
           contentGenerationRuntime={state.contentGenerationRuntime}
           contentGenerationOptions={state.contentGenerationOptions}
@@ -1356,47 +2063,74 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
           sections={state.contentGenerationSections}
           bidTemplateExists={Boolean(state.bidTemplateExists)}
           bidTemplateChapterIds={state.bidTemplateChapterIds}
+          scoringPoints={effectiveScoringPoints}
+          onSubmitPageBudgetTrim={handlePageBudgetTrim}
+          onProceedToDelivery={() => void switchStep('review-delivery')}
           onOpenGenerationSettingsAppearance={() => {
-            void switchStep('generation-settings', { generationSettingsTab: 'appearance' });
+            setGenerationSettingsTab('appearance');
+            setAdvancedSettingsOpen(true);
           }}
           onContentGenerationOptionsChange={saveContentGenerationOptions}
           onContentGenerationReset={resetContentGeneration}
+          onExportWord={() => void exportWordWithConfiguredTemplate()}
+          exportDisabled={Boolean(exportBlockingTask)}
+          exporting={isExporting}
+          onBusinessFillReviewConfirmed={isWebRuntime ? () => {
+            void window.milobid.technicalPlan.loadState()
+              .then(latest => setState(latest))
+              .catch(() => {});
+          } : undefined}
           onBusinessFillReviewSave={saveBusinessFillReview}
         />
-      )}
-      {state.step === 'expand' && (
-        <section className="empty-panel compact-placeholder">
-          <div className="feature-under-development-overlay" role="status" aria-live="polite">
-            <strong>正在开发中，敬请期待</strong>
-            <span>此功能尚未完成，请先不要使用。</span>
-          </div>
-          <span className="section-kicker">STEP {activeStepNumber}</span>
-          <h3>扩写改写</h3>
-          <p>后续接入旧方案导入、章节扩写和人工校准。</p>
-        </section>
+        </>
       )}
 
-      <AppDialog
-        open={Boolean(adjustmentEnableDialog)}
-        onOpenChange={(open) => !open && !enablingAdjustment && cancelEnableDocumentAdjustment()}
-        kicker="AI 调整"
-        title={adjustmentEnableDialog?.exportFailureId ? '启用 AI 调整并修复导出问题？' : '启用 AI 调整？'}
-        description={(
-          <>
-            {adjustmentEnableDialog?.exportFailureId && <>{adjustmentEnableDialog.exportMessage}<br />修复需要启用 AI 调整。<br /></>}
-            启用后不能再手动调整目录和正文，只能通过“AI调整”指挥 AI 完成后续修改；目录排序、商务字段编辑和规则重新编制不受影响。如需恢复手动调整，可重置正文阶段后重新生成。
-          </>
-        )}
-        actions={(
-          <>
-            <button type="button" className="secondary-action" onClick={cancelEnableDocumentAdjustment} disabled={enablingAdjustment}>取消</button>
-            <button type="button" className="primary-action" onClick={() => { void confirmEnableDocumentAdjustment(); }} disabled={enablingAdjustment}>
-              {enablingAdjustment ? '正在启用...' : adjustmentEnableDialog?.exportFailureId ? '启用并修复' : '确认启用'}
-            </button>
-          </>
-        )}
+      <ScheduleChartEditor
+        open={chartDialogKind === 'schedule'}
+        onOpenChange={(open) => !open && setChartDialogKind(null)}
+        bidFormatMode={state.bidFormatMode || 'open'}
+        fallbackSections={fallbackChartSections}
+        onChartsChanged={() => void refreshEngineeringCharts(true)}
       />
 
+      <SiteLayoutEditor
+        open={chartDialogKind === 'site-layout'}
+        onOpenChange={(open) => !open && setChartDialogKind(null)}
+        bidFormatMode={state.bidFormatMode || 'open'}
+        fallbackSections={fallbackChartSections}
+        onChartsChanged={() => void refreshEngineeringCharts(true)}
+      />
+
+      <AppDialog
+        open={chartDialogKind === 'email-delivery'}
+        onOpenChange={(open) => !open && setChartDialogKind(null)}
+        kicker="成品交付"
+        title="发送投标文件成品至邮箱"
+        description="系统将读取最近一次导出的完整版 Word（.docx）直接发送至指定邮箱；超过附件阈值的大文件会自动生成带有效期下载链接。"
+        actions={
+          <>
+            <button type="button" className="secondary-action" onClick={() => setChartDialogKind(null)} disabled={deliveringEmail}>取消</button>
+            <button
+              type="button"
+              className="primary-action"
+              disabled={deliveringEmail}
+              onClick={() => void handleDeliverEmail()}
+            >
+              {deliveringEmail ? '正在发送至邮箱…' : '立即发送成品至邮箱'}
+            </button>
+          </>
+        }
+      >
+        <label className="mb-form-field">
+          <span>接收成品邮箱</span>
+          <input
+            type="email"
+            value={deliveryEmail}
+            onChange={(e) => setDeliveryEmail(e.target.value)}
+            placeholder="例如：bid-team@company.com"
+          />
+        </label>
+      </AppDialog>
       <AppDialog
         open={sortLeaveDialogOpen}
         onOpenChange={(open) => !open && continueSorting()}
@@ -1443,6 +2177,70 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
                 ))}
               </div>
         </div>
+      </AppDialog>
+
+      <AppDialog
+        open={documentAdjustmentDialog !== null}
+        onOpenChange={open => { if (!open && !submittingDocumentAdjustment) setDocumentAdjustmentDialog(null); }}
+        title={documentAdjustmentDialog?.failureId ? 'AI 修复 Word 导出' : state.documentAdjustmentEnabled ? '整本投标文件 AI 调整' : '启用整本 AI 调整'}
+        description={documentAdjustmentDialog?.failureId
+          ? '程序将根据刚才的失败记录修复，并按原配置复核整本 Word。'
+          : documentTaskRunning ? '当前调整结束后可提交新的要求。' : state.documentAdjustmentEnabled ? '请描述需要调整的章节和内容。' : '启用后，通过 AI 调整当前投标文件。需要重新生成正文时，可在正文页重置。'}
+        cardClassName="content-regenerate-card document-adjustment-dialog"
+        preventClose={submittingDocumentAdjustment}
+        actions={(
+          <>
+            <button type="button" className="secondary-action" disabled={submittingDocumentAdjustment} onClick={() => setDocumentAdjustmentDialog(null)}>{state.documentAdjustmentEnabled && !documentAdjustmentDialog?.failureId ? '关闭' : '取消'}</button>
+            <button type="button" className="primary-action"
+              disabled={submittingDocumentAdjustment || documentTaskRunning || (!documentAdjustmentDialog?.failureId && Boolean(state.documentAdjustmentEnabled) && !documentAdjustmentDialog?.requirement?.trim())}
+              onClick={() => void submitDocumentAdjustment()}
+            >{submittingDocumentAdjustment ? '提交中…' : documentAdjustmentDialog?.failureId ? '确认并修复' : state.documentAdjustmentEnabled ? '发送调整要求' : '确认启用'}</button>
+          </>
+        )}
+      >
+        {state.documentAdjustmentEnabled && !documentAdjustmentDialog?.failureId && (
+          <DocumentAdjustmentConversation
+            turns={documentAdjustmentConversation}
+            activeTaskId={documentTask?.task_id}
+            retryDisabled={submittingDocumentAdjustment || Boolean(exportBlockingTask)}
+            onRetry={() => void submitDocumentAdjustment(true)}
+            onDownload={documentTaskDetails?.asset_id ? downloadAdjustedWord : undefined}
+            onPreview={previewAdjustedWord}
+          />
+        )}
+        {state.documentAdjustmentEnabled && !documentAdjustmentDialog?.failureId && (
+          <textarea aria-label="整本调整要求" placeholder="例如，统一两处交付周期，补充质量回访措施。"
+            value={documentAdjustmentDialog?.requirement || ''} maxLength={8000} disabled={submittingDocumentAdjustment || documentTaskRunning}
+            onChange={event => setDocumentAdjustmentDialog({ requirement: event.target.value })}
+          />
+        )}
+      </AppDialog>
+
+      <AppDialog
+        open={adjustmentDraft !== null}
+        onOpenChange={open => { if (!open && !submittingAdjustment) setAdjustmentDraft(null); }}
+        title={`AI 调整${adjustmentSubject(adjustmentDraft?.type)}`}
+        description={adjustmentClears ? `调整成功后会清空${adjustmentClears}。` : '调整结果会写入当前项目。'}
+        cardClassName="content-regenerate-card"
+        preventClose={submittingAdjustment}
+        actions={(
+          <>
+            <button type="button" className="secondary-action" onClick={() => setAdjustmentDraft(null)} disabled={submittingAdjustment}>取消</button>
+            <button type="button" className="primary-action" onClick={() => void submitAdjustment()} disabled={!adjustmentDraft?.requirement.trim() || aiAdjustDisabled}>
+              {submittingAdjustment ? '提交中…' : adjustmentClearsBidTemplate ? '确认清空并调整' : adjustmentClearsBody ? '调整并清空正文' : '开始调整'}
+            </button>
+          </>
+        )}
+      >
+        <textarea
+          aria-label="调整要求"
+          placeholder={adjustmentDraft?.type === 'outline-adjustment' ? '例如，将质量管理章节分为质量控制与质量验收。' : '例如，将交付周期改为 30 天，并统一项目经理姓名。'}
+          value={adjustmentDraft?.requirement ?? ''}
+          onChange={event => {
+            if (adjustmentDraft) setAdjustmentDraft({ ...adjustmentDraft, requirement: event.target.value });
+          }}
+          disabled={submittingAdjustment}
+        />
       </AppDialog>
 
       <AppDialog
@@ -1522,15 +2320,40 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="content-regenerate-modal" />
-          <Dialog.Content className="export-progress-card" aria-describedby={undefined}>
+          <Dialog.Content className={`export-progress-card${exportProgress.showPreview ? ' is-previewing' : ''}`} aria-describedby={undefined}>
             <div className="content-regenerate-card-head">
               <span className="section-kicker">Word 导出</span>
-              <Dialog.Title>{exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : exportProgress.filePath ? '导出完成' : '本次未导出'}</Dialog.Title>
+              <Dialog.Title>{exportProgress.showPreview ? '整本排版预览' : exportProgress.running ? '正在导出 Word' : exportProgress.error ? '导出失败' : (exportProgress.filePath || exportProgress.assetId) ? '导出完成' : '本次未导出'}</Dialog.Title>
             </div>
-            <div className="export-progress-body">
-              <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />
+            {exportProgress.showPreview && exportProgress.assetId ? (
+              <WordExportPreview
+                assetId={exportProgress.assetId}
+                locked={Boolean(exportProgress.locked || (commercialAccount?.requireUnlockPay && !commercialAccount.projectUnlocked))}
+                unlockCost={commercialAccount?.unlockCost ?? 1}
+                unlocking={unlockingExport}
+                onUnlock={() => void handleUnlockProjectExport()}
+              />
+            ) : <div className="export-progress-body">
+              {!exportProgress.sectionIssues?.length && <ProgressBar value={exportProgress.progress} label={`Word 导出进度 ${exportProgress.progress}%`} />}
               {/* 导出完成且有提示时，汇总消息与“需要核对”重复，只保留后者。 */}
-              {(exportProgress.running || exportProgress.error || !exportProgress.warnings.length) && <p>{exportProgress.message || '正在处理导出任务，请稍候。'}</p>}
+              {(exportProgress.message || !exportProgress.sectionIssues?.length) && (exportProgress.running || exportProgress.error || !exportProgress.warnings.length) && (
+                <p>{exportProgress.message || '正在处理导出任务，请稍候。'}</p>
+              )}
+              {!!exportProgress.sectionIssues?.length && (
+                <ul className="export-warning-list export-section-issues" aria-label="正文格式异常的小节">
+                  {exportProgress.sectionIssues.map(issue => {
+                    const label = [issue.number, issue.title].filter(Boolean).join(' ');
+                    return (
+                      <li key={`${issue.sectionId}:${issue.problem}`}>
+                        <div><strong>{label}</strong><small>{issue.problem}</small></div>
+                        {issue.repairable && (
+                          <button className="secondary-action" type="button" aria-label={`修正 ${label}`} onClick={() => openInvalidSection(issue.sectionId)}>修正</button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
               {exportProgress.warnings.length > 0 && (
                 <div className="export-warning-list">
                   <strong>需要核对</strong>
@@ -1538,11 +2361,38 @@ function TechnicalPlanHome({ registerLeaveGuard }: TechnicalPlanHomeProps) {
                   {exportProgress.warnings.length > 4 && <small>还有 {exportProgress.warnings.length - 4} 条提示，请打开导出的 Word 核对。</small>}
                 </div>
               )}
-            </div>
+            </div>}
             {!exportProgress.running && (
               <div className="content-regenerate-actions">
-                {!exportProgress.error && exportProgress.filePath && <button className="primary-action" type="button" onClick={() => { void handleOpenExportedFile(); }}>打开文件</button>}
-                <Dialog.Close className={exportProgress.filePath && !exportProgress.error ? 'secondary-action' : 'primary-action'} type="button">知道了</Dialog.Close>
+                {isWebRuntime && !exportProgress.error && exportProgress.assetId && !exportProgress.showPreview && (
+                  <button className="secondary-action" type="button" onClick={() => setExportProgress(prev => ({ ...prev, showPreview: true }))}>预览整本排版</button>
+                )}
+                {!exportProgress.error && (exportProgress.filePath || exportProgress.assetId) && (
+                  (exportProgress.locked || (commercialAccount?.requireUnlockPay && !commercialAccount.projectUnlocked)) ? (
+                    <button
+                      className="primary-action"
+                      type="button"
+                      disabled={unlockingExport}
+                      onClick={() => { void handleUnlockProjectExport(); }}
+                    >
+                      {unlockingExport ? '解锁中…' : `消耗 ${commercialAccount?.unlockCost ?? 1} 点解锁完整 Word`}
+                    </button>
+                  ) : (
+                    <button className="primary-action" type="button" onClick={() => { void handleOpenExportedFile(); }}>{isWebRuntime ? '下载 Word' : '打开文件'}</button>
+                  )
+                )}
+                {exportProgress.adjustmentFailureId && canAdjustDocument && (
+                  <button className="primary-action" type="button" onClick={() => {
+                    setDocumentAdjustmentDialog({ failureId: exportProgress.adjustmentFailureId });
+                    setExportProgress(initialExportProgress);
+                  }}>AI 修复导出</button>
+                )}
+                {exportProgress.invalidSectionId && (
+                  <button className="primary-action" type="button" onClick={() => {
+                    if (exportProgress.invalidSectionId) openInvalidSection(exportProgress.invalidSectionId);
+                  }}>修正该小节</button>
+                )}
+                <Dialog.Close className={exportProgress.invalidSectionId || (exportProgress.adjustmentFailureId && canAdjustDocument) || ((exportProgress.filePath || exportProgress.assetId) && !exportProgress.error) ? 'secondary-action' : 'primary-action'} type="button">知道了</Dialog.Close>
               </div>
             )}
           </Dialog.Content>

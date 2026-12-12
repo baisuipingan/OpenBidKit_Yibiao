@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
 sealed class StyleInfo
 {

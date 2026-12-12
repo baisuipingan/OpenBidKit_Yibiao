@@ -1,14 +1,20 @@
-import { useEffect, useState } from 'react';
-import { isLibreOfficeRequiredMessage, MarkdownFullscreenViewer, MarkdownRenderer, UploadBoard, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
-import type { FileParserProvider } from '../../../shared/types';
-import type { TechnicalPlanState, TechnicalPlanTenderFile, TechnicalPlanTenderSourceFile } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import { AppSelect, isLibreOfficeRequiredMessage, MarkdownFullscreenViewer, MarkdownRenderer, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
+import type { TechnicalPlanState, TechnicalPlanTenderFile, TechnicalPlanTenderSourceFile, TenderDocRole } from '../types';
+import {
+  resolveTenderDocRole,
+  resolveTenderDocumentCategory,
+  tenderDocRoleOptions,
+  type TenderDocumentCategory,
+} from '../services/milobidV2Helpers';
 
 type TechnicalPlanUploadBusy = 'tender' | null;
 
-const parserLabels: Record<FileParserProvider, string> = {
-  local: '本地解析',
-  'mineru-accurate-api': 'MinerU 精准解析 API',
-  'mineru-agent-api': 'MinerU-Agent 轻量解析 API',
+const categoryToneClass: Record<TenderDocumentCategory, string> = {
+  '招标文件': 'is-tender',
+  '工程量清单': 'is-boq',
+  '施工图纸': 'is-drawing',
+  '补充资料': 'is-supplement',
 };
 
 function resolveImportToastType(message: string, success: boolean) {
@@ -18,65 +24,34 @@ function resolveImportToastType(message: string, success: boolean) {
   return 'error' as const;
 }
 
-function DocumentFilePill({ file, onRemove, removeDisabled = false }: { file: TechnicalPlanTenderFile | TechnicalPlanTenderSourceFile; onRemove?: () => void; removeDisabled?: boolean }) {
-  return (
-    <UploadFilePill
-      badge="MD"
-      name={file.fileName}
-      meta={[file.parserLabel, `${file.markdownChars} 字`].filter(Boolean).join(' · ')}
-      onRemove={onRemove}
-      removeDisabled={removeDisabled}
-    />
-  );
-}
-
 interface DocumentAnalysisPageProps {
   tenderFile: TechnicalPlanTenderFile | null;
   tenderFiles: TechnicalPlanTenderSourceFile[];
+  hasMainTender: boolean;
   tenderMarkdown: string;
   onFileImported: (state: TechnicalPlanState, markdown: string) => void;
+  onProceedNext?: () => void;
 }
 
 function DocumentAnalysisPage({
   tenderFile,
   tenderFiles,
+  hasMainTender,
   tenderMarkdown,
   onFileImported,
+  onProceedNext,
 }: DocumentAnalysisPageProps) {
-  const [configuredParserLabel, setConfiguredParserLabel] = useState(parserLabels.local);
   const [busy, setBusy] = useState<TechnicalPlanUploadBusy>(null);
   const [activeDocumentTab, setActiveDocumentTab] = useState('tender');
   const [tenderSourceMarkdowns, setTenderSourceMarkdowns] = useState<Record<string, string>>({});
   const [loadingTenderSourceId, setLoadingTenderSourceId] = useState('');
+  const [updatingRoleId, setUpdatingRoleId] = useState('');
+  const [readerExpanded, setReaderExpanded] = useState(false);
+  const readerRef = useRef<HTMLElement | null>(null);
   const { showToast } = useToast();
   const { showDocumentParseNotice } = useDocumentParseNotice();
   const isBusy = busy !== null;
   const firstTenderSourceId = tenderFiles[0]?.id || '';
-
-  useEffect(() => {
-    let mounted = true;
-
-    const loadParserConfig = async () => {
-      if (!window.yibiao) {
-        return;
-      }
-
-      try {
-        const config = await window.yibiao.config.load();
-        if (mounted) {
-          setConfiguredParserLabel(parserLabels[config.components?.file_parser?.provider] || parserLabels.local);
-        }
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : '读取文件解析配置失败', 'error');
-      }
-    };
-
-    loadParserConfig();
-
-    return () => {
-      mounted = false;
-    };
-  }, [showToast]);
 
   useEffect(() => {
     if (!firstTenderSourceId) {
@@ -95,7 +70,7 @@ function DocumentAnalysisPage({
     if (!sourceId || tenderSourceMarkdowns[sourceId] !== undefined) return;
     let mounted = true;
     setLoadingTenderSourceId(sourceId);
-    window.yibiao?.technicalPlan.readTenderSourceMarkdown(sourceId).then((markdown) => {
+    window.milobid?.technicalPlan.readTenderSourceMarkdown(sourceId).then((markdown) => {
       if (mounted) {
         setTenderSourceMarkdowns((prev) => ({ ...prev, [sourceId]: markdown || '' }));
       }
@@ -110,12 +85,12 @@ function DocumentAnalysisPage({
   }, [activeDocumentTab, showToast, tenderSourceMarkdowns]);
 
   const resolveDroppedFilePaths = (files: FileList) =>
-    Array.from(files).map((file) => window.yibiao?.file.getPathForFile(file) || '').filter(Boolean);
+    Array.from(files).map((file) => window.milobid?.file.getPathForFile(file) || '').filter(Boolean);
 
   const importTenderDocument = async (filePaths?: string[]) => {
     try {
       setBusy('tender');
-      const result = await window.yibiao?.technicalPlan.importTenderDocument(filePaths);
+      const result = await window.milobid?.technicalPlan.importTenderDocument(filePaths);
 
       if (!result?.success) {
         const message = result?.message || '未导入文件';
@@ -132,7 +107,7 @@ function DocumentAnalysisPage({
         return;
       }
 
-      const state = await window.yibiao.technicalPlan.loadState();
+      const state = await window.milobid.technicalPlan.loadState();
       onFileImported(state, result.markdown);
       const lastSource = state.tenderFiles?.[state.tenderFiles.length - 1];
       if (lastSource) {
@@ -156,12 +131,12 @@ function DocumentAnalysisPage({
   const removeTenderDocument = async (sourceId: string) => {
     try {
       setBusy('tender');
-      const result = await window.yibiao?.technicalPlan.removeTenderDocument(sourceId);
+      const result = await window.milobid?.technicalPlan.removeTenderDocument(sourceId);
       if (!result?.success) {
         showToast(result?.message || '移除招标文件失败', 'error');
         return;
       }
-      const state = await window.yibiao.technicalPlan.loadState();
+      const state = await window.milobid.technicalPlan.loadState();
       onFileImported(state, result.markdown || '');
       const firstSource = state.tenderFiles?.[0];
       if (firstSource) {
@@ -179,6 +154,14 @@ function DocumentAnalysisPage({
     }
   };
 
+  const previewTenderSource = (sourceId: string) => {
+    setActiveDocumentTab(`tender:${sourceId}`);
+    setReaderExpanded(true);
+    window.setTimeout(() => {
+      readerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
   const selectedSectionTitle = tenderFile?.selectedSectionTitle;
   const hasSectionHint = Boolean(selectedSectionTitle);
   const activeTenderSource = activeDocumentTab.startsWith('tender:')
@@ -189,112 +172,194 @@ function DocumentAnalysisPage({
     ? tenderSourceMarkdowns[activeTenderSource.id] || ''
     : tenderMarkdown;
   const documentTabs = [
-    ...(tenderFiles.length ? tenderFiles.map((file, index) => ({ id: `tender:${file.id}`, label: `招标文件${index + 1}` })) : [{ id: 'tender', label: '招标文件' }]),
+    ...(tenderFiles.length
+      ? tenderFiles.map((file, index) => ({
+          id: `tender:${file.id}`,
+          label: `${resolveTenderDocumentCategory(file)} ${index + 1}`,
+          fileName: file.fileName,
+        }))
+      : [{ id: 'tender', label: '招标文件', fileName: '' }]),
   ];
   const hasDocumentTabs = tenderFiles.length > 1;
   const activeTenderSourceLoading = activeTenderSource && loadingTenderSourceId === activeTenderSource.id;
+  const hasMaterials = Boolean(tenderFile || tenderFiles.length);
 
   return (
-    <div className={`plan-step-body document-analysis-page technical-document-page${hasSectionHint ? ' has-section-hint' : ''}${hasDocumentTabs ? ' has-document-tabs' : ''}`}>
-      <UploadBoard kicker="STEP 01" title="选择标书" subtitle={`默认解析方案：${configuredParserLabel}`}>
-        <UploadRow
-          index="01"
-          title="招标文件"
-          onDropFiles={(files) => {
-            const paths = resolveDroppedFilePaths(files);
-            if (paths.length) void importTenderDocument(paths);
-          }}
-          dropDisabled={isBusy}
-          actions={(
-            <button type="button" className="primary-action" onClick={() => void importTenderDocument()} disabled={isBusy}>
-              {busy === 'tender' ? '解析中...' : tenderFiles.length ? '继续上传' : '上传'}
+    <div className={`plan-step-body document-analysis-page technical-document-page mb-stage1-page${hasSectionHint ? ' has-section-hint' : ''}${hasDocumentTabs ? ' has-document-tabs' : ''}`}>
+      <UploadRow
+        className={`mb-project-materials-upload${hasMaterials ? '' : ' is-empty'}`}
+        title={hasMainTender ? '已上传资料' : hasMaterials ? '还需上传主招标文件' : '上传招标资料'}
+        note={hasMainTender
+          ? '可拖入清单、图纸和补遗继续上传。'
+          : hasMaterials
+            ? '请上传主招标文件，解析完成后即可核对评分与废标项。'
+            : '请先上传主招标文件。工程量清单、施工图纸和补遗可一并拖入，也可稍后补充。'}
+        onDropFiles={(files) => {
+          const paths = resolveDroppedFilePaths(files);
+          if (paths.length) void importTenderDocument(paths);
+        }}
+        dropDisabled={isBusy}
+        actions={(
+          <>
+            <button
+              type="button"
+              className={hasMainTender ? 'secondary-action' : 'primary-action'}
+              onClick={() => void importTenderDocument()}
+              disabled={isBusy}
+            >
+              {isBusy ? '正在解析…' : hasMainTender ? '添加资料' : '选择文件上传'}
             </button>
-          )}
-        >
-          {tenderFiles.length ? (
-            <div className="upload-file-list">
-              {tenderFiles.map((file) => (
-                <DocumentFilePill
-                  key={file.id}
-                  file={file}
-                  onRemove={() => void removeTenderDocument(file.id)}
-                  removeDisabled={isBusy}
-                />
-              ))}
-            </div>
-          ) : (
-            <UploadEmpty title="等待招标文件" hint="用于解析项目概况、技术要求、评分项和后续正文约束。">
-              <button type="button" className="text-button" onClick={() => void importTenderDocument()} disabled={isBusy}>选择招标文件</button>
-            </UploadEmpty>
-          )}
-        </UploadRow>
-        <p className="document-format-notice" role="note">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 11v5" />
-            <path d="M12 8h.01" strokeWidth="2.4" />
-          </svg>
-          <span>仅<strong>.docx、.doc、.wps</strong>三种格式支持商务标生成，其他格式请您先手动转换</span>
-        </p>
-      </UploadBoard>
+            {onProceedNext && (
+              <button type="button" className="primary-action" disabled={isBusy} onClick={onProceedNext}>
+                核对评分与废标项
+              </button>
+            )}
+          </>
+        )}
+      >
+        {!hasMainTender && (
+          <p className="mb-project-materials-formats">支持 DOCX、DOC、WPS、PDF、XLSX、PNG、JPG 等格式，支持批量拖入。</p>
+        )}
+        {tenderFiles.length > 0 && (
+          <div className="mb-uploaded-file-grid">
+            {tenderFiles.map((file) => {
+              const category = resolveTenderDocumentCategory(file);
+              const roleValue = resolveTenderDocRole(file);
+              const isPreviewing = activeDocumentTab === `tender:${file.id}` && readerExpanded;
+              const roleBusy = updatingRoleId === file.id;
+              return (
+                <div key={file.id} className={`mb-uploaded-file-row${isPreviewing ? ' is-active' : ''}`}>
+                  <div className="mb-uploaded-file-main">
+                    <span className={`mb-doc-type-badge ${categoryToneClass[category]}`}>{category}</span>
+                    <strong className="mb-uploaded-file-name" title={file.fileName}>{file.fileName}</strong>
+                    <span className="mb-uploaded-file-meta">
+                      {[file.parserLabel, `${(file.markdownChars || 0).toLocaleString()} 字`].filter(Boolean).join(' · ')}
+                    </span>
+                  </div>
+                  <div className="mb-uploaded-file-actions">
+                    <AppSelect
+                      size="sm"
+                      className="mb-doc-role-select"
+                      aria-label={`设置 ${file.fileName} 资料角色`}
+                      value={roleValue}
+                      disabled={isBusy || roleBusy}
+                      onValueChange={async (val) => {
+                        const nextRole = val as TenderDocRole;
+                        setUpdatingRoleId(file.id);
+                        try {
+                          const nextState = await window.milobid.technicalPlan.updateTenderDocRole(file.id, nextRole);
+                          onFileImported(nextState, tenderMarkdown);
+                          showToast(`已将「${file.fileName}」设为${tenderDocRoleOptions.find((o) => o.value === nextRole)?.label || nextRole}`, 'success');
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : '更新资料角色失败', 'error');
+                        } finally {
+                          setUpdatingRoleId('');
+                        }
+                      }}
+                    >
+                      {tenderDocRoleOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </AppSelect>
+                    <button
+                      type="button"
+                      className="mb-inline-btn"
+                      onClick={() => previewTenderSource(file.id)}
+                      disabled={isBusy}
+                    >
+                      预览
+                    </button>
+                    <button
+                      type="button"
+                      className="mb-inline-btn is-danger"
+                      onClick={() => void removeTenderDocument(file.id)}
+                      disabled={isBusy}
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </UploadRow>
 
       {selectedSectionTitle && (
         <section className="analysis-section-hint">
-          <strong>投标范围：</strong>
+          <strong>当前已锁定投标标段：</strong>
           <span>{selectedSectionTitle}</span>
         </section>
       )}
 
-      {hasDocumentTabs && (
-        <div className="document-switch-tabs" role="tablist" aria-label="技术方案文件正文切换">
-          {documentTabs.map((tab) => {
-            const isActive = tab.id === activeDocumentTab;
-            return (
+      {hasMaterials && (
+        <section
+          ref={readerRef}
+          className={`technical-document-reader-card analysis-markdown-card mb-collapsible-reader${readerExpanded ? ' is-open' : ''}`}
+          role={hasDocumentTabs ? 'tabpanel' : undefined}
+          id={hasDocumentTabs ? `technical-document-panel-${activeDocumentTab}` : undefined}
+          aria-labelledby={hasDocumentTabs ? `document-switch-tab-${activeDocumentTab}` : undefined}
+        >
+          <div className="analysis-result-head technical-document-reader-head">
+            <div className="mb-reader-head-left">
+              <strong>已解析招标原文预览</strong>
+              <span>{activeFile ? `${activeFile.fileName} · ${(activeFile.markdownChars || 0).toLocaleString()} 字` : '等待上传'}</span>
+            </div>
+            <div className="mb-reader-head-actions">
+              {hasDocumentTabs && (
+                <div className="mb-reader-mini-tabs" role="tablist" aria-label="切换预览文件">
+                  {documentTabs.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab.id === activeDocumentTab}
+                      className={`mb-mini-tab${tab.id === activeDocumentTab ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setActiveDocumentTab(tab.id);
+                        setReaderExpanded(true);
+                      }}
+                      title={tab.fileName}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <button
                 type="button"
-                className={`document-switch-tab${isActive ? ' is-active' : ''}`}
-                role="tab"
-                aria-selected={isActive}
-                aria-controls={`technical-document-panel-${tab.id}`}
-                id={`document-switch-tab-${tab.id}`}
-                key={tab.id}
-                onClick={() => setActiveDocumentTab(tab.id)}
+                className="secondary-action"
+                onClick={() => setReaderExpanded((prev) => !prev)}
+                disabled={!activeFile}
               >
-                <strong>{tab.label}</strong>
+                {readerExpanded ? '收起原文预览' : '展开查看解析原文'}
               </button>
-            );
-          })}
-        </div>
+            </div>
+          </div>
+
+          {readerExpanded && (
+            activeTenderSourceLoading ? (
+              <div className="markdown-empty-state">
+                <strong>正在读取招标文件正文...</strong>
+                <p>文件较大时需要稍等片刻。</p>
+              </div>
+            ) : activeMarkdown ? (
+              <MarkdownFullscreenViewer title="招标文件全屏预览">
+                <MarkdownRenderer allowRawHtml={false}>
+                  {activeMarkdown}
+                </MarkdownRenderer>
+              </MarkdownFullscreenViewer>
+            ) : (
+              <div className="markdown-empty-state">
+                <strong>尚未导入招标文件</strong>
+              </div>
+            )
+          )}
+        </section>
       )}
 
-      <section
-        className="technical-document-reader-card analysis-markdown-card"
-        role={hasDocumentTabs ? 'tabpanel' : undefined}
-        id={hasDocumentTabs ? `technical-document-panel-${activeDocumentTab}` : undefined}
-        aria-labelledby={hasDocumentTabs ? `document-switch-tab-${activeDocumentTab}` : undefined}
-      >
-        <div className="analysis-result-head technical-document-reader-head">
-          <strong>招标文件内容</strong>
-          <span>{activeFile ? `${activeFile.fileName} · ${activeFile.markdownChars} 字` : '等待上传'}</span>
-        </div>
-
-        {activeTenderSourceLoading ? (
-          <div className="markdown-empty-state">
-            <strong>正在读取招标文件正文...</strong>
-            <p>文件较大时需要稍等片刻。</p>
-          </div>
-        ) : activeMarkdown ? (
-          <MarkdownFullscreenViewer title="招标文件全屏预览">
-            <MarkdownRenderer>
-              {activeMarkdown}
-            </MarkdownRenderer>
-          </MarkdownFullscreenViewer>
-        ) : (
-          <div className="markdown-empty-state">
-            <strong>尚未导入招标文件</strong>
-          </div>
-        )}
-      </section>
     </div>
   );
 }

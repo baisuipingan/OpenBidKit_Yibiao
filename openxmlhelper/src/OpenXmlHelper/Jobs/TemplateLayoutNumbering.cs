@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml.Packaging;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>
 /// 按文档顺序计算段落自动编号的显示文字。编号先看段落直接格式，再沿段落样式链查找；numId 为 0 表示取消编号。

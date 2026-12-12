@@ -60,6 +60,8 @@ export type {
   TextModelConfig,
   TextModelProvider,
   TextModelProfiles,
+  ModelPreset,
+  PublicModelPreset,
   UpdateChannel,
 } from './config';
 export type { AppMenuItem, SectionId } from './navigation';
@@ -101,7 +103,30 @@ export {
 } from './exportFormat';
 export type { TechnicalPlanOutlineItem, TechnicalPlanOutlineData, OutlineContentMode, OutlineData, OutlineExpansionMode, OutlineItem, OutlineMode, OutlineRuleBasis, OutlineWordControlOptions } from './outline';
 export { DEFAULT_OUTLINE_WORD_CONTROL_OPTIONS, OUTLINE_CONTENT_MODE_LABELS, OUTLINE_RULE_BASIS_LABELS } from './outline';
-export type { AgentDiagnosticSection, AgentMonitorEvent, AgentMonitorEventType, AgentMonitorSnapshot, AgentQuestion, AgentQuestionAnswerPayload, AgentQuestionAnswerResult, AgentQuestionOption, AgentRetryAttempt, AgentRunFile, AgentRunPayload, AgentRunResult, AgentRuntimeActiveTask, AgentRuntimePhase, AgentRuntimeStatus, AgentSelfCheckReportExportResult, AgentSelfCheckResult, AgentSelfCheckStatus, AgentSelfCheckStep, AgentSelfCheckStepStatus, AutoConfirmationState, DonationCreateRequest, DonationIntent, DonationOrderStatus, DonationPaymentConfig, DonationPromptPayload, GpuHardwareAccelerationStatus, LatestReleaseInfo, StorageCleanGroupId, StorageCleanResult, StorageUsage, StorageUsageGroup, StorageUsageGroupId, StorageUsageItem, UpdateCheckResult, WordExportProgressEvent, WordExportResult, WorkspaceDatabasePhase, WorkspaceDatabaseStatus, YibiaoBridge } from './ipc';
+export type {
+  AgentDiagnosticSection,
+  AssistOrderStatus,
+  AssistServiceType,
+  CommercialAccountView,
+  CommercialPlanTier,
+  CommercialUpdateConfigRequest,
+  CreateAssistOrderRequest,
+  CreditTransactionView,
+  DeliverEmailRequest,
+  DeliverEmailResult,
+  EmailDeliveryLogView,
+  EngineerAssistOrderView,
+  SaveSmtpConfigRequest,
+  SmtpConfigView,
+  UpdateAssistOrderRequest,
+  ActivateBidDocumentResponse,
+  BidDocumentListResponse,
+  BidDocumentStatus,
+  BidDocumentSummary,
+  BidDocumentType,
+  CreateBidDocumentRequest,
+  UpdateBidDocumentRequest,
+  AgentMonitorEvent, AgentMonitorEventType, AgentMonitorSnapshot, AgentQuestion, AgentQuestionAnswerPayload, AgentQuestionAnswerResult, AgentQuestionOption, AgentRetryAttempt, AgentRunFile, AgentRunPayload, AgentRunResult, AgentRuntimeActiveTask, AgentRuntimePhase, AgentRuntimeStatus, AgentSelfCheckReportExportResult, AgentSelfCheckResult, AgentSelfCheckStatus, AgentSelfCheckStep, AgentSelfCheckStepStatus, AutoConfirmationState, BasemapUploadResponse, BatchGenerateVariantsRequest, BatchVariantProgress, BidEvaluationDetail, BidEvaluationItem, BidEvaluationListResponse, BidEvaluationRationalityCheck, BidEvaluationSummary, BidPlanVariantSummary, DonationCreateRequest, DonationIntent, DonationOrderStatus, DonationPaymentConfig, DonationPromptPayload, EngineeringChartAIInitResponse, EngineeringChartListResponse, EngineeringChartOutlineSection, EngineeringChartRenderResponse, EngineeringChartSaveRequest, EngineeringChartSummary, EngineeringChartType, GpuHardwareAccelerationStatus, LatestReleaseInfo, LicenseOfflineActivationResult, LicenseRuntimeStatus, MatchedBidSection, ScheduleChartSpec, ScheduleTaskItem, SiteLayoutBackground, SiteLayoutElement, SiteLayoutElementCategory, SiteLayoutElementKind, SiteLayoutSpec, StorageCleanGroupId, StorageCleanResult, StorageUsage, StorageUsageGroup, StorageUsageGroupId, StorageUsageItem, UpdateCheckResult, VariantBatchTaskStatus, VariantComparisonMatrixEntry, VariantConsistencySummary, VariantListResponse, VariantStrategySpec, WordExportProgressEvent, WordExportResult, WorkspaceDatabasePhase, WorkspaceDatabaseStatus, MiloBidBridge } from './ipc';
 export type {
   RejectionCheckFinding,
   RejectionCheckResultState,

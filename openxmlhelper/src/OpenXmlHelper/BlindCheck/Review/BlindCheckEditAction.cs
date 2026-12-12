@@ -1,13 +1,13 @@
 using System.Text;
 using System.Text.Json;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Fix;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.Jobs;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Fix;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.Jobs;
+using MiloBid.OpenXmlHelper.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Review;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Review;
 
 sealed class BlindCheckEditItem
 {

@@ -1,9 +1,9 @@
 using DocumentFormat.OpenXml;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>规则作用的段落角色：全部，或只查正文段落（排除标题）。</summary>
 enum RuleKinds

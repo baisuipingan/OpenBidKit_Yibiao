@@ -2,7 +2,7 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Ooxml;
+namespace MiloBid.OpenXmlHelper.Ooxml;
 
 /// <summary>结构操作的实际效果：删除，或因单元格须以段落结尾而降级为清空。</summary>
 enum StructureResult
@@ -44,6 +44,16 @@ static class WordStructure
         RemoveChildren<T>(parent);
         parent.AddChild(child, throwOnError: true);
         return child;
+    }
+
+    /// <summary>补齐 Word 表格网格之前必需的属性块，保留原有表格属性。</summary>
+    public static void EnsureTableProperties(OpenXmlElement container)
+    {
+        foreach (var table in container.Descendants<Wp.Table>())
+        {
+            if (table.GetFirstChild<Wp.TableProperties>() is null)
+                table.AddChild(new Wp.TableProperties(), throwOnError: true);
+        }
     }
 
     /// <summary>清空容器内容：保留段落、单元格的属性元素和书签、批注范围等零宽标记，其余删除。</summary>

@@ -4,14 +4,14 @@ import type { DuplicateCheckWorkspacePatch, DuplicateCheckWorkspaceState, FileSe
 import type { ClientConfig, ConfigSaveResult, ImageModelTestResult, ModelInfoResult, ModelListResult, UpdateChannel } from './config';
 import type { KnowledgeAnalysisSnapshot, KnowledgeBaseEvent, KnowledgeBaseIndex, KnowledgeBaseIndexMutationResult, KnowledgeBaseMutationResult, KnowledgeBaseSearchRequest, KnowledgeBaseSearchPage, KnowledgeBaseRetryDocumentResult, KnowledgeBaseStartMatchingResult, KnowledgeBaseUploadResult, KnowledgeDocument, KnowledgeFolder, KnowledgeItem } from '../../features/knowledge-base/types';
 import type { RejectionCheckWorkspacePatch, RejectionCheckWorkspaceState, RejectionDocumentRole } from '../../features/rejection-check/types';
+import type { DocumentAdjustmentRecord, DocumentAdjustmentTask, DocumentAdjustmentTurn, SectionAdjustmentTask } from '../../features/technical-plan/types';
 import type { BlindCheckCredentialWord, BlindCheckPreset, BlindCheckProfile, BlindCheckTenderSources, BlindCheckWorkspacePatch, BlindCheckWorkspaceState } from '../../features/blind-check/types';
-import type { BidAnalysisLaunchResult, BidAnalysisMode, BidAnalysisStartRequest, BidAnalysisTaskState, BidSectionMode, BidTemplateInspection, BusinessFillReview, BusinessFillReviewSubmission, ContentGenerationOptions, ContentGenerationPlanState, ContentGenerationProgressDetail, ContentGenerationRuntimeState, ContentGenerationSectionState, DetectedBidSection, GlobalFactGroupState, SaveOutlineRequest, SaveOutlineSelectionRequest, TechnicalPlanGenerationConfig, TechnicalPlanState, TechnicalPlanStep } from '../../features/technical-plan/types';
-import type { FeasibilityProjectInfo, FeasibilityReportState, FeasibilityReportStep, FeasibilitySaveOutlineRequest, FeasibilitySourceFile } from '../../features/feasibility-report/types';
+import type { BidAnalysisLaunchResult, BidAnalysisMode, BidAnalysisStartRequest, BidAnalysisTaskState, BidSectionMode, BidTemplateInspection, BusinessFillReview, BusinessFillReviewSubmission, ContentGenerationOptions, ContentGenerationPlanState, ContentGenerationProgressDetail, ContentGenerationRuntimeState, ContentGenerationSectionState, DetectedBidSection, GlobalFactGroupState, SaveOutlineRequest, SaveOutlineSelectionRequest, ScoringPointItem, TechnicalPlanGenerationConfig, TechnicalPlanState, TechnicalPlanStep } from '../../features/technical-plan/types';
+import type { FeasibilityBackgroundTaskState, FeasibilityProjectInfo, FeasibilityReportState, FeasibilityReportStep, FeasibilitySaveOutlineRequest, FeasibilitySourceFile } from '../../features/feasibility-report/types';
 import type { CredentialCertificate, CredentialEmployee, CredentialImageFieldKey, CredentialLibraryImportResult, CredentialLibraryMutationResult, CredentialLibraryProfile, CredentialLibrarySnapshot, CredentialOtherMaterial, CredentialProject, CredentialRecordSavePayload } from '../../features/credential-library/types';
 import type { ExportFormatConfig, ExportTemplateRecord } from './exportFormat';
 import type { TechnicalPlanOutlineData as OutlineData } from './outline';
 import type { NoticeCachedMedia, NoticeMediaCacheRequest } from './notice';
-import type { DualLayerPdfEnvironment, DualLayerPdfOutputs, DualLayerPdfState } from '../../features/dual-layer-pdf/types';
 
 /** 配置保存只更新提交字段，文本服务商档案也支持局部更新。 */
 export type ClientConfigPatch = Partial<Omit<ClientConfig, 'text_model_profiles'>> & {
@@ -30,8 +30,15 @@ export interface TaskEventTask {
   started_at: string;
   updated_at: string;
   error?: string;
+  message?: string;
   stats?: unknown;
 }
+
+type StartTechnicalPlanAdjustment = (payload: { requirement: string; confirmInvalidateContent: boolean }) => Promise<{
+  success: boolean;
+  taskId: string;
+  status: 'running';
+}>;
 
 export interface TaskEvent<TState = unknown, TRejectionCheckState = unknown, TDuplicateCheckState = unknown> {
   task: TaskEventTask;
@@ -49,6 +56,8 @@ export interface TaskEvent<TState = unknown, TRejectionCheckState = unknown, TDu
   blindCheck?: BlindCheckWorkspaceState;
   blindCheckPatch?: BlindCheckWorkspacePatch;
   feasibilityReportPatch?: Partial<FeasibilityReportState>;
+  variantBatchTask?: VariantBatchTaskStatus;
+  evaluationIds?: string[];
 }
 
 export interface WordExportProgressEvent {
@@ -59,14 +68,27 @@ export interface WordExportProgressEvent {
   warnings?: string[];
 }
 
+export interface WordExportSectionIssue {
+  sectionId: string;
+  number?: string;
+  title: string;
+  problem: string;
+}
+
 export interface WordExportResult {
+  adjustment_failure_id?: string;
+  sectionIssues?: WordExportSectionIssue[];
+  autoRepairError?: string;
+  assetId?: string;
   success: boolean;
   canceled?: boolean;
   path?: string;
+  fileName?: string;
+  downloadUrl?: string;
+  locked?: boolean;
+  previewPages?: number;
   message?: string;
   warnings?: string[];
-  /** 投标文件导出失败且尚未启用 AI 调整时的失败现场 ID，确认启用后据此修复。 */
-  adjustment_failure_id?: string;
 }
 
 export interface CheckResultExportResult {
@@ -276,6 +298,7 @@ export interface AgentQuestion {
   question_id: string;
   task_id: string;
   session_id?: string;
+  project_id?: string;
   task_title: string;
   question: string;
   options: AgentQuestionOption[];
@@ -290,12 +313,47 @@ export interface AutoConfirmationState {
 
 export interface AgentQuestionAnswerPayload {
   question_id: string;
+  session_id?: string;
   option_id: string;
   custom_answer?: string;
 }
 
 export interface AgentQuestionAnswerResult {
   success: boolean;
+}
+
+export type LicenseStatusValue = 'missing' | 'active' | 'expired' | 'invalid' | 'invalidated' | 'machine_mismatch' | 'refresh_failed' | 'debug_disabled';
+
+export interface LicenseRuntimeStatus {
+  status: LicenseStatusValue | string;
+  plan: 'free' | 'personal_premium' | 'enterprise_premium' | string;
+  expiresAt: string;
+  licenseExpiresAt: string;
+  licenseStatus: string;
+  activationMode: 'online' | 'offline' | 'debug_disabled' | string;
+  sourceTrusted: boolean;
+  sourceTrustedText: string;
+  untrustedReason: string;
+  machineFingerprintHash: string;
+  fingerprintVersion: string;
+  buildTrusted: boolean;
+  buildChanged: boolean;
+  buildId: string;
+  keyId: string;
+  lastCheckedAt: string;
+  refreshError?: string;
+  config: {
+    freeLicenseDays: number;
+    expirePopupEnabled: boolean;
+    expirePopupDismissible: boolean;
+  };
+}
+
+export interface LicenseOfflineActivationResult {
+  success: boolean;
+  canceled?: boolean;
+  message: string;
+  status: LicenseRuntimeStatus;
 }
 
 export interface AgentRuntimeStatus {
@@ -554,6 +612,7 @@ export interface DonationPromptPayload {
 }
 
 export interface DeveloperLayoutFigureRequest {
+  assetRoot?: string;
   id: string;
   generation: 'aiImage' | 'mermaid' | 'htmlImage';
   prompt: string;
@@ -597,7 +656,7 @@ export interface DependencyStatus {
   message: string;
 }
 
-export interface YibiaoBridge {
+export interface MiloBidBridge {
   appName: string;
   platform: string;
   getVersion: () => Promise<string>;
@@ -641,13 +700,19 @@ export interface YibiaoBridge {
   config: {
     load: () => Promise<ClientConfig>;
     save: (config: ClientConfigPatch) => Promise<ConfigSaveResult>;
-    listModels: (config?: ClientConfig) => Promise<ModelListResult>;
+    listModels: (config?: Partial<ClientConfig> & { model_list_kind?: string; preset_id?: string }) => Promise<ModelListResult>;
     getModelInfo: (modelName: string) => Promise<ModelInfoResult>;
     openConfigFolder: () => Promise<{ success: boolean; path: string }>;
   };
   storage: {
     getUsage: () => Promise<StorageUsage>;
     clean: (groupId: StorageCleanGroupId) => Promise<StorageCleanResult>;
+  };
+  license: {
+    getStatus: () => Promise<LicenseRuntimeStatus>;
+    refresh: () => Promise<LicenseRuntimeStatus>;
+    importOfflineFile: () => Promise<LicenseOfflineActivationResult>;
+    activateOfflineCode: (code: string) => Promise<LicenseOfflineActivationResult>;
   };
   officialAccount: {
     redeemCode: (input: { code: string }) => Promise<{ redeemedPoint: string }>;
@@ -656,6 +721,8 @@ export interface YibiaoBridge {
     getInvoiceInfo: () => Promise<OfficialInvoiceInfo>;
     saveInvoiceInfo: (input: OfficialInvoiceInfo) => Promise<void>;
     getState: () => Promise<OfficialAccountState>;
+    enableAnonymous?: () => Promise<OfficialAccountState>;
+    logout?: () => Promise<OfficialAccountState>;
     refreshBalance: () => Promise<OfficialAccountState>;
     getRechargeOptions: () => Promise<OfficialRechargeOption[]>;
     createRechargeOrder: (input: { productId: string }) => Promise<OfficialRechargeOrder>;
@@ -667,7 +734,6 @@ export interface YibiaoBridge {
     onStateChanged: (callback: (state: OfficialAccountState) => void) => () => void;
     sendEmailCode: (input: { email: string; purpose: OfficialEmailPurpose }) => Promise<boolean>;
     loginWithEmail: (input: OfficialEmailCredentials) => Promise<OfficialAccountState>;
-    logout: () => Promise<void>;
     bindEmail: (input: OfficialEmailCredentials) => Promise<OfficialAccountState>;
   };
   ai: {
@@ -747,7 +813,7 @@ export interface YibiaoBridge {
   };
   credentialLibrary: {
     load: () => Promise<CredentialLibrarySnapshot>;
-    importTestData: () => Promise<CredentialLibraryImportResult | null>;
+    importTestData: (uploadedFolder?: { manifest: string; files: Record<string, string> }) => Promise<CredentialLibraryImportResult | null>;
     saveProfile: (partial: Partial<CredentialLibraryProfile>) => Promise<CredentialLibrarySnapshot>;
     addProfileImages: (fieldKey: CredentialImageFieldKey, filePaths: string[]) => Promise<CredentialLibrarySnapshot>;
     deleteImage: (imageId: string) => Promise<CredentialLibraryMutationResult>;
@@ -761,8 +827,6 @@ export interface YibiaoBridge {
     deleteOtherMaterial: (recordId: string) => Promise<CredentialLibraryMutationResult>;
   };
   technicalPlan: {
-    activateAdjustment: () => Promise<{ success: boolean }>;
-    enableDocumentAdjustment: (payload?: { exportFailureId?: string }) => Promise<TechnicalPlanState>;
     loadState: () => Promise<TechnicalPlanState>;
     loadGenerationConfig: () => Promise<TechnicalPlanGenerationConfig>;
     saveGenerationConfig: (partial: Partial<TechnicalPlanGenerationConfig>) => Promise<TechnicalPlanGenerationConfig>;
@@ -784,18 +848,24 @@ export interface YibiaoBridge {
       markdown?: string;
     }>;
     removeOriginalPlanDocument: () => Promise<{ success: boolean; message?: string }>;
+    checkBidSections: () => Promise<{ hasMultiple: boolean; totalDeclared?: number | null }>;
     selectBidSection: (selectedSection: DetectedBidSection) => Promise<{ success: boolean; message?: string; markdown: string }>;
     readTenderMarkdown: () => Promise<string>;
     readContentWord: (sectionId: string) => Promise<Uint8Array | null>;
     previewContentWord: (sectionId: string) => Promise<Uint8Array | null>;
     previewBusinessChapterWord: (nodeId: string) => Promise<Uint8Array | null>;
     readTenderSourceMarkdown: (sourceId: string) => Promise<string>;
+    updateTenderDocRole: (sourceId: string, docRole: 'tender' | 'boq' | 'drawing' | 'addendum') => Promise<TechnicalPlanState>;
     updateStep: (step: TechnicalPlanStep) => Promise<void>;
-    saveBidAnalysisConfig: (payload: { mode: BidAnalysisMode; selectedTaskIds: string[]; bidSectionMode?: BidSectionMode; bidSectionAutoEnabled?: boolean }) => Promise<void>;
+    saveProjectFoundation: (request: { revision: string; facts?: string; confirm?: boolean; confirmAnalysis?: boolean }) => Promise<TechnicalPlanState>;
+    reviewProjectFoundation: (request: { revision: string }) => Promise<TechnicalPlanState>;
+    saveBidAnalysisConfig: (payload: { mode?: BidAnalysisMode; selectedTaskIds?: string[]; bidSectionMode?: BidSectionMode; bidSectionAutoEnabled?: boolean; scoringPoints?: ScoringPointItem[]; scoringRevision?: string }) => Promise<TechnicalPlanState>;
+    saveResolvedConsistencyIssues?: (resolved: Record<string, unknown>) => Promise<TechnicalPlanState>;
     saveOutlineSelection: (payload: SaveOutlineSelectionRequest) => Promise<{ success: boolean }>;
     saveOutline: (payload: SaveOutlineRequest) => Promise<Partial<TechnicalPlanState>>;
     saveGlobalFacts: (globalFacts: GlobalFactGroupState[]) => Promise<Partial<TechnicalPlanState>>;
     saveContentGenerationOptions: (options: ContentGenerationOptions) => Promise<Partial<TechnicalPlanState>>;
+    enableDocumentAdjustment?: (payload: { exportFailureId?: string }) => Promise<TechnicalPlanState>;
     resetContentGeneration: () => Promise<TechnicalPlanState>;
     clear: () => Promise<{ success: boolean; message?: string }>;
     inspectBidTemplate: () => Promise<BidTemplateInspection>;
@@ -868,18 +938,48 @@ export interface YibiaoBridge {
     renderPreview: (html: string, config: ExportFormatConfig) => Promise<{ key: string; bytes: Uint8Array; roles: string[] }>;
   };
   tasks: {
+    /** 列出可恢复的正文生成任务（Web 版增强）。 */
+    listResumable: () => Promise<{ items: ResumableTask[]; count: number }>;
+    /** 从中断处继续生成正文（Web 版增强）。 */
+    resumeContentGeneration: (request: {
+      taskId: string;
+      targetWordsPerSection?: number;
+      totalWords?: number;
+      disableImages?: boolean;
+    }) => Promise<{
+      taskId: string;
+      resumed: boolean;
+      completedCount: number;
+      pendingCount: number;
+      status: string;
+      message?: string;
+    }>;
     startBidSectionExtraction: (payload?: unknown) => Promise<unknown>;
     startBidAnalysis: (payload: BidAnalysisStartRequest) => Promise<BidAnalysisLaunchResult>;
     cancelPendingBidAnalysis: () => Promise<void>;
     startOutlineGeneration: (payload: unknown) => Promise<unknown>;
+    startOutlineAdjustment?: StartTechnicalPlanAdjustment;
     suppressOutlineSelectionAutoConfirmation: (payload: { taskId: string }) => Promise<{ success: boolean }>;
     confirmBusinessFillReview: (payload: { taskId: string } & BusinessFillReviewSubmission) => Promise<{ success: boolean }>;
     suppressBusinessFillReviewAutoConfirmation: (payload: { taskId: string }) => Promise<{ success: boolean }>;
     startBidTemplateExtraction: () => Promise<unknown>;
     startRulePageCompile: () => Promise<unknown>;
     startGlobalFactsGeneration: (payload: unknown) => Promise<unknown>;
+    startGlobalFactsAdjustment?: StartTechnicalPlanAdjustment;
     startContentGeneration: (payload: unknown) => Promise<unknown>;
-    startBidDocumentAdjustment: (payload: { requirement: string } | { sectionIds: string[]; requirement?: string } | { resume: true }) => Promise<unknown>;
+    startBidDocumentAdjustment?: (payload: { requirement: string; sectionIds?: string[] } | { resume: true }) => Promise<{
+      success: boolean;
+      taskId: string;
+      task: DocumentAdjustmentTask;
+      documentAdjustmentHistory: DocumentAdjustmentRecord[];
+      documentAdjustmentConversation: DocumentAdjustmentTurn[];
+    }>;
+    startSectionAdjustment?: (payload: { sectionId: string; requirement: string }) => Promise<{
+      success: boolean;
+      taskId: string;
+      status: 'running';
+      task: SectionAdjustmentTask;
+    }>;
     pauseContentGeneration: () => Promise<unknown>;
     startRejectionItemsExtraction: (payload: unknown) => Promise<unknown>;
     startRejectionCheck: (payload: unknown) => Promise<unknown>;
@@ -889,9 +989,10 @@ export interface YibiaoBridge {
     /** ai：仅程序修复（false）或程序修复 + AI 修复（true）。 */
     startBlindCheckFix: (payload: { ai: boolean }) => Promise<unknown>;
     startBlindCheckPresetExtraction: (payload: { source: 'technical-plan' | 'file'; filePath?: string }) => Promise<unknown>;
-    startFeasibilityAnalysis: (payload?: unknown) => Promise<unknown>;
-    startFeasibilityOutline: (payload?: unknown) => Promise<unknown>;
-    startFeasibilityParameters: (payload?: unknown) => Promise<unknown>;
+    startFeasibilityAnalysis: (payload?: unknown) => Promise<{ task?: FeasibilityBackgroundTaskState } | void>;
+    startFeasibilityOutline: (payload?: unknown) => Promise<{ task?: FeasibilityBackgroundTaskState } | void>;
+    startFeasibilityOutlineAdjustment: (payload: { requirement: string; confirmInvalidateContent: boolean }) => Promise<{ task: FeasibilityBackgroundTaskState }>;
+    startFeasibilityParameters: (payload?: unknown) => Promise<{ task?: FeasibilityBackgroundTaskState } | void>;
     startFeasibilityContent: (payload?: unknown) => Promise<unknown>;
     pauseFeasibilityContent: () => Promise<unknown>;
     startFeasibilityHumanWriting: (payload?: unknown) => Promise<unknown>;
@@ -928,22 +1029,240 @@ export interface YibiaoBridge {
     uninstall: (dependencyId: string) => Promise<DependencyStatus>;
     onProgress: (callback: (progress: DependencyProgress) => void) => () => void;
   };
-  dualLayerPdf: {
-    getState: () => Promise<DualLayerPdfState>;
-    getEnvironment: () => Promise<DualLayerPdfEnvironment>;
-    selectFiles: () => Promise<DualLayerPdfState>;
-    addFiles: (filePaths: string[]) => Promise<DualLayerPdfState>;
-    removeItem: (itemId: string) => Promise<DualLayerPdfState>;
-    retryItem: (itemId: string) => Promise<DualLayerPdfState>;
-    selectOutputDir: () => Promise<DualLayerPdfState>;
-    resetOutputDir: () => Promise<DualLayerPdfState>;
-    setOutputs: (outputs: DualLayerPdfOutputs) => Promise<DualLayerPdfState>;
-    start: () => Promise<DualLayerPdfState>;
-    cancel: () => Promise<DualLayerPdfState>;
-    clear: () => Promise<DualLayerPdfState>;
-    showInFolder: (filePath: string) => Promise<void>;
-    onEvent: (callback: (state: DualLayerPdfState) => void) => () => void;
+  /**
+   * 项目管理（Web 版独有）。
+   *
+   * 桌面版单机单项目，没有这个概念。Web 版必须多项目隔离：
+   * 一个用户可能同时在做多个投标项目，各自有独立的招标文件、
+   * 目录、正文和产物。
+   */
+  projects: {
+    current: (request?: { projectId?: string }) => Promise<ProjectItem | null>;
+    list: () => Promise<{ items: ProjectItem[]; count: number }>;
+    create: (request: { name: string }) => Promise<ProjectItem>;
+    select: (request: { projectId: string }) => Promise<ProjectItem>;
+    rename: (request: { projectId: string; name: string }) => Promise<{ renamed: boolean; name: string }>;
+    remove: (request: { projectId: string }) => Promise<{ deleted: boolean }>;
   };
+  /**
+   * 产物库（Web 版独有）。
+   *
+   * 桌面版产物直接落本地磁盘，用户用文件管理器访问，不需要这个接口。
+   * Web 版产物在云端对象存储，必须通过界面访问。
+   */
+  assets: {
+    list: (query: AssetListQuery) => Promise<AssetListResult>;
+    task: (taskId: string) => Promise<AssetListResult>;
+    download: (assetId: string) => Promise<string>;
+    delete: (assetId: string) => Promise<{ success: boolean }>;
+  };
+  documents?: {
+    list: (query?: { docType?: BidDocumentType | ''; status?: BidDocumentStatus | '' }) => Promise<BidDocumentListResponse>;
+    create: (payload: CreateBidDocumentRequest) => Promise<ActivateBidDocumentResponse>;
+    update: (id: string, payload: UpdateBidDocumentRequest) => Promise<{ document: BidDocumentSummary }>;
+    activate: (id: string) => Promise<ActivateBidDocumentResponse>;
+    setPrimary: (id: string) => Promise<{ document: BidDocumentSummary }>;
+    delete: (id: string) => Promise<{ success: boolean }>;
+  };
+  variants: {
+    list: () => Promise<VariantListResponse>;
+    snapshot: (payload?: { name?: string; strategyNote?: string }) => Promise<{ variant: BidPlanVariantSummary }>;
+    batchGenerate: (payload: BatchGenerateVariantsRequest) => Promise<{
+      batchTaskId: string;
+      totalCount: number;
+      batchTask: VariantBatchTaskStatus;
+    }>;
+    activate: (id: string) => Promise<{
+      variant: BidPlanVariantSummary;
+      state: TechnicalPlanState;
+    }>;
+    delete: (id: string) => Promise<{ success: boolean }>;
+  };
+  evaluation: {
+    start: (payload?: { variantIds?: string[]; includeCurrent?: boolean }) => Promise<{
+      taskId: string;
+      evaluationIds: string[];
+    }>;
+    list: () => Promise<BidEvaluationListResponse>;
+    get: (id: string) => Promise<BidEvaluationDetail>;
+    applyFix: (
+      id: string,
+      payload: { itemId: string; sectionId: string; customNote?: string },
+    ) => Promise<{ taskId?: string; sectionId?: string; message?: string; status?: string }>;
+  };
+  charts?: {
+    list: () => Promise<EngineeringChartListResponse>;
+    aiInitSchedule: (payload?: {
+      totalDurationDays?: number;
+      startDate?: string;
+      customPrompt?: string;
+    }) => Promise<EngineeringChartAIInitResponse>;
+    save: (payload: EngineeringChartSaveRequest) => Promise<{ chart: EngineeringChartSummary }>;
+    render: (
+      id: string,
+      payload?: { pngBase64?: string; imageDataUrl?: string; grayscale?: boolean },
+    ) => Promise<EngineeringChartRenderResponse>;
+    delete: (id: string) => Promise<{ success: boolean }>;
+    uploadBasemap: (file: File) => Promise<BasemapUploadResponse>;
+  };
+  commercial?: {
+    getAccount: (projectId?: string) => Promise<CommercialAccountView>;
+    updateConfig: (payload: CommercialUpdateConfigRequest) => Promise<CommercialAccountView>;
+    recharge: (payload: { delta: number; projectId?: string }) => Promise<CommercialAccountView>;
+    unlockExport: (projectId?: string) => Promise<CommercialAccountView>;
+    listAssistOrders: (status?: AssistOrderStatus | '') => Promise<{ orders: EngineerAssistOrderView[] }>;
+    createAssistOrder: (payload: CreateAssistOrderRequest) => Promise<{ order: EngineerAssistOrderView }>;
+    updateAssistOrder: (orderId: string, payload: UpdateAssistOrderRequest) => Promise<{ order: EngineerAssistOrderView }>;
+    getSmtp: () => Promise<{ smtp: SmtpConfigView }>;
+    saveSmtp: (payload: SaveSmtpConfigRequest) => Promise<{ smtp: SmtpConfigView }>;
+    testSmtp: (recipientEmail: string) => Promise<{ success: boolean; message: string }>;
+    deliverEmail: (payload: DeliverEmailRequest) => Promise<DeliverEmailResult>;
+    listEmailLogs: (projectId?: string) => Promise<{ logs: EmailDeliveryLogView[] }>;
+  };
+}
+
+export interface VariantConsistencySummary {
+  total: number;
+  high: number;
+  medium: number;
+  low: number;
+  summaryText?: string;
+}
+
+export interface BidPlanVariantSummary {
+  id: string;
+  projectId: string;
+  name: string;
+  strategyNote: string;
+  modelPresetId: string;
+  bidFormatMode: 'open' | 'blind' | string;
+  isActive: boolean;
+  totalWords: number;
+  estimatedPages: number;
+  consistencySummary: VariantConsistencySummary;
+  riskCount: number;
+  highRiskCount: number;
+  docxAssetId?: string;
+  latestScore: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VariantStrategySpec {
+  name: string;
+  modelPresetId?: string;
+  bidFormatMode?: 'open' | 'blind';
+  focusPrompt: string;
+  targetPages: number;
+}
+
+export interface BatchGenerateVariantsRequest {
+  count?: number;
+  strategies?: VariantStrategySpec[];
+  autoSnapshotCurrent?: boolean;
+}
+
+export interface BatchVariantProgress {
+  index: number;
+  name: string;
+  status: 'pending' | 'running' | 'success' | 'error' | string;
+  message?: string;
+  variantId?: string;
+  error?: string;
+}
+
+export interface VariantBatchTaskStatus {
+  batchTaskId: string;
+  projectId: string;
+  status: 'running' | 'success' | 'error' | string;
+  progress: number;
+  completedCount: number;
+  totalCount: number;
+  message: string;
+  error?: string;
+  items: BatchVariantProgress[];
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface VariantListResponse {
+  items: BidPlanVariantSummary[];
+  batchTask?: VariantBatchTaskStatus | null;
+}
+
+export interface MatchedBidSection {
+  sectionId: string;
+  sectionTitle: string;
+}
+
+export interface BidEvaluationRationalityCheck {
+  overallVerdict: 'pass' | 'warning' | 'risk' | string;
+  drawingAlignment: string;
+  boqAlignment: string;
+  scheduleConsistency: string;
+  riskFlags: string[];
+  highlights: string[];
+}
+
+export interface BidEvaluationItem {
+  id: string;
+  evaluationId: string;
+  sortOrder: number;
+  criterionTitle: string;
+  criterionDetail: string;
+  maxScore: number;
+  awardedScore: number;
+  deductionReasons: string[];
+  improvementTips: string[];
+  matchedSections: MatchedBidSection[];
+}
+
+export interface BidEvaluationSummary {
+  id: string;
+  projectId: string;
+  variantId?: string | null;
+  variantName: string;
+  modelPresetId?: string;
+  bidFormatMode?: string;
+  status: 'pending' | 'running' | 'completed' | 'error' | string;
+  modelName: string;
+  totalWeight: number;
+  totalScore: number;
+  normalizedScore: number;
+  overallComment: string;
+  rationalityCheck: BidEvaluationRationalityCheck;
+  errorMessage?: string;
+  createdAt: string;
+  completedAt?: string | null;
+}
+
+export interface BidEvaluationDetail {
+  evaluation: BidEvaluationSummary;
+  items: BidEvaluationItem[];
+  rationalityCheck: BidEvaluationRationalityCheck;
+}
+
+export interface VariantComparisonMatrixEntry {
+  targetKey: string;
+  variantId?: string | null;
+  name: string;
+  modelPresetId: string;
+  bidFormatMode: string;
+  isActive: boolean;
+  totalWords: number;
+  estimatedPages: number;
+  evaluationId?: string;
+  status?: string;
+  totalWeight?: number;
+  totalScore?: number;
+  normalizedScore?: number;
+  overallComment?: string;
+  completedAt?: string | null;
+}
+
+export interface BidEvaluationListResponse {
+  evaluations: BidEvaluationSummary[];
+  comparisonMatrix: VariantComparisonMatrixEntry[];
 }
 
 export type OfflinePluginInstallResult =
@@ -979,4 +1298,458 @@ export interface AvailablePlugin {
     stage: string;
     message: string;
   };
+}
+
+// ---------- 产物库（Web 版） ----------
+
+/** 产物列表查询。 */
+export interface AssetListQuery {
+  /** 按类型过滤：docx / image / markdown / other；空表示全部 */
+  kind?: string;
+}
+
+/** 一个产物。 */
+export interface AssetItem {
+  id: string;
+  /** 相对路径，如 figures/<taskId>/fig-1.png */
+  name: string;
+  /** 资产类型 */
+  kind: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+  updatedAt: string;
+  /** 来源：agent / user / system */
+  source: string;
+  taskId?: string;
+  documentId?: string;
+  documentName?: string;
+  docType?: BidDocumentType;
+  metadata?: Record<string, unknown>;
+}
+
+/** 产物列表结果。 */
+export interface AssetListResult {
+  assets: AssetItem[];
+  count: number;
+}
+
+// ---------- 项目管理（Web 版） ----------
+
+/** 一个投标项目。 */
+export interface ProjectItem {
+  id: string;
+  name: string;
+  tenantId: string;
+  createdAt: string;
+  updatedAt: string;
+  /** 招标文件名（未导入时为空） */
+  tenderFileName?: string;
+  /** 已上传资料份数 */
+  tenderFileCount?: number;
+  /** 目录节点总数 */
+  outlineNodeCount: number;
+  /** AI 可成文小节数（与正文页口径一致） */
+  aiSectionCount?: number;
+  /** 已有正文的节点数 */
+  contentCount: number;
+  /** 正文总字数 */
+  totalWords?: number;
+  /** 已完成招标解析项数量 */
+  bidAnalysisDoneCount?: number;
+  /** 全局事实大项数 */
+  globalFactsCount?: number;
+  /** 评分点数 */
+  scoringPointCount?: number;
+  /** 未核销的一致性问题数 */
+  consistencyIssueCount?: number;
+  /** 未核销的高风险一致性问题数 */
+  consistencyHighRiskCount?: number;
+  /** 是否已导出过成品 Word */
+  hasExportedWord?: boolean;
+  /** 当前步骤 */
+  step?: string;
+  /** 运行中的任务数 */
+  runningTasks: number;
+  /** 项目内方案与文本总数 */
+  documentCount?: number;
+  /** 当前活跃方案 ID */
+  activeDocumentId?: string;
+  /** 当前活跃方案名称 */
+  activeDocumentName?: string;
+}
+
+// ---------- 项目内多方案与多文本（Web 版） ----------
+
+/** 项目内支持的 6 类方案/文本类型 */
+export type BidDocumentType =
+  | 'technical_plan'
+  | 'business_response'
+  | 'special_scheme'
+  | 'feasibility_report'
+  | 'clarification'
+  | 'custom_text';
+
+export type BidDocumentStatus = 'draft' | 'generating' | 'candidate' | 'final' | 'archived';
+
+export interface BidDocumentSummary {
+  id: string;
+  projectId: string;
+  name: string;
+  docType: BidDocumentType;
+  docTypeLabel: string;
+  status: BidDocumentStatus;
+  isPrimary: boolean;
+  isActive: boolean;
+  parentDocId?: string;
+  bidSectionId?: string;
+  bidSectionTitle?: string;
+  strategyNote: string;
+  focusPrompt?: string;
+  bidFormatMode: 'open' | 'blind';
+  serviceTier: string;
+  targetPages: number;
+  step: string;
+  outlineNodeCount: number;
+  aiSectionCount: number;
+  contentCount: number;
+  totalWords: number;
+  estimatedPages: number;
+  hasExportedWord: boolean;
+  latestDocxAssetId?: string;
+  consistencySummary: VariantConsistencySummary;
+  consistencyIssueCount: number;
+  consistencyHighRiskCount: number;
+  latestScore?: number | null;
+  runningTasks: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BidDocumentListResponse {
+  items: BidDocumentSummary[];
+  activeDocumentId: string;
+  countsByType: Record<string, number>;
+}
+
+export interface CreateBidDocumentRequest {
+  mode?: 'blank' | 'clone';
+  sourceDocId?: string;
+  copyContent?: boolean;
+  name: string;
+  docType: BidDocumentType;
+  bidSectionId?: string;
+  bidSectionTitle?: string;
+  strategyNote?: string;
+  focusPrompt?: string;
+  bidFormatMode?: 'open' | 'blind';
+  serviceTier?: string;
+  targetPages?: number;
+  activate?: boolean;
+}
+
+export interface UpdateBidDocumentRequest {
+  name?: string;
+  docType?: BidDocumentType;
+  status?: BidDocumentStatus;
+  bidSectionId?: string;
+  bidSectionTitle?: string;
+  strategyNote?: string;
+  focusPrompt?: string;
+  bidFormatMode?: 'open' | 'blind';
+  serviceTier?: string;
+  targetPages?: number;
+}
+
+export interface ActivateBidDocumentResponse {
+  document: BidDocumentSummary;
+  targetSection: 'technical-plan' | 'feasibility-report';
+  state?: TechnicalPlanState;
+}
+
+// ---------- 任务恢复（Web 版） ----------
+
+/** 一个可恢复的正文生成任务。 */
+export interface ResumableTask {
+  taskId: string;
+  projectId: string;
+  kind: string;
+  status: string;
+  /** 已完成的小节数 */
+  completedCount: number;
+  /** 剩余小节数 */
+  pendingCount: number;
+  /** 已完成字数 */
+  totalWords: number;
+  /** 上次活动时间 */
+  updatedAt: string;
+  /** 说明文字 */
+  hint: string;
+}
+
+// ---------- 施工图件（milobid v2 Phase 2C） ----------
+
+export type EngineeringChartType = 'schedule_gantt' | 'schedule_network' | 'site_layout';
+
+export interface ScheduleTaskItem {
+  id: string;
+  code: string;
+  name: string;
+  duration: number;
+  predecessors: string[];
+  group?: string;
+}
+
+export interface ScheduleChartSpec {
+  totalDurationDays: number;
+  startDate: string;
+  viewMode?: 'gantt' | 'network' | 'both';
+  tasks: ScheduleTaskItem[];
+}
+
+export type SiteLayoutElementCategory = 'facility' | 'machinery' | 'line' | 'warning';
+
+export type SiteLayoutElementKind =
+  | 'office'
+  | 'processing'
+  | 'storage'
+  | 'rebar_shed'
+  | 'car_wash'
+  | 'power_room'
+  | 'entrance'
+  | 'tower_crane'
+  | 'hoist'
+  | 'pump_truck'
+  | 'fence'
+  | 'temp_road'
+  | 'traffic_arrow'
+  | 'red_line'
+  | 'high_voltage'
+  | 'river_flood'
+  | 'underground_pipe';
+
+export interface SiteLayoutBackground {
+  assetId?: string;
+  fileName?: string;
+  imageUrl?: string;
+  width?: number;
+  height?: number;
+  opacity?: number;
+  scale?: number;
+  offsetX?: number;
+  offsetY?: number;
+  contrast?: number;
+  grayscale?: boolean;
+  fit?: 'contain' | 'cover';
+}
+
+export interface SiteLayoutElement {
+  id: string;
+  kind: SiteLayoutElementKind;
+  category: SiteLayoutElementCategory;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  scale?: number;
+  radius?: number;
+  color?: string;
+  note?: string;
+}
+
+export interface SiteLayoutSpec {
+  canvasWidth?: number;
+  canvasHeight?: number;
+  background: SiteLayoutBackground;
+  elements: SiteLayoutElement[];
+  showLegend?: boolean;
+  showNorthArrow?: boolean;
+  showScaleBar?: boolean;
+  scaleLabel?: string;
+}
+
+export interface EngineeringChartOutlineSection {
+  id: string;
+  number: string;
+  title: string;
+  level: number;
+  isLeaf: boolean;
+}
+
+export interface EngineeringChartSummary {
+  id: string;
+  projectId: string;
+  chartType: EngineeringChartType;
+  title: string;
+  sectionId: string;
+  sectionTitle?: string;
+  grayscale: boolean;
+  spec: ScheduleChartSpec | SiteLayoutSpec | Record<string, unknown>;
+  renderedAssetId?: string;
+  thumbnailUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EngineeringChartListResponse {
+  items: EngineeringChartSummary[];
+  lockedDurationDays: number;
+  bidFormatMode: 'open' | 'blind' | string;
+  outlineSections: EngineeringChartOutlineSection[];
+}
+
+export interface EngineeringChartSaveRequest {
+  id?: string;
+  chartType: EngineeringChartType;
+  title: string;
+  sectionId: string;
+  grayscale?: boolean;
+  spec: ScheduleChartSpec | SiteLayoutSpec;
+}
+
+export interface EngineeringChartAIInitResponse {
+  totalDurationDays: number;
+  lockedDurationDays: number;
+  startDate: string;
+  tasks: ScheduleTaskItem[];
+  criticalPathIds: string[];
+  criticalPathCodes: string[];
+  modelName?: string;
+}
+
+export interface EngineeringChartRenderResponse {
+  chart: EngineeringChartSummary;
+  assetId: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface BasemapUploadResponse {
+  assetId: string;
+  fileName: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+}
+
+export type CommercialPlanTier = 'trial' | 'standard' | 'enterprise';
+export type AssistServiceType = 'outline' | 'refine' | 'turnkey';
+export type AssistOrderStatus = 'pending' | 'assigned' | 'in_progress' | 'delivered' | 'closed';
+
+export interface CreditTransactionView {
+  id: string;
+  userId?: string;
+  projectId?: string;
+  delta: number;
+  reason: string;
+  balanceAfter: number;
+  createdAt: string;
+}
+
+export interface SmtpConfigView {
+  configured: boolean;
+  host: string;
+  port: number;
+  username: string;
+  hasPassword: boolean;
+  maskedPassword?: string;
+  fromEmail: string;
+  fromName: string;
+  useTls: boolean;
+  updatedAt?: string;
+}
+
+export interface SaveSmtpConfigRequest {
+  host: string;
+  port: number;
+  username: string;
+  password?: string;
+  clearPassword?: boolean;
+  fromEmail: string;
+  fromName?: string;
+  useTls?: boolean;
+}
+
+export interface CommercialAccountView {
+  tenantId: string;
+  planTier: CommercialPlanTier;
+  creditsBalance: number;
+  requireUnlockPay: boolean;
+  modelPresets?: import('./config').PublicModelPreset[];
+  smtp: SmtpConfigView;
+  projectId?: string;
+  projectUnlocked: boolean;
+  unlockCost: number;
+  previewPageLimit: number;
+  transactions: CreditTransactionView[];
+  updatedAt?: string;
+}
+
+export interface CommercialUpdateConfigRequest {
+  planTier?: CommercialPlanTier;
+  requireUnlockPay?: boolean;
+  modelPresets?: import('./config').ModelPreset[];
+  projectId?: string;
+}
+
+export interface EngineerAssistOrderView {
+  id: string;
+  tenantId: string;
+  projectId?: string;
+  projectName?: string;
+  userId?: string;
+  requesterName?: string;
+  requesterEmail?: string;
+  serviceType: AssistServiceType;
+  contactInfo: string;
+  requirementNote: string;
+  status: AssistOrderStatus;
+  assignedEngineer: string;
+  deliveryEmail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateAssistOrderRequest {
+  projectId?: string;
+  serviceType: AssistServiceType;
+  contactInfo: string;
+  requirementNote?: string;
+  deliveryEmail?: string;
+}
+
+export interface UpdateAssistOrderRequest {
+  status?: AssistOrderStatus;
+  assignedEngineer?: string;
+  deliveryEmail?: string;
+}
+
+export interface EmailDeliveryLogView {
+  id: string;
+  projectId: string;
+  assetId?: string;
+  recipientEmail: string;
+  status: 'queued' | 'sent' | 'failed';
+  errorMessage?: string;
+  createdAt: string;
+  sentAt?: string;
+}
+
+export interface DeliverEmailRequest {
+  projectId?: string;
+  assetId?: string;
+  recipientEmail: string;
+}
+
+export interface DeliverEmailResult {
+  log: EmailDeliveryLogView;
+  deliveryMode: 'attachment' | 'link';
+  assetId: string;
+  assetName: string;
+  attachmentSizeBytes: number;
+  downloadUrl?: string;
+  message: string;
 }

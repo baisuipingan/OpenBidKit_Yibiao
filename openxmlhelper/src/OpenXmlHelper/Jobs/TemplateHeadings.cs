@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>
 /// 章节标题段：整本导出时加大纲级别和章节编号的段落，模版提取时确定并以书签记在模版中，导出时不再猜测。

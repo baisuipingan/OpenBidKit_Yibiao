@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import AppDialog from './AppDialog';
+import AppSelect from './AppSelect';
 import EmptyState from './EmptyState';
 import InlineSpinner from './InlineSpinner';
 
@@ -123,16 +124,16 @@ export default function EntryBrowserDialog<T>({
             >
               ‹
             </button>
-            <select
+            <AppSelect
               className="entry-browser-select"
               aria-label={selectLabel}
               value={selectedIndex}
-              onChange={(event) => setSelectedIndex(Number(event.target.value))}
+              onValueChange={(val) => setSelectedIndex(Number(val))}
             >
               {entries.map((entry, index) => (
                 <option key={getKey(entry)} value={index}>{getOptionLabel(entry)}</option>
               ))}
-            </select>
+            </AppSelect>
             <button
               type="button"
               className="entry-browser-nav-button"

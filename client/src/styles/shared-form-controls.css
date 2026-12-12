@@ -1,0 +1,410 @@
+/* ==========================================================================
+ * 统一表单控件组件样式（AppSelect / AppInput / AppTextarea / AppField）
+ * 遵循 MiloBid 清透现代蓝灰设计规范，与 tokens.css 表单变量一一对应。
+ * ========================================================================== */
+
+/* 1. 统一字段容器 AppField */
+.yb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.yb-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--yb-text-soft);
+  line-height: 1.4;
+}
+
+.yb-field-required {
+  color: var(--yb-danger);
+  font-weight: 700;
+}
+
+.yb-field-hint {
+  font-size: 12px;
+  color: var(--yb-text-muted);
+  line-height: 1.45;
+}
+
+.yb-field-error {
+  font-size: 12px;
+  color: var(--yb-danger);
+  line-height: 1.45;
+}
+
+/* 2. 统一单行输入 AppInput 与多行输入 AppTextarea */
+.yb-input,
+.yb-textarea {
+  width: 100%;
+  min-width: 0;
+  color: var(--yb-text);
+  font-size: 13px;
+  line-height: 1.45;
+  background-color: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius);
+  outline: none;
+  transition:
+    background-color var(--yb-duration-fast) ease,
+    border-color var(--yb-duration-fast) ease,
+    box-shadow var(--yb-duration-fast) ease,
+    color var(--yb-duration-fast) ease;
+}
+
+.yb-input {
+  min-height: var(--yb-control-height-md);
+  padding: 7px 12px;
+}
+
+.yb-input.is-sm {
+  min-height: var(--yb-control-height-sm);
+  padding: 4px 10px;
+  font-size: 12.5px;
+  border-radius: var(--yb-control-radius-sm);
+}
+
+.yb-input.is-lg {
+  min-height: var(--yb-control-height-lg);
+  padding: 9px 13px;
+  font-size: 13.5px;
+}
+
+.yb-textarea {
+  min-height: 76px;
+  padding: 9px 12px;
+  resize: vertical;
+  line-height: 1.6;
+}
+
+.yb-textarea.is-sm {
+  min-height: 60px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  border-radius: var(--yb-control-radius-sm);
+}
+
+.yb-input::placeholder,
+.yb-textarea::placeholder {
+  color: var(--yb-control-placeholder);
+}
+
+.yb-input:hover:not(:disabled):not(:focus),
+.yb-textarea:hover:not(:disabled):not(:focus) {
+  background-color: var(--yb-control-bg-hover);
+  border-color: var(--yb-control-border-hover);
+}
+
+.yb-input:focus,
+.yb-textarea:focus {
+  background-color: var(--yb-control-bg-focus);
+  border-color: var(--yb-control-border-focus);
+  box-shadow: var(--yb-focus-ring);
+}
+
+.yb-input.is-invalid,
+.yb-textarea.is-invalid {
+  border-color: var(--yb-danger);
+  background-color: #fffafa;
+}
+
+.yb-input.is-invalid:focus,
+.yb-textarea.is-invalid:focus {
+  border-color: var(--yb-danger);
+  box-shadow: var(--yb-focus-ring-danger);
+}
+
+.yb-input:disabled,
+.yb-textarea:disabled {
+  background-color: var(--yb-control-bg-disabled);
+  color: var(--yb-text-muted);
+  cursor: not-allowed;
+  opacity: 0.78;
+}
+
+/* 3. 统一自定义下拉选择器 AppSelect（基于 Radix Popover） */
+.yb-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--yb-control-height-md);
+  padding: 6px 10px 6px 12px;
+  color: var(--yb-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  background-color: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius);
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  transition:
+    background-color var(--yb-duration-fast) ease,
+    border-color var(--yb-duration-fast) ease,
+    box-shadow var(--yb-duration-fast) ease,
+    color var(--yb-duration-fast) ease;
+}
+
+.yb-select-trigger.is-sm {
+  min-height: var(--yb-control-height-sm);
+  padding: 4px 8px 4px 10px;
+  font-size: 12.5px;
+  border-radius: var(--yb-control-radius-sm);
+}
+
+.yb-select-trigger.is-lg {
+  min-height: var(--yb-control-height-lg);
+  padding: 8px 12px 8px 13px;
+  font-size: 13.5px;
+}
+
+.yb-select-trigger.is-surface {
+  background-color: var(--yb-surface);
+}
+
+.yb-select-trigger.is-accent {
+  background-color: var(--yb-primary-soft);
+  border-color: rgba(79, 70, 229, 0.22);
+  color: var(--yb-primary-hover);
+  font-weight: 600;
+}
+
+.yb-select-trigger.is-accent:hover:not(:disabled) {
+  background-color: #e6ebff;
+  border-color: rgba(79, 70, 229, 0.36);
+}
+
+.yb-select-trigger.is-accent .yb-select-chevron {
+  color: var(--yb-primary);
+}
+
+.yb-select-trigger:hover:not(:disabled) {
+  background-color: var(--yb-control-bg-hover);
+  border-color: var(--yb-control-border-hover);
+}
+
+.yb-select-trigger[data-state='open'],
+.yb-select-trigger:focus-visible {
+  background-color: var(--yb-control-bg-focus);
+  border-color: var(--yb-control-border-focus);
+  box-shadow: var(--yb-focus-ring);
+  outline: none;
+}
+
+.yb-select-trigger.is-accent[data-state='open'],
+.yb-select-trigger.is-accent:focus-visible {
+  background-color: var(--yb-primary-soft);
+  border-color: var(--yb-primary);
+}
+
+.yb-select-trigger.is-invalid {
+  border-color: var(--yb-danger);
+  background-color: #fffafa;
+}
+
+.yb-select-trigger.is-invalid[data-state='open'],
+.yb-select-trigger.is-invalid:focus-visible {
+  border-color: var(--yb-danger);
+  box-shadow: var(--yb-focus-ring-danger);
+}
+
+.yb-select-trigger:disabled {
+  background-color: var(--yb-control-bg-disabled);
+  color: var(--yb-text-muted);
+  cursor: not-allowed;
+  opacity: 0.78;
+}
+
+.yb-select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yb-select-value.is-placeholder {
+  color: var(--yb-control-placeholder);
+  font-weight: 400;
+}
+
+.yb-select-chevron {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  color: var(--yb-text-soft);
+  transition: transform var(--yb-duration-fast) var(--yb-ease), color var(--yb-duration-fast) ease;
+}
+
+.yb-select-trigger[data-state='open'] .yb-select-chevron {
+  transform: rotate(180deg);
+  color: var(--yb-primary);
+}
+
+/* 下拉浮层菜单 */
+@keyframes yb-select-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.yb-select-content {
+  z-index: var(--yb-z-popover);
+  min-width: max(var(--radix-popover-trigger-width, 140px), 132px);
+  max-width: min(440px, calc(100vw - 24px));
+  padding: 5px;
+  background: var(--yb-surface);
+  border: 1px solid var(--yb-border);
+  border-radius: 12px;
+  box-shadow: var(--yb-shadow-lg);
+  pointer-events: auto;
+  outline: none;
+  animation: yb-select-pop-in 130ms var(--yb-ease);
+}
+
+.yb-select-search-wrap {
+  padding: 2px 2px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--yb-border-soft);
+}
+
+.yb-select-search-input {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  color: var(--yb-text);
+  background: var(--yb-surface-subtle);
+  border: 1px solid var(--yb-border);
+  border-radius: 8px;
+}
+
+.yb-select-search-input:focus {
+  background: var(--yb-surface);
+  border-color: var(--yb-primary);
+  box-shadow: var(--yb-focus-ring);
+}
+
+.yb-select-viewport {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(296px, calc(var(--radix-popover-content-available-height, 300px) - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.yb-select-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.yb-select-group + .yb-select-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--yb-border-soft);
+}
+
+.yb-select-group-label {
+  padding: 5px 10px 3px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--yb-text-muted);
+  user-select: none;
+}
+
+.yb-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  color: var(--yb-text);
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.4;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.yb-select-option:hover:not(:disabled),
+.yb-select-option.is-highlighted:not(:disabled) {
+  background-color: var(--yb-surface-subtle);
+  color: var(--yb-text);
+}
+
+.yb-select-option.is-selected {
+  background-color: var(--yb-primary-soft);
+  color: var(--yb-primary-hover);
+  font-weight: 600;
+}
+
+.yb-select-option.is-selected:hover:not(:disabled),
+.yb-select-option.is-selected.is-highlighted:not(:disabled) {
+  background-color: #e4e9ff;
+}
+
+.yb-select-option:disabled {
+  color: var(--yb-text-muted);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.yb-select-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.yb-select-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yb-select-option-desc {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--yb-text-muted);
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.yb-select-option-check {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  color: var(--yb-primary);
+}
+
+.yb-select-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--yb-text-muted);
+}

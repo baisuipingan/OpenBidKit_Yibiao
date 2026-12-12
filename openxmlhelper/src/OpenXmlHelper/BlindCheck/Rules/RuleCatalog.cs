@@ -1,4 +1,4 @@
-namespace Yibiao.OpenXmlHelper.BlindCheck.Rules;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
 /// <summary>规则注册表：按"隐私 → 结构 → 图片 → 页面 → 段落 → 字体 → 文本 → 表格 → 一致性"汇总，规则 ID 不可重复。</summary>
 static class RuleCatalog

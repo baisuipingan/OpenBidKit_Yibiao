@@ -1,0 +1,97 @@
+# syntax=docker/dockerfile:1
+ARG NODE_IMAGE=node:22.22.2-bookworm-slim
+ARG GO_IMAGE=golang:1.27.1-bookworm
+ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0-noble
+ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/runtime:10.0-noble
+ARG APP_VERSION=0.1.0-web
+
+FROM ${NODE_IMAGE} AS frontend-dependencies
+WORKDIR /src/client
+COPY client/package.json client/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY client/patches ./patches
+RUN ./node_modules/.bin/patch-package --error-on-fail --error-on-warn
+
+FROM frontend-dependencies AS word-layout-build
+COPY client/shared ./shared
+COPY client/scripts/build-web-layout.mjs ./scripts/build-web-layout.mjs
+RUN node scripts/build-web-layout.mjs /tmp/milobid-word-layout.js
+
+FROM frontend-dependencies AS frontend-build
+ARG APP_VERSION
+COPY client/index.html client/tsconfig.json client/vite.web.config.ts ./
+COPY client/src ./src
+COPY client/assets ./assets
+COPY client/public ./public
+COPY client/shared ./shared
+RUN APP_VERSION="$APP_VERSION" ./node_modules/.bin/vite build --config vite.web.config.ts
+
+FROM nginx:1.28-alpine AS web
+COPY milobid-web/deploy/nginx.web.conf /etc/nginx/conf.d/default.conf
+COPY --from=frontend-build /src/client/dist/ /usr/share/nginx/html/
+
+FROM ${GO_IMAGE} AS api-build
+ARG APP_VERSION
+WORKDIR /src
+COPY milobid-web/go.mod milobid-web/go.sum ./
+RUN go mod download
+COPY milobid-web/cmd ./cmd
+COPY milobid-web/internal ./internal
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$APP_VERSION" -o /out/ ./cmd/server ./cmd/cli
+
+FROM ${DOTNET_SDK_IMAGE} AS helper-build
+WORKDIR /src
+COPY openxmlhelper/global.json ./
+COPY openxmlhelper/src/OpenXmlHelper/OpenXmlHelper.csproj ./OpenXmlHelper/
+RUN dotnet restore OpenXmlHelper/OpenXmlHelper.csproj
+COPY openxmlhelper/src/OpenXmlHelper ./OpenXmlHelper
+RUN dotnet publish OpenXmlHelper/OpenXmlHelper.csproj -c Release --no-restore -o /out
+
+FROM ${DOTNET_RUNTIME_IMAGE} AS api
+ENV HOME=/var/lib/milobid
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl fonts-noto-cjk libreoffice-writer libreoffice-calc ocrmypdf poppler-utils python3 python3-pikepdf python3-pil tesseract-ocr-chi-sim tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o 1000 -g 1000 /var/lib/milobid /var/lib/milobid/agent /var/lib/milobid/storage
+COPY --from=api-build /out/server /usr/local/bin/milobid-api
+COPY --from=api-build /out/cli /usr/local/bin/milobid-cli
+COPY --from=helper-build /out/ /opt/openxml/
+COPY milobid-web/deploy/make-blank-template.py /opt/milobid/make-blank-template.py
+COPY client/assets/content-template-preview/ /opt/milobid/sample-assets/
+COPY --chmod=755 milobid-web/deploy/entrypoint.web.sh /usr/local/bin/milobid-entrypoint
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/milobid-entrypoint", "api"]
+CMD ["milobid-api"]
+
+FROM ${NODE_IMAGE} AS agent
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates fd-find jq ripgrep \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+    && install -d -o 1000 -g 1000 /var/lib/milobid/agent
+WORKDIR /opt/milobid/agent
+COPY milobid-web/sidecars/agent/package.json milobid-web/sidecars/agent/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY milobid-web/sidecars/agent/src ./src
+COPY milobid-web/sidecars/agent/desktop ./desktop
+COPY --chmod=755 milobid-web/deploy/entrypoint.web.sh /usr/local/bin/milobid-entrypoint
+USER node
+ENTRYPOINT ["/usr/local/bin/milobid-entrypoint", "sidecar"]
+CMD ["node", "src/index.mjs"]
+
+FROM ${NODE_IMAGE} AS render
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright MERMAID_SCRIPT=/opt/milobid/mermaid.min.js
+WORKDIR /opt/milobid/render
+COPY milobid-web/sidecars/render/package.json milobid-web/sidecars/render/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund \
+    && ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
+    && apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=frontend-dependencies /src/client/node_modules/mermaid/dist/mermaid.min.js /opt/milobid/mermaid.min.js
+COPY milobid-web/sidecars/render/src ./src
+COPY client/shared/chrome ./src/chrome
+COPY --from=word-layout-build /tmp/milobid-word-layout.js ./src/word-layout.js
+COPY --chmod=755 milobid-web/deploy/entrypoint.web.sh /usr/local/bin/milobid-entrypoint
+USER node
+ENTRYPOINT ["/usr/local/bin/milobid-entrypoint", "sidecar"]
+CMD ["node", "src/index.mjs"]

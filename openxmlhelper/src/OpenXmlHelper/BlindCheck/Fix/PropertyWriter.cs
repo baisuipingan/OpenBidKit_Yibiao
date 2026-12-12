@@ -1,9 +1,9 @@
 using System.Globalization;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Fix;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Fix;
 
 /// <summary>
 /// 写属性元素。新元素按将要放入的父元素解析成 SDK 强类型元素，再由 SDK 按 schema 顺序插入（AddChild）：

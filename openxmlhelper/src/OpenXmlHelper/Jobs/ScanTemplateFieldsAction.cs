@@ -1,14 +1,20 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml.Packaging;
+using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>扫描内部投标模板，把待填候选和带定位号的模版正文写入任务目录，供模板 Agent 分类和补充位置。</summary>
 static class ScanTemplateFieldsAction
 {
     public const string Name = "scan-template-fields";
     public const string OutputFileName = "template-field-candidates.json";
+    // 只列出独立的编号。分类时再区分招标文件的格式编号与投标正文需保留的编号。
+    static readonly Regex FormNumber = new(
+        @"^(?:附件|附表|格式|表单(?:编号)?)[：: \t　]*(?:[0-9０-９]{1,4}|[一二三四五六七八九十]{1,4})[：:。.．、]?$",
+        RegexOptions.CultureInvariant);
 
     public static JobResult Execute(string workspace, string jobId)
     {
@@ -24,6 +30,14 @@ static class ScanTemplateFieldsAction
             var chapterRanges = TemplateChapterRanges.Read(inputPath);
             using var document = WordprocessingDocument.Open(inputPath, false);
             var payload = TemplateFieldScanner.Scan(document, chapterRanges);
+            if (request.RuleTablePositions)
+            {
+                payload.RuleTablePositions = GetRuleTablePositions(payload);
+            }
+            if (request.FormatTextCandidates)
+            {
+                payload.FormatTextCandidates = GetFormatTextCandidates(payload);
+            }
             var jobDirectory = JobFolder.GetJobDirectory(workspace, jobId);
             File.WriteAllText(
                 Path.Combine(jobDirectory, OutputFileName),
@@ -44,6 +58,44 @@ static class ScanTemplateFieldsAction
         {
             return JobResult.Fail(exception.Message);
         }
+    }
+
+    static List<TemplateFormatTextCandidate> GetFormatTextCandidates(TemplateFieldCandidateFile scan)
+    {
+        var headings = scan.Chapters.Select(chapter => TemplateHeadings.FindDefault(scan, chapter, []))
+            .OfType<TemplateParagraphEntry>().ToHashSet();
+        var candidates = new List<TemplateFormatTextCandidate>();
+        foreach (var entry in scan.Paragraphs.Where(entry => entry.Chapter is { RulePage: not true } &&
+            TemplatePositionResolver.IsTablePosition(entry) && !headings.Contains(entry)))
+        {
+            var boundaries = entry.BreakOffsets.Append(entry.Text.Length);
+            var start = 0;
+            foreach (var end in boundaries)
+            {
+                var line = entry.Text[start..end].Trim();
+                start = end;
+                if (FormNumber.IsMatch(line) && entry.Text.IndexOf(line, StringComparison.Ordinal) == entry.Text.LastIndexOf(line, StringComparison.Ordinal))
+                {
+                    candidates.Add(new(entry.Locator, line, TemplateTextRenderer.Show(entry.Text)));
+                }
+            }
+        }
+        return candidates;
+    }
+
+    static List<TemplateRuleTablePosition> GetRuleTablePositions(TemplateFieldCandidateFile scan)
+    {
+        var headings = scan.Chapters.Where(chapter => chapter.RulePage == true)
+            .Select(chapter => TemplateHeadings.FindDefault(scan, chapter, []))
+            .OfType<TemplateParagraphEntry>().ToHashSet();
+        var idsByParagraph = scan.Candidates
+            .Where(candidate => candidate.Target is Wp.Paragraph)
+            .ToLookup(candidate => (Wp.Paragraph)candidate.Target!, candidate => candidate.CandidateId);
+        return scan.Paragraphs
+            .Where(entry => entry.Chapter?.RulePage == true && TemplatePositionResolver.IsTablePosition(entry))
+            .Select(entry => new TemplateRuleTablePosition(entry.Locator, entry.Chapter!.Id!,
+                entry.Text, headings.Contains(entry), idsByParagraph[entry.Paragraph].ToList()))
+            .ToList();
     }
 
     static bool TryReadRequest(string workspace, string jobId, out ScanTemplateFieldsRequest request, out string error)

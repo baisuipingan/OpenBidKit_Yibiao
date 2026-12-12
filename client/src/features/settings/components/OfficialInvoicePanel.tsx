@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { OfficialInvoiceInfo } from '../../../shared/types/officialAccount';
-import { useToast } from '../../../shared/ui';
+import { AppSelect, useToast } from '../../../shared/ui';
 
 /** 加载并保存本地开票信息。 */
 export default function OfficialInvoicePanel() {
@@ -13,7 +13,7 @@ export default function OfficialInvoicePanel() {
   useEffect(() => {
     let active = true;
     setLoadError('');
-    window.yibiao.officialAccount.getInvoiceInfo().then((value) => {
+    window.milobid.officialAccount.getInvoiceInfo().then((value) => {
       if (active) setInfo(value);
     }).catch((error: unknown) => {
       if (active) setLoadError(error instanceof Error ? error.message : '开票信息加载失败');
@@ -27,7 +27,7 @@ export default function OfficialInvoicePanel() {
     if (!info || saving) return;
     setSaving(true);
     try {
-      await window.yibiao.officialAccount.saveInvoiceInfo({
+      await window.milobid.officialAccount.saveInvoiceInfo({
         ...info, buyer: info.buyer.trim(),
         taxNumber: info.titleType === 'enterprise' ? info.taxNumber.trim() : '',
         email: info.email.trim(),
@@ -50,10 +50,16 @@ export default function OfficialInvoicePanel() {
     <form className="settings-list" onSubmit={save} aria-busy={saving}>
       <label className="settings-row">
         <div className="settings-row-copy"><strong>抬头类型</strong></div>
-        <select value={info.titleType} disabled={saving} onChange={(event) => setInfo({ ...info, titleType: event.target.value as OfficialInvoiceInfo['titleType'] })}>
-          <option value="enterprise">企业单位</option>
-          <option value="individual">个人</option>
-        </select>
+        <AppSelect
+          value={info.titleType}
+          disabled={saving}
+          aria-label="抬头类型"
+          onValueChange={(val) => setInfo({ ...info, titleType: val as OfficialInvoiceInfo['titleType'] })}
+          options={[
+            { value: 'enterprise', label: '企业单位' },
+            { value: 'individual', label: '个人' },
+          ]}
+        />
       </label>
       <label className="settings-row">
         <div className="settings-row-copy"><strong>购买方</strong></div>

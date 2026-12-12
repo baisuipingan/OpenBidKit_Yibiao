@@ -43,17 +43,16 @@
 }
 
 .feasibility-form-grid input,
-.feasibility-form-grid select,
 .feasibility-form-grid textarea,
-.outline-word-control-grid select,
 .feasibility-export-options input {
   width: 100%;
   min-width: 0;
-  padding: 9px 11px;
+  min-height: var(--yb-control-height-md);
+  padding: 7px 12px;
   color: var(--yb-text);
-  background: #ffffff;
-  border: 1px solid var(--yb-border);
-  border-radius: var(--yb-radius-md);
+  background-color: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius);
 }
 
 .feasibility-form-grid textarea {
@@ -171,7 +170,7 @@
 }
 
 .feasibility-export-dialog .export-template-select-search:focus {
-  border-color: rgba(33, 116, 253, 0.5);
+  border-color: rgba(79, 70, 229, 0.5);
   box-shadow: var(--yb-focus-ring);
 }
 
@@ -207,12 +206,12 @@
 
 .feasibility-export-dialog .export-template-select-row.is-active {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.08);
-  border-color: rgba(33, 116, 253, 0.34);
+  background: rgba(79, 70, 229, 0.08);
+  border-color: rgba(79, 70, 229, 0.34);
 }
 
 .feasibility-export-dialog .export-template-select-row:hover:not(.is-active) {
-  border-color: rgba(33, 116, 253, 0.24);
+  border-color: rgba(79, 70, 229, 0.24);
   box-shadow: var(--yb-shadow-sm);
 }
 

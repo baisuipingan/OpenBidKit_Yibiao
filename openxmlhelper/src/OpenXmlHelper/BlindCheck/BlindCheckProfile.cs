@@ -1,7 +1,7 @@
 using System.Text.Json.Nodes;
-using Yibiao.OpenXmlHelper.BlindCheck.Rules;
+using MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck;
+namespace MiloBid.OpenXmlHelper.BlindCheck;
 
 /// <summary>某类段落（正文/标题/表格）的格式目标。null 表示该项不检查。</summary>
 sealed class FormatTarget

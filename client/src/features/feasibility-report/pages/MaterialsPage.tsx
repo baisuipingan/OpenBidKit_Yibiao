@@ -1,3 +1,4 @@
+import { AppSelect } from '../../../shared/ui';
 import type { FeasibilityProjectInfo, FeasibilityProjectType } from '../types';
 import { DEFAULT_FEASIBILITY_PROJECT_INFO } from '../types';
 
@@ -28,10 +29,15 @@ function MaterialsPage({ projectInfo, onProjectInfoChange }: MaterialsPageProps)
           </label>
           <label>
             <span>项目类型</span>
-            <select value={draft.projectType} onChange={(event) => updateField('projectType', event.target.value as FeasibilityProjectType)}>
-              <option value="government">政府投资项目</option>
-              <option value="enterprise">企业投资项目</option>
-            </select>
+            <AppSelect
+              aria-label="项目类型"
+              value={draft.projectType}
+              onValueChange={(val) => updateField('projectType', val as FeasibilityProjectType)}
+              options={[
+                { value: 'government', label: '政府投资项目' },
+                { value: 'enterprise', label: '企业投资项目' },
+              ]}
+            />
           </label>
           <label>
             <span>所属行业</span>

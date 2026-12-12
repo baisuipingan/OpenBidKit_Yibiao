@@ -1,4 +1,4 @@
-import templateHtml from '../../../electron/resources/content-generation/正文模板.html?raw';
+import templateHtml from '../../../shared/resources/正文模板.html?raw';
 import standardQualityControlUrl from '../../../assets/content-template-preview/standard-quality-control.webp';
 import visualMasterPlanSceneUrl from '../../../assets/content-template-preview/visual-master-plan-scene.webp';
 import visualQualityClosedLoopUrl from '../../../assets/content-template-preview/visual-quality-closed-loop.webp';

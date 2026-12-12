@@ -1,3 +1,4 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import { Profiler, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Popover from '@radix-ui/react-popover';
@@ -26,6 +27,7 @@ const statusLabels: Record<KnowledgeDocument['status'], string> = {
   matching: '匹配段落',
   recovering: '补漏中',
   analyzing: 'AI 整理中',
+  awaiting_extraction: '待提炼',
   saving: '保存结果',
   success: '完成',
   error: '失败',
@@ -96,7 +98,7 @@ function collectContentMetrics(content: string) {
     htmlCells: countMatches(text, /<(?:td|th)\b/gi),
     markdownImages: countMatches(text, /!\[[^\]]*\]\([^)]*\)/g),
     htmlImages: countMatches(text, /<img\b/gi),
-    importedAssets: countMatches(text, /yibiao-asset:\/\/imported-images/gi),
+    importedAssets: countMatches(text, /(?:milobid|yibiao)-asset:\/\/imported-images/gi),
     bareUrls: countMatches(text, /\b(?:https?:\/\/|www\.)[^\s)）]+/gi),
     markdownLinks: countMatches(text, /\[[^\]]{0,200}\]\([^)]{1,500}\)/g),
   };
@@ -364,6 +366,35 @@ function KnowledgeBasePage() {
   }, [index.documents]);
   const folderNameById = useMemo(() => new Map(index.folders.map((folder) => [folder.id, folder.name])), [index.folders]);
   const documents = isAllDocuments ? index.documents : activeFolder ? documentsByFolder.get(activeFolder.id) || emptyDocuments : emptyDocuments;
+  const processingInBrowser = window.milobid?.platform === 'web' && index.documents.some((document) => isDocumentProcessing(document.status));
+  useEffect(() => {
+    if (!processingInBrowser) return;
+    let active = true;
+    let pending = false;
+    const timer = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const latest = await window.milobid.knowledgeBase.list();
+        if (active && latest) {
+          setIndex(latest);
+          setViewer((current) => {
+            const document = latest.documents.find((item) => item.id === current?.document.id);
+            return current && document ? { ...current, document } : current;
+          });
+        }
+      } catch {
+        // The next refresh reconciles the server state after a reconnect.
+      } finally {
+        pending = false;
+      }
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [processingInBrowser]);
+
   const canUploadToActiveFolder = Boolean(activeFolder) && !isAllDocuments;
   const visibleDocuments = documents.slice(0, Math.min(visibleDocumentCount, documents.length));
 
@@ -375,7 +406,7 @@ function KnowledgeBasePage() {
     void loadInitialData();
     window.addEventListener('focus', loadDeveloperMode);
     document.addEventListener('visibilitychange', loadDeveloperMode);
-    const unsubscribe = window.yibiao?.knowledgeBase.onEvent(({ document }) => {
+    const unsubscribe = window.milobid?.knowledgeBase.onEvent(({ document }) => {
       const parseMessage = document.error || document.message;
       if (document.status === 'error'
         && isLibreOfficeRequiredMessage(parseMessage)
@@ -454,9 +485,9 @@ function KnowledgeBasePage() {
   const loadInitialData = async () => {
     try {
       setListLoading(true);
-      const config = await window.yibiao?.config.load();
+      const config = await loadWorkspaceRuntime();
       setDeveloperMode(Boolean(config?.developer_mode));
-      const data = await window.yibiao?.knowledgeBase.list();
+      const data = await window.milobid?.knowledgeBase.list();
       if (data) {
         setIndex(data);
         setActiveFolderId((currentId) => (
@@ -504,7 +535,7 @@ function KnowledgeBasePage() {
     setFileDragOver(false);
     if (!canUploadToActiveFolder) return;
     const filePaths = Array.from(event.dataTransfer.files)
-      .map((file) => window.yibiao?.file.getPathForFile(file) || '')
+      .map((file) => window.milobid?.file.getPathForFile(file) || '')
       .filter(Boolean);
     if (!filePaths.length) return;
     await uploadDocuments(filePaths);
@@ -555,12 +586,12 @@ function KnowledgeBasePage() {
     setDragSaving(true);
     try {
       const result = payload.kind === 'folder'
-        ? await window.yibiao?.knowledgeBase.reorderFolder(payload.folderId, folderId, position)
-        : await window.yibiao?.knowledgeBase.moveDocument(payload.documentId, folderId, null, 'after');
+        ? await window.milobid?.knowledgeBase.reorderFolder(payload.folderId, folderId, position)
+        : await window.milobid?.knowledgeBase.moveDocument(payload.documentId, folderId, null, 'after');
       if (!result?.success) {
         throw new Error(result?.message || '拖拽操作失败');
       }
-      const data = await window.yibiao?.knowledgeBase.list();
+      const data = await window.milobid?.knowledgeBase.list();
       if (!data) throw new Error('拖拽操作已保存，但读取知识库列表失败');
       applyKnowledgeIndex(data);
       showToast(result.message, 'success');
@@ -586,11 +617,11 @@ function KnowledgeBasePage() {
     const position = getDropPosition(event);
     setDragSaving(true);
     try {
-      const result = await window.yibiao?.knowledgeBase.moveDocument(dragPayload.documentId, document.folder_id, document.id, position);
+      const result = await window.milobid?.knowledgeBase.moveDocument(dragPayload.documentId, document.folder_id, document.id, position);
       if (!result?.success) {
         throw new Error(result?.message || '文档排序失败');
       }
-      const data = await window.yibiao?.knowledgeBase.list();
+      const data = await window.milobid?.knowledgeBase.list();
       if (!data) throw new Error('文档排序已保存，但读取知识库列表失败');
       applyKnowledgeIndex(data);
       setActiveFolderId(document.folder_id);
@@ -605,7 +636,7 @@ function KnowledgeBasePage() {
 
   const loadDeveloperMode = async () => {
     try {
-      const config = await window.yibiao?.config.load();
+      const config = await loadWorkspaceRuntime();
       setDeveloperMode(Boolean(config?.developer_mode));
     } catch (error) {
       console.warn('读取开发者模式失败', error);
@@ -615,7 +646,7 @@ function KnowledgeBasePage() {
 
   const loadAnalysis = async (documentId: string, options?: { silent?: boolean }) => {
     try {
-      const data = await window.yibiao?.knowledgeBase.readAnalysis(documentId);
+      const data = await window.milobid?.knowledgeBase.readAnalysis(documentId);
       if (data) setAnalysisSnapshot(data);
     } catch (error) {
       if (!options?.silent) {
@@ -629,7 +660,7 @@ function KnowledgeBasePage() {
     setSearchError('');
     setSearchLoading(true);
     try {
-      const result = await window.yibiao.knowledgeBase.search({ keyword, page });
+      const result = await window.milobid.knowledgeBase.search({ keyword, page });
       if (searchRequestIdRef.current !== requestId) return;
       setSearchPage(result);
     } catch (error) {
@@ -706,7 +737,7 @@ function KnowledgeBasePage() {
     try {
       setSavingFolderName(true);
       if (folderNameForm?.mode === 'rename') {
-        const folder = await window.yibiao?.knowledgeBase.renameFolder(folderNameForm.folderId, name);
+        const folder = await window.milobid?.knowledgeBase.renameFolder(folderNameForm.folderId, name);
         if (!folder) return;
         setIndex((prev) => ({
           ...prev,
@@ -714,7 +745,7 @@ function KnowledgeBasePage() {
         }));
         showToast('文件夹已重命名', 'success');
       } else {
-        const folder = await window.yibiao?.knowledgeBase.createFolder(name);
+        const folder = await window.milobid?.knowledgeBase.createFolder(name);
         if (!folder) return;
         setIndex((prev) => ({ ...prev, folders: [...prev.folders, folder] }));
         setActiveFolderId(folder.id);
@@ -739,7 +770,7 @@ function KnowledgeBasePage() {
 
     try {
       setLoading(true);
-      const result = await window.yibiao?.knowledgeBase.uploadDocuments(activeFolder.id, filePaths);
+      const result = await window.milobid?.knowledgeBase.uploadDocuments(activeFolder.id, filePaths);
       if (!result?.success) {
         const message = result?.message || '未选择文档';
         if (isLibreOfficeRequiredMessage(message)) {
@@ -780,20 +811,18 @@ function KnowledgeBasePage() {
     try {
       if (deleteConfirm.type === 'folder') {
         const { folderId } = deleteConfirm;
-        const result = await window.yibiao?.knowledgeBase.deleteFolder(folderId);
-        let nextActiveFolderId = activeFolderId;
-        setIndex((prev) => {
-          const folders = prev.folders.filter((item) => item.id !== folderId);
-          const documents = prev.documents.filter((document) => document.folder_id !== folderId);
-          if (activeFolderId === folderId) nextActiveFolderId = folders[0]?.id || '';
-          return { folders, documents };
-        });
-        if (nextActiveFolderId !== activeFolderId) setActiveFolderId(nextActiveFolderId);
+        const result = await window.milobid?.knowledgeBase.deleteFolder(folderId);
+        const folders = index.folders.filter((item) => item.id !== folderId);
+        const documents = index.documents.filter((document) => document.folder_id !== folderId);
+        setIndex({ folders, documents });
+        if (activeFolderId === folderId) {
+          setActiveFolderId(folders[0]?.id || '');
+        }
         setViewer((prev) => (prev?.document.folder_id === folderId ? null : prev));
         showToast(result?.message || '文件夹已删除', 'success');
       } else {
         const { document } = deleteConfirm;
-        const result = await window.yibiao?.knowledgeBase.deleteDocument(document.id);
+        const result = await window.milobid?.knowledgeBase.deleteDocument(document.id);
         setIndex((prev) => ({ ...prev, documents: prev.documents.filter((item) => item.id !== document.id) }));
         setViewer((prev) => (prev?.document.id === document.id ? null : prev));
         showToast(result?.message || '文档已删除', 'success');
@@ -809,7 +838,7 @@ function KnowledgeBasePage() {
   const retryDocument = async (document: KnowledgeDocument) => {
     setRetryingDocumentIds((prev) => new Set(prev).add(document.id));
     try {
-      const result = await window.yibiao?.knowledgeBase.retryDocument(document.id);
+      const result = await window.milobid?.knowledgeBase.retryDocument(document.id);
       if (result?.document) {
         const updatedDocument = result.document;
         setIndex((prev) => ({ ...prev, documents: mergeDocuments(prev.documents, [updatedDocument]) }));
@@ -901,7 +930,7 @@ function KnowledgeBasePage() {
       if (mode === 'markdown') {
         const readStartedAt = nowMs();
         logRenderDebug(trace, 'ipc:read:start', { api: 'knowledgeBase.readMarkdown', requestId });
-        const markdown = await window.yibiao?.knowledgeBase.readMarkdown(document.id);
+        const markdown = await window.milobid?.knowledgeBase.readMarkdown(document.id);
         const content = markdown || '';
         logRenderDebug(trace, 'ipc:read:end', {
           api: 'knowledgeBase.readMarkdown',
@@ -921,7 +950,7 @@ function KnowledgeBasePage() {
       } else {
         const readStartedAt = nowMs();
         logRenderDebug(trace, 'ipc:read:start', { api: 'knowledgeBase.readItems', requestId });
-        const items = await window.yibiao?.knowledgeBase.readItems(document.id);
+        const items = await window.milobid?.knowledgeBase.readItems(document.id);
         const nextItems = items || [];
         logRenderDebug(trace, 'ipc:read:end', {
           api: 'knowledgeBase.readItems',
@@ -975,7 +1004,7 @@ function KnowledgeBasePage() {
     if (!targetDocument) return;
     try {
       setStartingMatching(true);
-      const result = await window.yibiao?.knowledgeBase.startMatching(targetDocument.id);
+      const result = await window.milobid?.knowledgeBase.startMatching(targetDocument.id);
       if (!options?.silent) {
         showToast(result?.message || '已提交匹配任务', result?.success ? 'success' : 'info');
       }
@@ -1045,6 +1074,10 @@ function KnowledgeBasePage() {
     );
   }
 
+  // 统计卡数据：知识条目总数 + 文档内容块数（近似字数）
+  const totalKnowledgePoints = index.documents.reduce((sum, doc) => sum + (doc.item_count || 0), 0);
+  const totalDocChars = index.documents.reduce((sum, doc) => sum + (doc.block_count || 0), 0);
+
   return (
     <>
       <div className="page-stack knowledge-page">
@@ -1085,6 +1118,29 @@ function KnowledgeBasePage() {
             </button>
           </div>
         </section>
+
+        {/* 顶部统计：让用户一眼看到知识库体量，
+            也让「只有一条文档」时不显得整页空荡 */}
+        {!listLoading && !submittedSearchKeyword && (
+          <section className="knowledge-stats" aria-label="知识库概况">
+            <div className="knowledge-stat">
+              <strong>{index.documents.length}</strong>
+              <span>文档总数</span>
+            </div>
+            <div className="knowledge-stat">
+              <strong>{index.folders.length}</strong>
+              <span>文件夹</span>
+            </div>
+            <div className="knowledge-stat">
+              <strong>{totalKnowledgePoints}</strong>
+              <span>知识条目</span>
+            </div>
+            <div className="knowledge-stat">
+              <strong>{totalDocChars}</strong>
+              <span>内容块</span>
+            </div>
+          </section>
+        )}
 
       {submittedSearchKeyword ? (
         <KnowledgeSearchResults
@@ -1202,6 +1258,18 @@ function KnowledgeBasePage() {
               <p>文档列表加载完成后会自动显示。</p>
             </div>
           ) : documents.length ? (
+            <>
+            {/* 表头：表格视图下让列含义明确。
+                用 grid 而非 <table>：需要保留拖拽排序和进度条，
+                原生表格的语义约束会碍事。 */}
+            <div className="knowledge-table-head" aria-hidden="true">
+              <span />
+              <span>文档名称</span>
+              <span>知识条目</span>
+              <span>状态</span>
+              <span>更新时间</span>
+              <span>操作</span>
+            </div>
             <div className="knowledge-document-list" ref={documentListRef}>
               {visibleDocuments.map((document) => {
                 const retrying = retryingDocumentIds.has(document.id);
@@ -1212,7 +1280,7 @@ function KnowledgeBasePage() {
                 const canOpenItems = document.status === 'success';
                 return (
                   <article
-                    className={`knowledge-document-card${dragging ? ' is-dragging' : ''}${dropTarget}`}
+                    className={`knowledge-document-card knowledge-table-row${dragging ? ' is-dragging' : ''}${dropTarget}`}
                     key={document.id}
                     onDragOver={(event) => handleDocumentDragOver(event, document)}
                     onDrop={(event) => { void handleDocumentDrop(event, document); }}
@@ -1225,8 +1293,12 @@ function KnowledgeBasePage() {
                       title={canDragDocument ? '拖拽排序或移动到文件夹' : '处理中，暂不可拖动'}
                       aria-hidden="true"
                     ><DragHandleDots2Icon /></span>
+                    {/* 表格行：每个单元格直接作为 grid 子项，不靠 display:contents 重排。
+                        这样列顺序由 DOM 决定，改列宽或加列都不会错位。 */}
+                    {/* 文档名单元格：扩展名徽标 + 文件名 + 所属文件夹，
+                        三者包在一个 grid 项里，避免多占一列导致错位 */}
                     <div
-                      className="knowledge-document-body"
+                      className="knowledge-table-cell-name"
                       role={canOpenItems ? 'button' : undefined}
                       tabIndex={canOpenItems ? 0 : undefined}
                       onClick={() => { if (canOpenItems) void openDocument(document, 'items'); }}
@@ -1236,35 +1308,51 @@ function KnowledgeBasePage() {
                           void openDocument(document, 'items');
                         }
                       }}
-                      title={canOpenItems ? '查看知识条目' : undefined}
+                      title={canOpenItems ? `查看知识条目：${document.file_name}` : document.file_name}
                     >
-                      <span className={`knowledge-doc-ext ${documentExtKind(document.file_name)}`} aria-hidden="true">{documentExtLabel(document.file_name)}</span>
-                      <div className="knowledge-document-info">
-                        <div className="knowledge-document-title">
-                          <strong title={document.file_name}>{document.file_name}</strong>
-                          <span className={`knowledge-status is-${document.status}`}>{statusLabels[document.status]}</span>
-                        </div>
-                        <div className="knowledge-document-meta">
-                          {document.status === 'error' && (
-                            <span className="knowledge-doc-error">{document.error || document.message || '处理失败'}</span>
-                          )}
-                          {processing && <span>{document.message}</span>}
-                          <span>{document.item_count || 0} 条知识</span>
-                          <span>{formatDocumentDate(document.created_at)}</span>
-                          {isAllDocuments && <span className="knowledge-doc-folder">{folderNameById.get(document.folder_id) || '未归档'}</span>}
-                          {developerMode && (
-                            <span>{document.block_count || 0} block / {document.candidate_item_count || 0} 候选 / {document.id}</span>
-                          )}
-                        </div>
-                        {processing && <ProgressBar value={document.progress || 0} label={`处理进度 ${document.progress}%`} />}
-                      </div>
+                      <span className={`knowledge-doc-ext ${documentExtKind(document.file_name)}`} aria-hidden="true">
+                        {documentExtLabel(document.file_name)}
+                      </span>
+                      <strong>{document.file_name}</strong>
+                      {isAllDocuments && <small>{folderNameById.get(document.folder_id) || '未归档'}</small>}
                     </div>
+
+                    <span className="knowledge-table-cell-count">
+                      {document.item_count || 0} 条
+                    </span>
+
+                    <span className={`knowledge-table-cell-status knowledge-status is-${document.status}`}>
+                      {statusLabels[document.status]}
+                    </span>
+
+                    <span className="knowledge-table-cell-date">
+                      {formatDocumentDate(document.created_at)}
+                    </span>
+
+                    {/* 跨列补充信息：错误详情、处理进度、开发者调试数据 */}
+                    {document.status === 'error' && (
+                      <div className="knowledge-table-cell-error">
+                        {document.error || document.message || '处理失败'}
+                      </div>
+                    )}
+                    {processing && (
+                      <div className="knowledge-table-cell-progress">
+                        <ProgressBar value={document.progress || 0} label={`处理进度 ${document.progress}%`} />
+                        {document.message && <small>{document.message}</small>}
+                      </div>
+                    )}
+                    {developerMode && (
+                      <div className="knowledge-table-cell-dev">
+                        {document.block_count || 0} block / {document.candidate_item_count || 0} 候选 / {document.id}
+                      </div>
+                    )}
+
                     <div className="knowledge-card-actions">
                       {developerMode && <button type="button" onClick={() => void openDocument(document, 'analysis')} disabled={!canOpenAnalysis(document)}>分析调试</button>}
                       <button type="button" onClick={() => void openDocument(document, 'markdown')} disabled={!canOpenMarkdown(document)}>Markdown</button>
-                      {document.status === 'error' && (
+                      {['error', 'awaiting_extraction'].includes(document.status) && (
                         <button type="button" className="is-retry" onClick={() => void retryDocument(document)} disabled={retrying}>
-                          {retrying ? '重试中...' : '重试'}
+                          {retrying ? '正在启动...' : document.status === 'awaiting_extraction' ? '提炼知识' : '重试'}
                         </button>
                       )}
                       <button type="button" className="is-danger" onClick={() => void deleteDocument(document)}>删除</button>
@@ -1280,10 +1368,32 @@ function KnowledgeBasePage() {
                 </div>
               )}
             </div>
+              {/* 引导卡：文档少时填充下方空白，同时给出下一步动作 */}
+              <div className="knowledge-upload-hint">
+                <div className="knowledge-upload-hint-icon" aria-hidden="true">＋</div>
+                <strong>继续补充企业素材</strong>
+                <p>上传资质证书、历史方案、技术标准等资料，生成标书时会自动引用，内容更贴合你的实际情况。</p>
+                <button
+                  type="button"
+                  className="primary-action"
+                  onClick={() => void uploadDocuments()}
+                  disabled={loading || !canUploadToActiveFolder}
+                >
+                  选择文件上传
+                </button>
+              </div>
+            </>
+
           ) : (
             <EmptyState
               title={isAllDocuments ? '知识库还没有文档' : '当前文件夹暂无文档'}
-              hint={canUploadToActiveFolder ? '支持上传 .doc、.docx、.wps、.pdf、.md、.xls、.xlsx 文档，也可直接拖拽文件到此处。' : '先在左侧选择或新建一个文件夹。'}
+              hint={canUploadToActiveFolder
+                ? '上传企业的资质证书、历史方案、技术标准等资料，AI 生成标书时会自动引用，内容更贴合你的实际情况。'
+                : '先在左侧选择或新建一个文件夹，再上传文档。'}
+              icon="▦"
+              tone="info"
+              size="page"
+              tip={canUploadToActiveFolder ? '支持 .doc / .docx / .wps / .pdf / .md / .xls / .xlsx，也可直接把文件拖到这里。' : undefined}
             >
               {canUploadToActiveFolder && (
                 <button type="button" className="primary-action" onClick={() => void uploadDocuments()} disabled={loading}>
@@ -1709,7 +1819,7 @@ function KnowledgeAnalysisView({ document, snapshot, startingMatching, onStartMa
 
       {snapshot?.debug_log_path && (
         <div className="knowledge-analysis-debug-log">
-          <strong>日志目录</strong>
+          <strong>开发者日志</strong>
           <code>{snapshot.debug_log_path}</code>
         </div>
       )}
@@ -1779,11 +1889,11 @@ function canOpenMarkdown(document: KnowledgeDocument) {
 }
 
 function canMoveKnowledgeDocument(document: KnowledgeDocument) {
-  return ['ready_for_matching', 'success', 'error'].includes(document.status);
+  return ['ready_for_matching', 'success', 'error', 'awaiting_extraction'].includes(document.status);
 }
 
 function isDocumentProcessing(status: KnowledgeDocument['status']) {
-  return !['success', 'error', 'ready_for_matching'].includes(status);
+  return !['success', 'error', 'ready_for_matching', 'awaiting_extraction'].includes(status);
 }
 
 const documentExtKinds: Record<string, string> = {

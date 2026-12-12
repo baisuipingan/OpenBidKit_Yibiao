@@ -1,11 +1,11 @@
 import type { ChatCompletionRequest, JsonCompletionRequest } from '../types';
 
 const getBridge = () => {
-  if (!window.yibiao) {
+  if (!window.milobid) {
     throw new Error('客户端桥接层未初始化');
   }
 
-  return window.yibiao;
+  return window.milobid;
 };
 
 export const aiClient = {

@@ -1,7 +1,7 @@
 using DocumentFormat.OpenXml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Ooxml;
+namespace MiloBid.OpenXmlHelper.Ooxml;
 
 /// <summary>
 /// 容器规则（Word 16 实测）：

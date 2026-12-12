@@ -2,18 +2,33 @@ using System.Text;
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>将已确认候选确定性转换为带业务标识的 Word 内容控件。</summary>
 static class TemplateFieldSdtWriter
 {
-    public const string TagPrefix = "yibiao:field:";
-    public const string FormatTagPrefix = "yibiao:format:";
+    public const string TagPrefix = "milobid:field:";
+    public const string LegacyTagPrefix = "yibiao:field:";
+    public const string FormatTagPrefix = "milobid:format:";
+    public const string LegacyFormatTagPrefix = "yibiao:format:";
     public const string PlaceholderFill = "FCE8E6";
     public const string PlaceholderTextColor = "000000";
+
+    public static string? ExtractFieldId(string? tag)
+    {
+        if (string.IsNullOrEmpty(tag)) return null;
+        if (tag.StartsWith(TagPrefix, StringComparison.Ordinal)) return tag[TagPrefix.Length..];
+        if (tag.StartsWith(LegacyTagPrefix, StringComparison.Ordinal)) return tag[LegacyTagPrefix.Length..];
+        return null;
+    }
+
+    public static bool IsFormatTag(string? tag) =>
+        !string.IsNullOrEmpty(tag)
+        && (tag.StartsWith(FormatTagPrefix, StringComparison.Ordinal)
+            || tag.StartsWith(LegacyFormatTagPrefix, StringComparison.Ordinal));
 
     /// <summary>写入字段并返回本次新写入的元素，供调用方只校验工具自身产出的 Open XML。</summary>
     public static IReadOnlyList<OpenXmlElement> Apply(TemplateFieldCandidate candidate, TemplateFieldDefinition field, int wordId)
@@ -125,10 +140,25 @@ static class TemplateFieldSdtWriter
             return written;
         }
 
-        var blank = value.Blank == true;
+        FillText(control, value.Id, name, value.Value, value.Blank == true, written);
+        return written;
+    }
+
+    internal static void ClearPlaceholder(Wp.SdtElement control, string fieldId)
+    {
+        if (control is not (Wp.SdtRun or Wp.SdtBlock)) return;
+        var name = control.SdtProperties?.GetFirstChild<Wp.SdtAlias>()?.Val?.Value ?? fieldId;
+        // 只处理程序生成的纯占位，签章或印章已经存在时保留底稿内容。
+        if (control.InnerText != PlaceholderText(name) || control.Descendants<Wp.Drawing>().Any()) return;
+        if (control.SdtProperties is { } properties) WordStructure.RemoveChildren<Wp.ShowingPlaceholder>(properties);
+        FillText(control, fieldId, name, null, true, []);
+    }
+
+    static void FillText(Wp.SdtElement control, string id, string name, string? value, bool blank, List<OpenXmlElement> written)
+    {
         // 留空只清除待填写占位；勾选项等原有内容保持原样。
-        if (blank && !control.InnerText.Contains(PlaceholderText(name), StringComparison.Ordinal)) return written;
-        IReadOnlyList<string> lines = blank ? [""] : (value.Value ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        if (blank && !control.InnerText.Contains(PlaceholderText(name), StringComparison.Ordinal)) return;
+        IReadOnlyList<string> lines = blank ? [""] : (value ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
         switch (control)
         {
             case Wp.SdtRun run:
@@ -162,10 +192,9 @@ static class TemplateFieldSdtWriter
                 break;
             }
             default:
-                throw new InvalidOperationException($"模版字段 {value.Id} 的控件类型不支持填写");
+                throw new InvalidOperationException($"模版字段 {id} 的控件类型不支持填写");
         }
         FillFallback(control, name, lines);
-        return written;
     }
 
     /// <summary>勾选项只把选中项前的方框改为已勾选，选项文字和格式保持原样。</summary>

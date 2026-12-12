@@ -1,13 +1,15 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AppDialog, AppSwitch, isLibreOfficeRequiredMessage, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
+import { useCanManageWorkspace } from '../../../shared/bridge/webSession';
+import { AppDialog, AppSelect, AppSwitch, isLibreOfficeRequiredMessage, UploadEmpty, UploadFilePill, UploadRow, useDocumentParseNotice, useToast } from '../../../shared/ui';
 import type { ImageModelStatus, OutlineExpansionMode, OutlineMode, OutlineWordControlOptions } from '../../../shared/types';
 import type { ExportTemplateRecord, ExportTemplateScope } from '../../../shared/types/exportFormat';
 import type { KnowledgeBaseIndex, KnowledgeDocument } from '../../knowledge-base/types';
 import type { ContentGenerationOptions, ContentImageQuantity, ContentIllustrationKind, ContentTableRequirement, GlobalFactsMode, TechnicalPlanOriginalPlanFile, TechnicalPlanState } from '../types';
 import { DEFAULT_HTML_IMAGE_TYPES, normalizeContentGenerationOptions } from '../contentGenerationOptions';
 import { generationSettingsTabs as tabs, type GenerationSettingsTab } from '../generationSettingsTabs';
-import { IMAGE_LAYOUTS, getDefaultImageLayoutShares, resolveImageLayoutShares, type ImageLayoutKey } from '../../../../electron/shared/imageLayout/index.mjs';
+import { IMAGE_LAYOUTS, getDefaultImageLayoutShares, resolveImageLayoutShares, type ImageLayoutKey } from '../../../../shared/imageLayout/index.mjs';
 import aiImageExampleUrl from '../../../../assets/generate_img_example/ai.png';
 import mermaidImageExampleUrl from '../../../../assets/generate_img_example/mermaid.png';
 import htmlImageExampleUrl from '../../../../assets/generate_img_example/html.png';
@@ -82,31 +84,55 @@ const outlineExpansionModeOptions: Array<{ value: OutlineExpansionMode; title: s
   {
     value: 'original-only',
     title: outlineExpansionModeLabels['original-only'],
-    description: '提取并补漏原方案目录后直接作为新目录；知识库不参与目录补充，但会用于后续全局事实和正文生成。',
+    description: '提取并补漏原方案目录后直接作为新目录；知识库不参与目录补充，但会用于后续方案口径和正文生成。',
   },
   {
     value: 'ai-complement',
     title: outlineExpansionModeLabels['ai-complement'],
-    description: '保留原方案一级目录，在其基础上补充招标评分项缺口，并可继续使用知识库增强。',
+    description: '按招标文件和评分要求编排目录，在适用的技术章节复用原方案结构，并补齐应答内容。',
   },
 ];
 const globalFactsModeOptions: Array<{ value: GlobalFactsMode; title: string; description: string }> = [
   {
     value: 'fabricate',
-    title: '胡咧咧模式',
-    description: '未在参考材料中找到的直接证据，但经评估，正文中可能用到，为保证全文一致，会由 AI 直接杜撰。如：涉及人员名单，但用户未提供，AI 会编辑不存在的人名。此模式写完的技术方案直接完整可用，无需人工干预。',
+    title: 'AI 补全（自动填充）',
+    description: '参考材料中没有的具体信息，由 AI 自动生成以保证全文完整可用。注意：可能生成不存在的人名、业绩或型号，投标前必须逐项核对。适用于内部讨论稿，不建议直接用于正式投标。',
   },
   {
     value: 'omit',
-    title: '别招欠模式',
-    description: '选题范围与胡咧咧模式相同。未在参考材料中找到具体值时，仍会保留该项，改写成符合招标要求的笼统口径，不写具体人员、时间、地点、业绩、证书、规格型号或实施细节。如：涉及人员名单但用户未提供，会保留岗位事实并写成按招标要求配备，而不是编造人名或忽略该项。正文阶段同样沿用笼统写法。',
+    title: '笼统表述（推荐）',
+    description: '保留该章节但改写成符合招标要求的概括性表述，不写具体人员、时间、地点、业绩、证书和型号。例如人员名单缺失时，写成「按招标要求配备」而不是编造人名。不会出现虚假信息，正文阶段沿用同样写法。',
   },
   {
     value: 'placeholder',
-    title: '放着我来模式',
-    description: '选题范围与胡咧咧模式相同。未在参考材料中找到具体值时，仍会保留该项，并将值标记为【待填写】。如：涉及人员名单但用户未提供，会保留岗位事实并写成【待填写】。用户需要二次修改后再进入正文生成阶段。正文生产时的任何不确定项也会使用【待填写】占位。',
+    title: '标记待填写',
+    description: '保留该章节，把缺失的具体值标成【待填写】，由你后续手工补齐。适用于必须写真实数据、且你手头有准确资料的场景。正文生成时的任何不确定项同样使用【待填写】占位。',
   },
 ];
+/**
+ * 各生成范围的影响说明。
+ *
+ * 用于「当前选择的影响」卡片，把抽象的选项名翻译成
+ * 具体的后果（目录怎么长、多少章、什么场景用）。
+ */
+const outlineModeImpacts: Record<OutlineMode, { description: string; sectionHint: string; scenario: string }> = {
+  'response-file': {
+    description: '按招标文件「投标文件组成」逐条响应，涵盖商务、技术、资格全部要求',
+    sectionHint: '通常 12-18 章，与招标文件要求一一对应',
+    scenario: '招标文件明确要求技术标包含商务内容的项目',
+  },
+  'standalone-technical': {
+    description: '只生成技术标，从技术评分项的大项开始组织目录',
+    sectionHint: '通常 8-12 章，聚焦施工方案与技术措施',
+    scenario: '商务标与技术标分开装订、分别评审的项目',
+  },
+  'standalone-business': {
+    description: '只生成商务标部分，按商务评分要求组织目录',
+    sectionHint: '通常 5-8 章，聚焦报价、资质与商务条款响应',
+    scenario: '商务标独立成册、单独评审的项目',
+  },
+};
+
 // 页签第二行只放短名，避免挤占页签宽度。
 const outlineModeSummaryLabels: Record<OutlineMode, string> = {
   'response-file': '完整标',
@@ -114,15 +140,15 @@ const outlineModeSummaryLabels: Record<OutlineMode, string> = {
   'standalone-business': '商务标',
 };
 const globalFactsModeSummaryLabels: Record<GlobalFactsMode, string> = {
-  fabricate: '胡咧咧',
-  omit: '别招欠',
-  placeholder: '放着我来',
+  fabricate: 'AI 补全',
+  omit: '笼统表述',
+  placeholder: '待填写',
 };
 const tableRequirementOptions: Array<{ value: ContentTableRequirement; label: string }> = [
-  { value: 'none', label: '无表格' },
-  { value: 'light', label: '20%' },
-  { value: 'moderate', label: '40%' },
-  { value: 'heavy', label: '不设上限' },
+  { value: 'none', label: '不要' },
+  { value: 'light', label: '少量' },
+  { value: 'moderate', label: '适中' },
+  { value: 'heavy', label: '大量' },
 ];
 const imageModelStatusLabels: Record<ImageModelStatus, string> = {
   untested: '未测试',
@@ -262,6 +288,7 @@ function GenerationSettingsPage({
   onCreateExportTemplate,
   onContentGenerationOptionsChange,
 }: GenerationSettingsPageProps) {
+  const canManageWorkspace = useCanManageWorkspace();
   const [originalPlanBusy, setOriginalPlanBusy] = useState(false);
   const [outlineModeBusy, setOutlineModeBusy] = useState(false);
   const [outlineExpansionModeBusy, setOutlineExpansionModeBusy] = useState(false);
@@ -275,7 +302,6 @@ function GenerationSettingsPage({
   const [knowledgeIndex, setKnowledgeIndex] = useState<KnowledgeBaseIndex>(emptyKnowledgeIndex);
   const [loadingKnowledge, setLoadingKnowledge] = useState(false);
   const [knowledgeSaving, setKnowledgeSaving] = useState(false);
-  const knowledgeSavingRef = useRef(false);
   const [globalFactsModeBusy, setGlobalFactsModeBusy] = useState(false);
   const [exportTemplateBusy, setExportTemplateBusy] = useState(false);
   const [defaultExportTemplateId, setDefaultExportTemplateId] = useState<string>();
@@ -320,6 +346,28 @@ function GenerationSettingsPage({
   const selectedExportTemplate = exportTemplates.find((template) => template.template_id === exportTemplateId) || null;
   const selectedExportTemplateIsDefault = selectedExportTemplate !== null && exportTemplateId === defaultExportTemplateId;
   // 页签第二行“功能词·当前值”只读取已保存配置，输入中的草稿不提前展示。
+  /**
+   * 每个页签是否已配置。
+   *
+   * 判断依据是「用户是否动过这一项」，不是摘要是否有值
+   * （摘要永远有值，如「原方案·未上传」也算有内容）。
+   *
+   * 用这个驱动左侧导航的绿点，让用户扫一眼就知道哪几项还没设。
+   */
+  const tabConfigured: Record<GenerationSettingsTab, boolean> = {
+    content: true, // 生成范围永远有默认值，视为已配置
+    'existing-plan': Boolean(originalPlanFile),
+    knowledge: referenceKnowledgeDocumentIds.length > 0,
+    length: Boolean(outlineWordControlOptions),
+    illustration: currentContentGenerationOptions.imageQuantity > 0,
+    writing: Boolean(globalFactsMode),
+    appearance: Boolean(exportTemplateId),
+  };
+
+  const configuredTabCount = tabs.filter((tab) => tabConfigured[tab.id]).length;
+
+  const outlineModeImpact = outlineModeImpacts[outlineMode];
+
   const tabSummaries: Record<GenerationSettingsTab, string> = {
     content: `范围·${outlineModeSummaryLabels[outlineMode]}`,
     'existing-plan': `原方案·${originalPlanFile ? '已上传' : '未上传'}`,
@@ -342,7 +390,7 @@ function GenerationSettingsPage({
 
   useEffect(() => {
     let cancelled = false;
-    window.yibiao?.config.load().then((config) => {
+    loadWorkspaceRuntime().then((config) => {
       if (!cancelled) {
         setImageModelStatus(config.image_model?.status || 'untested');
         setDefaultExportTemplateId(config.technical_plan_default_export_template_id);
@@ -373,7 +421,7 @@ function GenerationSettingsPage({
   }, [activeTab]);
 
   const resolveDroppedFilePaths = (files: FileList) =>
-    Array.from(files).map((file) => window.yibiao?.file.getPathForFile(file) || '').filter(Boolean);
+    Array.from(files).map((file) => window.milobid?.file.getPathForFile(file) || '').filter(Boolean);
 
   // 支持标准页签键盘导航，并把焦点同步到新页签。
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -400,7 +448,7 @@ function GenerationSettingsPage({
     if (generationConfigLocked) return;
     try {
       setOriginalPlanBusy(true);
-      const result = await window.yibiao?.technicalPlan.importOriginalPlanDocument(filePaths);
+      const result = await window.milobid?.technicalPlan.importOriginalPlanDocument(filePaths);
       if (!result?.success) {
         const message = result?.message || '未导入文件';
         if (isLibreOfficeRequiredMessage(message)) {
@@ -414,7 +462,7 @@ function GenerationSettingsPage({
         showToast('已有方案解析结果为空', 'error');
         return;
       }
-      onOriginalPlanChanged(await window.yibiao!.technicalPlan.loadState());
+      onOriginalPlanChanged(await window.milobid!.technicalPlan.loadState());
       showToast(result.message || '已有方案已导入', 'success');
     } catch (error) {
       const message = error instanceof Error ? error.message : '已有方案解析失败';
@@ -433,12 +481,12 @@ function GenerationSettingsPage({
     if (generationConfigLocked) return;
     try {
       setOriginalPlanBusy(true);
-      const result = await window.yibiao!.technicalPlan.removeOriginalPlanDocument();
+      const result = await window.milobid!.technicalPlan.removeOriginalPlanDocument();
       if (!result.success) {
         showToast(result.message || '移除已有方案失败', 'error');
         return;
       }
-      onOriginalPlanChanged(await window.yibiao!.technicalPlan.loadState());
+      onOriginalPlanChanged(await window.milobid!.technicalPlan.loadState());
       setRemoveDialogOpen(false);
       showToast(result.message || '已移除已有方案', 'success');
     } catch (error) {
@@ -516,7 +564,7 @@ function GenerationSettingsPage({
   const loadKnowledgeIndex = async () => {
     try {
       setLoadingKnowledge(true);
-      const index = await window.yibiao?.knowledgeBase.list();
+      const index = await window.milobid?.knowledgeBase.list();
       const nextIndex = index || emptyKnowledgeIndex;
       setKnowledgeIndex(nextIndex);
       setExpandedKnowledgeFolderIds(getInitialExpandedKnowledgeFolders(nextIndex));
@@ -531,13 +579,12 @@ function GenerationSettingsPage({
 
   // 保存目录与正文生成共用的参考知识库。
   const saveReferenceKnowledgeDocumentIds = async (nextDocumentIds: string[]) => {
-    if (generationConfigLocked || knowledgeSavingRef.current) return;
+    if (generationConfigLocked || knowledgeSaving) return;
     const unchanged = nextDocumentIds.length === referenceKnowledgeDocumentIds.length
       && nextDocumentIds.every((documentId, index) => documentId === referenceKnowledgeDocumentIds[index]);
     setDraftKnowledgeDocumentIds(nextDocumentIds);
     if (unchanged) return;
     try {
-      knowledgeSavingRef.current = true;
       setKnowledgeSaving(true);
       await onReferenceKnowledgeDocumentIdsChange(nextDocumentIds);
       showToast('保存成功', 'success');
@@ -545,7 +592,6 @@ function GenerationSettingsPage({
       setDraftKnowledgeDocumentIds(referenceKnowledgeDocumentIds);
       showToast(error instanceof Error ? error.message : '保存参考知识库失败', 'error');
     } finally {
-      knowledgeSavingRef.current = false;
       setKnowledgeSaving(false);
     }
   };
@@ -559,7 +605,7 @@ function GenerationSettingsPage({
       await onGlobalFactsModeChange(nextMode);
       showToast('保存成功', 'success');
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '保存全局事实配置失败', 'error');
+      showToast(error instanceof Error ? error.message : '保存方案口径配置失败', 'error');
     } finally {
       setGlobalFactsModeBusy(false);
     }
@@ -579,11 +625,12 @@ function GenerationSettingsPage({
     }
   };
 
-  // 默认模板只影响后续投标，不写入当前项目配置。
-  const saveDefaultExportTemplate = async (templateId: string) => {
+  const saveDefaultExportTemplate = async () => {
+    if (!canManageWorkspace || exportTemplateBusy || !selectedExportTemplate) return;
+    const templateId = selectedExportTemplate.template_id;
     setExportTemplateBusy(true);
     try {
-      await window.yibiao!.config.save({ technical_plan_default_export_template_id: templateId });
+      await window.milobid!.config.save({ technical_plan_default_export_template_id: templateId });
       setDefaultExportTemplateId(templateId);
       showToast('已设为默认模板', 'success');
     } catch (error) {
@@ -629,7 +676,7 @@ function GenerationSettingsPage({
     }
   };
 
-  // 改为 0 时关闭全部生图方式与版式；从 0（或无任何生图方式）改为非 0 时恢复默认开启；非 0 档位之间切换保留用户已选的生图方式与版式。
+  // 改为 0 时关闭全部生图方式；从 0（或无任何生图方式）改为非 0 时恢复默认开启；非 0 档位之间切换保留用户已选的生图方式。
   const changeImageQuantity = (imageQuantity: ContentImageQuantity) => {
     const enabled = imageQuantity > 0;
     const restoreDefaults = draftIllustrationOptions.imageQuantity <= 0 || !(draftIllustrationOptions.useAiImages
@@ -641,10 +688,10 @@ function GenerationSettingsPage({
       useAiImages: enabled && (restoreDefaults ? imageModelAvailable : draftIllustrationOptions.useAiImages),
       useMermaidImages: enabled && (restoreDefaults || draftIllustrationOptions.useMermaidImages),
       useHtmlImages: enabled && (restoreDefaults || draftIllustrationOptions.useHtmlImages),
-      useSingleImageLayout: enabled && (restoreDefaults ? true : draftIllustrationOptions.useSingleImageLayout),
-      useImageTextLayout: enabled && (restoreDefaults ? true : draftIllustrationOptions.useImageTextLayout),
-      useThreeImagesLayout: enabled && (restoreDefaults ? true : draftIllustrationOptions.useThreeImagesLayout),
-      useFourImagesLayout: enabled && (restoreDefaults ? true : draftIllustrationOptions.useFourImagesLayout),
+      useSingleImageLayout: enabled && (restoreDefaults || draftIllustrationOptions.useSingleImageLayout),
+      useImageTextLayout: enabled && (restoreDefaults || draftIllustrationOptions.useImageTextLayout),
+      useThreeImagesLayout: enabled && (restoreDefaults || draftIllustrationOptions.useThreeImagesLayout),
+      useFourImagesLayout: enabled && (restoreDefaults || draftIllustrationOptions.useFourImagesLayout),
     });
   };
 
@@ -831,29 +878,38 @@ function GenerationSettingsPage({
           </div>
         </header>
 
-        <div className="document-switch-tabs generation-settings-tabs" role="tablist" aria-label="生成设置分类">
+        <div className="generation-settings-layout">
+        <nav className="generation-settings-rail" role="tablist" aria-label="生成设置分类" aria-orientation="vertical">
           {tabs.map((tab, index) => {
             const active = tab.id === activeTab;
             return (
               <button
                 type="button"
-                className={`document-switch-tab generation-settings-tab${active ? ' is-active' : ''}`}
+                className={`generation-settings-rail-item${active ? ' is-active' : ''}${tabConfigured[tab.id] ? ' is-configured' : ''}`}
                 id={`generation-settings-tab-${tab.id}`}
                 aria-selected={active}
                 aria-controls="generation-settings-panel"
                 role="tab"
                 tabIndex={active ? 0 : -1}
                 key={tab.id}
-                title={`${tab.label}：${tabSummaries[tab.id]}`}
+                title={`${tab.label}\n${tab.description}\n当前：${tabSummaries[tab.id]}`}
                 onClick={() => onActiveTabChange(tab.id)}
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
               >
-                <span className="generation-settings-tab-label">{tab.label}</span>
-                <small className="generation-settings-tab-summary">{tabSummaries[tab.id]}</small>
+                <span className="rail-item-label">{tab.label}</span>
+                <small className="rail-item-summary">{tabSummaries[tab.id] || '未配置'}</small>
               </button>
             );
           })}
-        </div>
+
+          {/* 完成度：7 项里配了几项，让用户知道还剩多少 */}
+          <div className="generation-settings-rail-progress">
+            <strong>{configuredTabCount} / {tabs.length} 已配置</strong>
+            <div className="rail-progress-bar">
+              <span style={{ width: `${(configuredTabCount / tabs.length) * 100}%` }} />
+            </div>
+          </div>
+        </nav>
 
         <fieldset
           disabled={generationConfigLocked && activeTab !== 'appearance'}
@@ -889,6 +945,29 @@ function GenerationSettingsPage({
                   : outlineModeRequiresRegeneration
                     ? '生成范围已改变，当前目录和正文仍保留原结果，重新生成目录后生效。'
                     : ''}
+              </div>
+
+              {/* 当前选择的影响说明：让用户理解这个选项会改变什么，
+                  而不是凭名字猜。也填补右侧面板的空白。 */}
+              <div className="generation-settings-impact">
+                <div className="impact-head">
+                  <strong>当前选择的影响</strong>
+                  <span className="impact-badge">{outlineModeSummaryLabels[outlineMode]}</span>
+                </div>
+                <ul className="impact-list">
+                  <li>
+                    <span className="impact-key">目录结构</span>
+                    <span className="impact-value">{outlineModeImpact.description}</span>
+                  </li>
+                  <li>
+                    <span className="impact-key">章节数量</span>
+                    <span className="impact-value">{outlineModeImpact.sectionHint}</span>
+                  </li>
+                  <li>
+                    <span className="impact-key">适用场景</span>
+                    <span className="impact-value">{outlineModeImpact.scenario}</span>
+                  </li>
+                </ul>
               </div>
             </fieldset>
           ) : activeTab === 'existing-plan' ? (
@@ -1017,16 +1096,17 @@ function GenerationSettingsPage({
                     <strong>表格需求</strong>
                     <small>设置正文编排时需要安排的表格数量倾向。</small>
                   </span>
-                  <select
+                  <AppSelect
+                    aria-label="表格需求"
                     value={draftTableRequirement}
                     disabled={contentConfigLocked || contentOptionsBusy}
-                    onChange={(event) => {
-                      const tableRequirement = event.target.value as ContentTableRequirement;
+                    onValueChange={(val) => {
+                      const tableRequirement = val as ContentTableRequirement;
                       void saveContentOptions({ ...draftIllustrationOptions, tableRequirement });
                     }}
                   >
                     {tableRequirementOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
-                  </select>
+                  </AppSelect>
                 </label>
               </div>
               <div className="content-generation-config-group">
@@ -1056,15 +1136,16 @@ function GenerationSettingsPage({
                 <div className="content-generation-config-group">
                   <label className="content-generation-config-row">
                     <span><strong>配图比例</strong><small>参与配图的小节数占 AI 生成小节总数的目标百分比</small></span>
-                    <select
+                    <AppSelect
+                      aria-label="配图比例"
                       value={draftIllustrationOptions.imageQuantity}
                       disabled={contentConfigLocked || contentOptionsBusy}
-                      onChange={(event) => void changeImageQuantity(Number(event.target.value) as ContentImageQuantity)}
+                      onValueChange={(val) => void changeImageQuantity(Number(val) as ContentImageQuantity)}
                     >
                       {Array.from({ length: 11 }, (_, index) => index * 10).map((ratio) => (
                         <option value={ratio} key={ratio}>{ratio}%</option>
                       ))}
-                    </select>
+                    </AppSelect>
                   </label>
                 </div>
                 <div className="content-generation-config-group generation-settings-image-layout-group">
@@ -1075,7 +1156,6 @@ function GenerationSettingsPage({
                   {IMAGE_LAYOUTS.map(({ key, optionKey }) => {
                     const { label, src } = imageLayoutExamples[key];
                     const exampleTitle = `${label}示例`;
-                    const exampleAction = `查看${exampleTitle}`;
                     const checked = imageLayoutShares[key] > 0;
                     const available = defaultImageLayoutShares[key] > 0;
                     const isLastEnabled = checked && enabledImageLayoutCount === 1;
@@ -1089,8 +1169,8 @@ function GenerationSettingsPage({
                               type="button"
                               className="content-generation-example-button"
                               onClick={() => setPreviewImage({ src, alt: exampleTitle })}
-                              aria-label={exampleAction}
-                              title={exampleAction}
+                              aria-label={`查看${exampleTitle}`}
+                              title={`查看${exampleTitle}`}
                             >
                               <ImageExampleIcon />
                             </button>
@@ -1223,37 +1303,27 @@ function GenerationSettingsPage({
                   <span>决定预览和最终 Word 的纸张、页眉页脚、字体、标题、表格及图片样式。</span>
                 </div>
                 <div className="generation-settings-export-template-control">
-                  <select
-                    className="generation-settings-export-template-select"
+                  <AppSelect
                     value={selectedExportTemplate?.template_id || ''}
                     disabled={exportTemplatesLoading || exportTemplateBusy || !exportTemplates.length}
-                    onChange={(event) => void saveExportTemplate(event.target.value)}
+                    onValueChange={(val) => void saveExportTemplate(val)}
                     aria-label="导出模板选择"
-                    aria-describedby={selectedExportTemplateIsDefault ? 'generation-settings-default-template-badge' : undefined}
+                    placeholder={exportTemplatesLoading ? '正在读取模板...' : '请选择导出模板'}
                   >
-                    <option value="" disabled>{exportTemplatesLoading ? '正在读取模板...' : '请选择导出模板'}</option>
-                    {exportTemplates.map((template) => {
-                      const isDefault = template.template_id === defaultExportTemplateId;
-                      return (
-                        <option
-                          key={template.template_id}
-                          value={template.template_id}
-                          className={isDefault ? 'template-default-option' : undefined}
-                          aria-label={isDefault ? `${template.template_name}（默认）` : undefined}
-                        >
-                          {template.template_name}
-                        </option>
-                      );
-                    })}
-                  </select>
+                    {exportTemplates.map((template) => (
+                      <option value={template.template_id} key={template.template_id}>
+                        {template.template_id === defaultExportTemplateId ? `${template.template_name}（默认）` : template.template_name}
+                      </option>
+                    ))}
+                  </AppSelect>
                   {selectedExportTemplateIsDefault ? (
                     <span id="generation-settings-default-template-badge" className="template-default-badge">默认</span>
-                  ) : (
+                  ) : canManageWorkspace && (
                     <button
                       type="button"
                       className="secondary-action"
                       disabled={exportTemplatesLoading || exportTemplateBusy || !selectedExportTemplate}
-                      onClick={() => void saveDefaultExportTemplate(exportTemplateId)}
+                      onClick={() => void saveDefaultExportTemplate()}
                     >
                       设为默认
                     </button>
@@ -1269,16 +1339,15 @@ function GenerationSettingsPage({
                   <span id="generation-settings-export-template-scope-description">纸张、方向、双栏、页边距、一级标题另起页和各级标题样式（首行缩进除外）始终应用于整个文件；其余样式（包括页眉页脚、页码和首页不同）遵循所选范围。选择仅技术方案时，AI 与非 AI 范围交界处另起页。</span>
                 </div>
                 <div className="generation-settings-export-template-control">
-                  <select
+                  <AppSelect
                     value={exportTemplateScope}
                     disabled={exportTemplateScopeBusy}
-                    onChange={(event) => void saveExportTemplateScope(event.target.value as ExportTemplateScope)}
+                    onValueChange={(val) => void saveExportTemplateScope(val as ExportTemplateScope)}
                     aria-labelledby="generation-settings-export-template-scope-label"
-                    aria-describedby="generation-settings-export-template-scope-description"
                   >
                     <option value="ai-only">仅技术方案（AI 生成目录）</option>
                     <option value="document">整个文件</option>
-                  </select>
+                  </AppSelect>
                 </div>
               </section>
               <section className="generation-settings-export-template-section">
@@ -1307,6 +1376,7 @@ function GenerationSettingsPage({
             </div>
           )}
         </fieldset>
+        </div>
       </section>
 
       <Dialog.Root open={htmlImageTypesDialogOpen} onOpenChange={(open) => !contentOptionsBusy && setHtmlImageTypesDialogOpen(open)}>
@@ -1333,7 +1403,7 @@ function GenerationSettingsPage({
       <Dialog.Root open={Boolean(previewImage)} onOpenChange={(open) => !open && setPreviewImage(null)}>
         <Dialog.Portal>
           <Dialog.Overlay className="image-preview-modal" />
-          <Dialog.Content className="image-preview-card">
+          <Dialog.Content className="image-preview-card" aria-describedby={undefined}>
             <Dialog.Close className="image-preview-close" type="button" aria-label="关闭图片预览">×</Dialog.Close>
             <Dialog.Title>{previewImage?.alt || '图片预览'}</Dialog.Title>
             {previewImage && <img src={previewImage.src} alt={previewImage.alt} />}
@@ -1346,7 +1416,7 @@ function GenerationSettingsPage({
         onOpenChange={(open) => !originalPlanBusy && setRemoveDialogOpen(open)}
         kicker="移除已有方案"
         title="确认切回普通生成模式"
-        description="移除后会保留招标文件、目录、全局事实、正文、生成进度和配图结果；后续重新生成时不再使用原方案。"
+        description="移除后会保留招标文件、目录、方案编写口径、正文、生成进度和配图结果；后续重新生成时不再使用原方案。"
         actions={(
           <>
             <button type="button" className="secondary-action" onClick={() => setRemoveDialogOpen(false)} disabled={generationConfigLocked || originalPlanBusy}>取消</button>

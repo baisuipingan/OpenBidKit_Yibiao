@@ -1,12 +1,18 @@
 import { useRef, useState, type DragEvent } from 'react';
 import { AppDialog, useToast } from '../../../shared/ui';
+import CredentialAssetImage from '../../../shared/ui/CredentialAssetImage';
 
 export interface CredentialImageItemView {
   id: string;
   name: string;
   url: string;
+  assetId?: string;
   customName?: string;
   draft?: boolean;
+}
+
+function CredentialImagePreview({ image }: { image: CredentialImageItemView }) {
+  return <CredentialAssetImage assetId={image.assetId} src={image.url} alt={image.customName || image.name} />;
 }
 
 interface CredentialImageFieldProps {
@@ -80,7 +86,7 @@ function CredentialImageField({
         {images.map((image) => (
           <article className="credential-image-item" key={image.id}>
             <button type="button" className="credential-image-preview" onClick={() => setPreview(image)} aria-label={`预览 ${image.name}`}>
-              <img src={image.url} alt={image.customName || image.name} />
+              <CredentialImagePreview image={image} />
               {image.draft ? <span>待保存</span> : null}
             </button>
             <div className="credential-image-item-meta">
@@ -127,7 +133,7 @@ function CredentialImageField({
         cardClassName="credential-image-preview-dialog"
         actions={<button type="button" className="secondary-action" onClick={() => setPreview(null)}>关闭</button>}
       >
-        {preview ? <img src={preview.url} alt={preview.customName || preview.name} /> : null}
+        {preview ? <CredentialImagePreview image={preview} /> : null}
       </AppDialog>
     </section>
   );

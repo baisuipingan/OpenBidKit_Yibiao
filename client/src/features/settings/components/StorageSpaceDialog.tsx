@@ -31,6 +31,7 @@ export default function StorageSpaceDialog({ onClose }: { onClose: () => void })
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
   const [cleaningGroup, setCleaningGroup] = useState<StorageCleanGroupId | null>(null);
+  const [confirmCleanGroup, setConfirmCleanGroup] = useState<StorageCleanGroupId | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Set<StorageUsageGroupId>>(() => new Set());
   const mounted = useRef(false);
   const { showToast } = useToast();
@@ -43,7 +44,7 @@ export default function StorageSpaceDialog({ onClose }: { onClose: () => void })
   useEffect(() => {
     let disposed = false;
     setStatus('loading');
-    void window.yibiao.storage.getUsage().then((nextUsage) => {
+    void window.milobid.storage.getUsage().then((nextUsage) => {
       if (disposed) return;
       setUsage(nextUsage);
       setStatus('ready');
@@ -66,9 +67,10 @@ export default function StorageSpaceDialog({ onClose }: { onClose: () => void })
 
   const cleanGroup = async (groupId: StorageCleanGroupId) => {
     if (cleaningGroup) return;
+    setConfirmCleanGroup(null);
     setCleaningGroup(groupId);
     try {
-      const result = await window.yibiao.storage.clean(groupId);
+      const result = await window.milobid.storage.clean(groupId);
       if (!mounted.current) return;
       setUsage(result.usage);
       showToast(describeCleanResult(result), result.skipped.length || result.failedCount ? 'info' : 'success');
@@ -79,7 +81,7 @@ export default function StorageSpaceDialog({ onClose }: { onClose: () => void })
     }
   };
 
-  return (
+  return (<>
     <AppDialog
       open
       onOpenChange={(open) => { if (!open) onClose(); }}
@@ -127,7 +129,11 @@ export default function StorageSpaceDialog({ onClose }: { onClose: () => void })
                     type="button"
                     className="danger-action"
                     disabled={cleaningGroup !== null || group.bytes === 0}
-                    onClick={() => { void cleanGroup(group.id as StorageCleanGroupId); }}
+                    onClick={() => {
+                      const groupId = group.id as StorageCleanGroupId;
+                      if (window.milobid.platform === 'web') setConfirmCleanGroup(groupId);
+                      else void cleanGroup(groupId);
+                    }}
                   >
                     {cleaningGroup === group.id ? '正在删除…' : '删除'}
                   </button>
@@ -151,5 +157,19 @@ export default function StorageSpaceDialog({ onClose }: { onClose: () => void })
         })}
       </div>
     </AppDialog>
-  );
+    <AppDialog
+      open={confirmCleanGroup !== null}
+      onOpenChange={(open) => { if (!open) setConfirmCleanGroup(null); }}
+      title="删除过期的临时文件？"
+      description="将删除当前账号已过期的临时上传、样张配图和 Agent 任务工作区。"
+      actions={(
+        <>
+          <button type="button" className="secondary-action" onClick={() => setConfirmCleanGroup(null)}>取消</button>
+          <button type="button" className="danger-action" onClick={() => {
+            if (confirmCleanGroup) void cleanGroup(confirmCleanGroup);
+          }}>删除过期文件</button>
+        </>
+      )}
+    />
+  </>);
 }

@@ -1,12 +1,22 @@
-import { useEffect, useRef } from 'react';
-import { useToast } from '../shared/ui';
+import { useEffect, useRef, useState } from 'react';
+import { useToast, type PreviewImage } from '../shared/ui';
 import type { PluginUpdateInfo } from '../shared/types/ipc';
 import { hasPromptedUpdate, showUpdateReadyToast } from '../shared/updateToast';
 
 const updatePollIntervalMs = 30 * 60 * 1000;
 
-// 软件／插件更新保持原流程；远程公告已移除。
-function UpdateNotifier() {
+declare global {
+  interface Window {
+    __milobidCheckRemoteNotice?: () => void;
+  }
+}
+
+interface UpdateNotifierProps {
+  noticeEnabled: boolean;
+}
+
+// 软件／插件更新保持原流程，自动公告使用统一的类型与媒体准备入口。
+function UpdateNotifier({ noticeEnabled }: UpdateNotifierProps) {
   const { showToast, dismissToast } = useToast();
   const updateCheckingRef = useRef(false);
   const pluginUpdateRunningRef = useRef(false);
@@ -43,9 +53,9 @@ function UpdateNotifier() {
                 persistent: true,
               });
               try {
-                const result = await window.yibiao?.plugins.updateAll();
+                const result = await window.milobid?.plugins.updateAll();
                 dismissToast(progressToastId);
-                window.dispatchEvent(new Event('yibiao:plugins-changed'));
+                window.dispatchEvent(new Event('milobid:plugins-changed'));
                 if (!result || result.results.length === 0) {
                   showToast('插件已是最新版本', 'success');
                   return;
@@ -64,7 +74,7 @@ function UpdateNotifier() {
                 });
               } catch (error) {
                 dismissToast(progressToastId);
-                window.dispatchEvent(new Event('yibiao:plugins-changed'));
+                window.dispatchEvent(new Event('milobid:plugins-changed'));
                 showToast(error instanceof Error ? error.message : '批量升级插件失败', 'error');
               } finally {
                 pluginUpdateRunningRef.current = false;
@@ -76,7 +86,7 @@ function UpdateNotifier() {
       });
     };
 
-    const unsubscribePluginUpdates = window.yibiao?.onPluginUpdatesAvailable(promptPluginUpdates);
+    const unsubscribePluginUpdates = window.milobid?.onPluginUpdatesAvailable(promptPluginUpdates);
 
     const checkUpdate = async () => {
       if (updateCheckingRef.current) {
@@ -84,7 +94,7 @@ function UpdateNotifier() {
       }
       updateCheckingRef.current = true;
       try {
-        const result = await window.yibiao?.checkUpdate();
+        const result = await window.milobid?.checkUpdate();
         if (!result?.enabled) {
           return;
         }
@@ -118,6 +128,7 @@ function UpdateNotifier() {
     };
   }, [dismissToast, showToast]);
 
+  // 只做更新检查的副作用（见上方 useEffect），不渲染任何内容。
   return null;
 }
 

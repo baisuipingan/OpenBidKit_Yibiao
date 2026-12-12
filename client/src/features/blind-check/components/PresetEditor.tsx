@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
-import { AppSwitch, useToast } from '../../../shared/ui';
+import { AppSelect, AppSwitch, useToast } from '../../../shared/ui';
 import { fieldSourceNote, FONT_CHOICES, presetSections, readProfileValue, SIZE_CHOICES, sizeLabel, writeProfileValue } from '../presetFields';
 import type { PresetField } from '../presetFields';
 import type { BlindCheckCredentialWord, BlindCheckPresetSource, BlindCheckPresetTab, BlindCheckProfile } from '../types';
@@ -124,48 +124,48 @@ function FieldControl({ field, profile, disabled, onChange }: { field: PresetFie
   }
   if (field.kind === 'tristate') {
     return (
-      <select value={value === null || value === undefined ? '' : value ? 'true' : 'false'} disabled={disabled} onChange={(event) => onChange(event.target.value === '' ? null : event.target.value === 'true')} aria-label={field.label}>
+      <AppSelect value={value === null || value === undefined ? '' : value ? 'true' : 'false'} disabled={disabled} onValueChange={(val) => onChange(val === '' ? null : val === 'true')} aria-label={field.label}>
         <option value="">{field.nullLabel}</option>
         <option value="false">{field.falseLabel}</option>
         <option value="true">{field.trueLabel}</option>
-      </select>
+      </AppSelect>
     );
   }
   if (field.kind === 'bold') {
     return (
-      <select value={value === null || value === undefined ? '' : value ? 'bold' : 'normal'} disabled={disabled} onChange={(event) => onChange(event.target.value === '' ? null : event.target.value === 'bold')} aria-label={field.label}>
+      <AppSelect value={value === null || value === undefined ? '' : value ? 'bold' : 'normal'} disabled={disabled} onValueChange={(val) => onChange(val === '' ? null : val === 'bold')} aria-label={field.label}>
         <option value="">不检查</option>
         <option value="bold">加粗</option>
         <option value="normal">不加粗</option>
-      </select>
+      </AppSelect>
     );
   }
   if (field.kind === 'size') {
     const pt = (value as number | null) ?? null;
     const known = pt === null || SIZE_CHOICES.some((item) => Math.abs(item.value - pt) < 0.01);
     return (
-      <select value={pt === null ? '' : String(pt)} disabled={disabled} onChange={(event) => onChange(event.target.value === '' ? null : Number(event.target.value))} aria-label={field.label}>
+      <AppSelect value={pt === null ? '' : String(pt)} disabled={disabled} onValueChange={(val) => onChange(val === '' ? null : Number(val))} aria-label={field.label}>
         {field.nullLabel && <option value="">{field.nullLabel}</option>}
         {!known && pt !== null && <option value={String(pt)}>{sizeLabel(pt)}</option>}
         {SIZE_CHOICES.map((item) => <option value={String(item.value)} key={item.label}>{item.label}（{item.value}磅）</option>)}
-      </select>
+      </AppSelect>
     );
   }
   if (field.kind === 'font') {
     const font = (value as string | null) ?? '';
     return (
-      <select value={font} disabled={disabled} onChange={(event) => onChange(event.target.value || null)} aria-label={field.label}>
+      <AppSelect value={font} disabled={disabled} onValueChange={(val) => onChange(val || null)} aria-label={field.label}>
         {field.nullLabel && <option value="">{field.nullLabel}</option>}
         {font && !FONT_CHOICES.includes(font) && <option value={font}>{font}</option>}
         {FONT_CHOICES.map((item) => <option value={item} key={item}>{item}</option>)}
-      </select>
+      </AppSelect>
     );
   }
   return (
-    <select value={(value as string | null) ?? ''} disabled={disabled} onChange={(event) => onChange(event.target.value || null)} aria-label={field.label}>
+    <AppSelect value={(value as string | null) ?? ''} disabled={disabled} onValueChange={(val) => onChange(val || null)} aria-label={field.label}>
       {field.nullLabel && <option value="">{field.nullLabel}</option>}
       {(field.options || []).map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
-    </select>
+    </AppSelect>
   );
 }
 
@@ -200,7 +200,9 @@ function CredentialWords({ enabled, words, busy, onToggle }: CredentialWordsProp
 
 /** 预设编辑：选择和开关立即提交，数字与词表失焦提交；内置预设只读。 */
 export default function PresetEditor({ tab, profile, readOnly, onCommit, credential, source }: PresetEditorProps) {
-  const sections = presetSections[tab];
+  // tab 兜底：未知页签回退到「纸张与页边距」，
+  // 否则 sections 为 undefined，sections.map 会让整页白屏。
+  const sections = presetSections[tab] || presetSections.page;
   return (
     <div className="blind-check-preset-editor">
       {tab === 'privacy' && <CredentialWords {...credential} />}

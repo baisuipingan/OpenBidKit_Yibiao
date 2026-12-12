@@ -205,7 +205,7 @@
 
 .content-regenerate-card textarea:focus {
   background: #ffffff;
-  border-color: rgba(33, 116, 253, 0.5);
+  border-color: rgba(79, 70, 229, 0.5);
   box-shadow: var(--yb-focus-ring);
 }
 
@@ -236,8 +236,8 @@
 
 .yb-switch[data-state='checked'] {
   background: linear-gradient(135deg, var(--yb-primary), var(--yb-violet));
-  border-color: rgba(33, 116, 253, 0.35);
-  box-shadow: 0 6px 16px rgba(33, 116, 253, 0.18);
+  border-color: rgba(79, 70, 229, 0.35);
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.18);
 }
 
 .yb-switch[data-disabled] {
@@ -289,7 +289,11 @@
 }
 
 .agent-question-head {
+  display: flex;
   flex: 0 0 auto;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
 }
 
 .agent-question-head h2 {
@@ -299,6 +303,68 @@
   line-height: 1.4;
   letter-spacing: -0.02em;
   text-wrap: balance;
+}
+
+.agent-question-close {
+  display: grid;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  color: var(--yb-text-soft);
+  font-size: 20px;
+  line-height: 1;
+  background: rgba(248, 250, 253, 0.92);
+  border: 1px solid var(--yb-border-soft);
+  border-radius: var(--yb-radius-pill);
+  cursor: pointer;
+  transition: color var(--yb-duration-fast) var(--yb-ease), border-color var(--yb-duration-fast) var(--yb-ease), background var(--yb-duration-fast) var(--yb-ease);
+}
+
+.agent-question-close:hover:not(:disabled) {
+  color: var(--yb-text);
+  background: #ffffff;
+  border-color: rgba(79, 70, 229, 0.32);
+}
+
+.agent-question-close:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.agent-question-reopen-pill {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: var(--yb-z-agent-question);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  color: var(--yb-text);
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--yb-surface);
+  border: 1px solid rgba(79, 70, 229, 0.32);
+  border-radius: var(--yb-radius-pill);
+  box-shadow: 0 14px 36px rgba(12, 20, 36, 0.16);
+  cursor: pointer;
+  transition: transform var(--yb-duration-fast) var(--yb-ease), box-shadow var(--yb-duration-fast) var(--yb-ease), border-color var(--yb-duration-fast) var(--yb-ease);
+}
+
+.agent-question-reopen-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--yb-primary);
+  box-shadow: 0 18px 42px rgba(79, 70, 229, 0.2);
+}
+
+.agent-question-reopen-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--yb-primary);
+  border-radius: var(--yb-radius-pill);
+  box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.16);
 }
 
 .agent-question-body {
@@ -315,8 +381,8 @@
   font-size: 14px;
   font-weight: 400;
   line-height: 1.65;
-  background: rgba(33, 116, 253, 0.055);
-  border-left: 3px solid rgba(33, 116, 253, 0.62);
+  background: rgba(79, 70, 229, 0.055);
+  border-left: 3px solid rgba(79, 70, 229, 0.62);
   border-radius: 0 12px 12px 0;
   text-wrap: pretty;
 }
@@ -367,13 +433,13 @@
 
 .agent-question-option:hover {
   background: #ffffff;
-  border-color: rgba(33, 116, 253, 0.24);
+  border-color: rgba(79, 70, 229, 0.24);
 }
 
 .agent-question-option.is-selected {
-  background: rgba(33, 116, 253, 0.055);
-  border-color: rgba(33, 116, 253, 0.38);
-  box-shadow: 0 8px 22px rgba(33, 116, 253, 0.08);
+  background: rgba(79, 70, 229, 0.055);
+  border-color: rgba(79, 70, 229, 0.38);
+  box-shadow: 0 8px 22px rgba(79, 70, 229, 0.08);
 }
 
 .agent-question-option > input {
@@ -399,7 +465,7 @@
 }
 
 .agent-question-option:has(input:focus-visible) {
-  outline: 3px solid rgba(33, 116, 253, 0.16);
+  outline: 3px solid rgba(79, 70, 229, 0.16);
   outline-offset: 2px;
 }
 
@@ -425,7 +491,7 @@
   font-size: 11px;
   font-style: normal;
   font-weight: 800;
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
   border-radius: var(--yb-radius-pill);
 }
 
@@ -453,8 +519,8 @@
 
 .agent-question-custom-answer:focus {
   background: #ffffff;
-  border-color: rgba(33, 116, 253, 0.38);
-  box-shadow: 0 0 0 4px rgba(33, 116, 253, 0.08);
+  border-color: rgba(79, 70, 229, 0.38);
+  box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.08);
 }
 
 .agent-question-actions {

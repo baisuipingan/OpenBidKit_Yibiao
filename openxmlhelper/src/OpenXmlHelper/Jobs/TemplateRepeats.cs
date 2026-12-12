@@ -1,8 +1,8 @@
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>一条可重复条目：Parent 下第 StartIndex 至 EndIndex 个子元素（写入前的位置），From、To 为首末段落。</summary>
 sealed class TemplateRepeatItem
@@ -179,11 +179,11 @@ static class TemplateRepeats
     }
 
     /// <summary>整本导出回填：条目内字段控件全部在未使用列表中时，把该条书签改名为待删（块数不变，并入和截章时删除）。</summary>
-    public static int MarkIdle(Wp.Body body, IReadOnlyCollection<string> fieldIds)
+    public static int MarkIdle(OpenXmlElement container, IReadOnlyCollection<string> fieldIds)
     {
         var ids = fieldIds.ToHashSet(StringComparer.Ordinal);
         var marked = 0;
-        foreach (var (start, elements) in Ranges(body, BookmarkPrefix))
+        foreach (var (start, elements) in Ranges(container, BookmarkPrefix))
         {
             var fields = elements
                 .SelectMany(element => element.Descendants<Wp.SdtElement>())
@@ -264,6 +264,6 @@ static class TemplateRepeats
     static string? FieldId(Wp.SdtElement control)
     {
         var tag = control.GetFirstChild<Wp.SdtProperties>()?.GetFirstChild<Wp.Tag>()?.Val?.Value ?? "";
-        return tag.StartsWith(TemplateFieldSdtWriter.TagPrefix, StringComparison.Ordinal) ? tag[TemplateFieldSdtWriter.TagPrefix.Length..] : null;
+        return TemplateFieldSdtWriter.ExtractFieldId(tag);
     }
 }

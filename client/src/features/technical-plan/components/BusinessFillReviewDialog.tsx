@@ -36,7 +36,7 @@ function BusinessFillReviewDialog({
   const interactionReportedRef = useRef(false);
   const paperRef = useRef<HTMLDivElement>(null);
   const lastFocusedKeyRef = useRef('');
-  const { enabled: autoAnswerEnabled, saving: autoAnswerSaving, setEnabled: setAutoAnswerEnabled } = useAutoAnswer();
+  const { canSetEnabled, enabled: autoAnswerEnabled, saving: autoAnswerSaving, setEnabled: setAutoAnswerEnabled } = useAutoAnswer();
   const units = useMemo(() => review?.units || [], [review]);
   const chapters = useMemo(() => review?.chapters || [], [review]);
   const editing = mode === 'edit';
@@ -244,10 +244,10 @@ function BusinessFillReviewDialog({
             <div className="outline-selection-summary">
               {!editing && (
                 <div className="outline-selection-auto-answer">
-                  <label>
+                  {canSetEnabled && <label>
                     <AppSwitch checked={autoAnswerEnabled} disabled={autoAnswerSaving || saving} onCheckedChange={(checked) => void setAutoAnswerEnabled(checked)} />
                     <span>自动确认</span>
-                  </label>
+                  </label>}
                   {autoAnswerAt && (
                     <small>{countdownSeconds} 秒后自动采用副 Agent 的填写结果</small>
                   )}

@@ -120,7 +120,7 @@ export default function FixPanel({ fixRules, currentCounts, fixResult, fixTask, 
           <span className="section-kicker">暗标自动修复</span>
           <h3>正在修复文档</h3>
           <p>{fixTask?.logs?.at(-1) || '正在准备修复。'}</p>
-          <ProgressBar value={progress} label={`暗标自动修复进度 ${progress}%`} />
+          <ProgressBar value={progress} active={!fixTask} label={fixTask ? `暗标自动修复进度 ${progress}%` : '暗标自动修复进行中'} />
         </div>
       );
     }

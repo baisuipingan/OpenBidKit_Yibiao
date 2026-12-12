@@ -29,7 +29,7 @@ function TransactionsList({ account }: { account: OfficialAccountState }) {
     let disposed = false;
     setStatus('loading');
     setData(null);
-    void window.yibiao.officialAccount.getTransactions({ current: page, sourceAccountId: source || undefined }).then((result) => {
+    void window.milobid.officialAccount.getTransactions({ current: page, sourceAccountId: source || undefined }).then((result) => {
       if (disposed) return;
       // 刷新后数据减少时，重新查询最后一页。
       const lastPage = Math.max(1, Math.ceil(result.total / result.size));

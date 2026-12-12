@@ -1,11 +1,11 @@
 using System.Globalization;
 using System.Text;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Model;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
-using Yibiao.OpenXmlHelper.BlindCheck.Rules;
+using MiloBid.OpenXmlHelper.BlindCheck.Model;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Rules;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Review;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Review;
 
 /// <summary>标书里的一张图片或一个图形（按出现位置计，同一张图引用两次算两个）。</summary>
 sealed class DumpImage

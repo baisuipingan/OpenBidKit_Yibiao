@@ -1,4 +1,5 @@
 export type SectionId =
+  | 'dashboard'
   | 'bid-generation'
   | 'technical-plan'
   | 'feasibility-report'
@@ -6,7 +7,6 @@ export type SectionId =
   | 'document-knowledge-base'
   | 'credential-library'
   | 'image-knowledge-base'
-  | 'resource-download'
   | 'bid-check'
   | 'duplicate-check'
   | 'rejection-check'
@@ -23,8 +23,7 @@ export type SectionId =
   | 'developer-layout-budget-test'
   | 'developer-agent-test'
   | 'settings'
-  | 'plugin-manager'
-  | 'dual-layer-pdf';
+  | 'plugin-manager';
 
 export interface AppMenuNotice {
   message: string;

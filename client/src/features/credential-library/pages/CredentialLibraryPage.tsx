@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { AppDialog, AppSwitch, EmptyState, InlineSpinner, useToast } from '../../../shared/ui';
+import { AppDialog, AppSelect, AppSwitch, EmptyState, InlineSpinner, useToast } from '../../../shared/ui';
 import CredentialImageField, { type CredentialImageItemView } from '../components/CredentialImageField';
 import {
   emptyCredentialProfile,
@@ -40,6 +40,58 @@ interface EditorState {
 type PendingDelete =
   | { kind: 'image'; id: string; label: string }
   | { kind: EditorType; id: string; label: string };
+
+const credentialFixtureManifest = 'credential-library.json';
+
+interface CredentialFixtureSelection {
+  name: string;
+  manifest: File;
+  files: Map<string, File>;
+}
+
+function credentialFixturePath(value: string): string | undefined {
+  const original = value.trim().replaceAll('\\', '/');
+  if (original.startsWith('/') || original.split('/', 1)[0].includes(':') || /\p{Cc}/u.test(original)) return undefined;
+  const segments: string[] = [];
+  for (const segment of original.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (!segments.length) return undefined;
+      segments.pop();
+    } else {
+      segments.push(segment);
+    }
+  }
+  return segments.length && !segments[0].includes(':') ? segments.join('/') : undefined;
+}
+
+async function credentialFixtureImages(selection: CredentialFixtureSelection): Promise<Map<string, File>> {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(await selection.manifest.text());
+  } catch {
+    throw new Error(`无法读取 ${credentialFixtureManifest}，请检查 JSON 格式`);
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error(`${credentialFixtureManifest} 的根节点必须是对象`);
+  }
+  const { profile, certificates, employees, projects, otherMaterials } = manifest as Record<string, unknown>;
+  const records = [profile, ...[certificates, employees, projects, otherMaterials].flatMap(group => Array.isArray(group) ? group : [])];
+  const images = new Map<string, File>();
+  for (const record of records) {
+    if (!record || typeof record !== 'object' || !('images' in record) || !record.images || typeof record.images !== 'object') continue;
+    for (const group of Object.values(record.images)) {
+      if (!Array.isArray(group)) continue;
+      for (const image of group) {
+        const original = typeof image === 'string' ? image : typeof image?.path === 'string' ? image.path : '';
+        const path = credentialFixturePath(original);
+        const file = path ? selection.files.get(path) : undefined;
+        if (path && file) images.set(path, file);
+      }
+    }
+  }
+  return images;
+}
 
 const tabs: Array<{ id: CredentialTab; label: string }> = [
   { id: 'basic', label: '基本信息' },
@@ -128,6 +180,7 @@ function FormField({ label, hint, wide = false, children }: { label: string; hin
 /** 单企业资信库页面。 */
 function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
   const { showToast, dismissToast } = useToast();
+  const web = window.milobid.platform === 'web';
   const profileSaveToastIdRef = useRef<number | null>(null);
   const [snapshot, setSnapshot] = useState<CredentialLibrarySnapshot | null>(null);
   const [profile, setProfile] = useState<CredentialLibraryProfile>(emptyCredentialProfile);
@@ -140,15 +193,17 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [importConfirmOpen, setImportConfirmOpen] = useState(false);
+  const [fixtureSelection, setFixtureSelection] = useState<CredentialFixtureSelection>();
+  const fixtureInput = useRef<HTMLInputElement>(null);
 
   /** 首次进入时读取资信库快照。 */
   useEffect(() => {
     let mounted = true;
-    void window.yibiao.credentialLibrary.load()
+    void window.milobid.credentialLibrary.load()
       .then((data) => {
         if (!mounted) return;
         setSnapshot(data);
-        setProfile(data.profile);
+        setProfile({ ...emptyCredentialProfile, ...data.profile });
       })
       .catch((error) => showToast(error instanceof Error ? error.message : '读取资信库失败', 'error'))
       .finally(() => mounted && setLoading(false));
@@ -159,14 +214,14 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
     const keyword = employeeSearch.trim().toLowerCase();
     if (!keyword) return snapshot?.employees || [];
     return (snapshot?.employees || []).filter((item) => [item.name, item.idNumber, item.position, item.professionalTitle, item.phone]
-      .some((value) => value.toLowerCase().includes(keyword)));
+      .some((value) => (value ?? '').toLowerCase().includes(keyword)));
   }, [employeeSearch, snapshot?.employees]);
 
   const visibleProjects = useMemo(() => {
     const keyword = projectSearch.trim().toLowerCase();
     if (!keyword) return snapshot?.projects || [];
     return (snapshot?.projects || []).filter((item) => [item.projectName, item.projectNumber, item.customerName, item.projectManager, item.projectStatus]
-      .some((value) => value.toLowerCase().includes(keyword)));
+      .some((value) => (value ?? '').toLowerCase().includes(keyword)));
   }, [projectSearch, snapshot?.projects]);
 
   /** 更新企业表单草稿。 */
@@ -180,7 +235,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
     if (!changed) return;
     setProfileStatus('正在保存...');
     try {
-      const data = await window.yibiao.credentialLibrary.saveProfile(partial);
+      const data = await window.milobid.credentialLibrary.saveProfile(partial);
       setSnapshot(data);
       setProfile((current) => ({ ...data.profile, ...current }));
       setProfileStatus('已保存');
@@ -196,15 +251,49 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
     }
   };
 
-  /** 选择测试目录并用其中的 JSON 和图片完整替换当前资信库。 */
-  const importTestData = async () => {
+  const selectFixtureFolder = (files: FileList | null) => {
+    if (!files?.length) return;
+    const selected = new Map<string, File>();
+    const name = files[0].webkitRelativePath.split('/')[0];
+    for (const file of Array.from(files)) {
+      const path = file.webkitRelativePath.slice(name.length + 1);
+      if (path) selected.set(path, file);
+    }
+    const manifest = selected.get(credentialFixtureManifest);
+    if (!manifest) {
+      showToast(`所选文件夹缺少 ${credentialFixtureManifest}`, 'error');
+      return;
+    }
+    setFixtureSelection({ name, manifest, files: selected });
+    setImportConfirmOpen(true);
+  };
+
+  const closeFixtureImport = () => {
     setImportConfirmOpen(false);
+    setFixtureSelection(undefined);
+  };
+
+  /** 用测试目录的 JSON 和图片完整替换当前资信库。 */
+  const importTestData = async () => {
+    if (busy !== null || (web && !fixtureSelection)) return;
+    if (!web) closeFixtureImport();
     setBusy('import-test-data');
     try {
-      const result = await window.yibiao.credentialLibrary.importTestData();
+      let uploadedFolder: { manifest: string; files: Record<string, string> } | undefined;
+      if (web && fixtureSelection) {
+        const images = await credentialFixtureImages(fixtureSelection);
+        const upload = (file: File) => window.milobid.file.getPathForFile(file);
+        uploadedFolder = {
+          manifest: upload(fixtureSelection.manifest),
+          files: Object.fromEntries(Array.from(images, ([path, file]) => [path, upload(file)])),
+        };
+      }
+      const importFolder = window.milobid.credentialLibrary.importTestData;
+      const result = await (uploadedFolder ? importFolder(uploadedFolder) : importFolder());
       if (!result) return;
+      closeFixtureImport();
       setSnapshot(result.snapshot);
-      setProfile(result.snapshot.profile);
+      setProfile({ ...emptyCredentialProfile, ...result.snapshot.profile });
       setProfileStatus('');
       if (profileSaveToastIdRef.current !== null) {
         dismissToast(profileSaveToastIdRef.current);
@@ -244,14 +333,14 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
 
   /** 上传企业单例栏目图片。 */
   const addProfileImages = async (fieldKey: CredentialImageFieldKey, files: File[]) => {
-    const filePaths = files.map((file) => window.yibiao.file.getPathForFile(file)).filter(Boolean);
+    const filePaths = files.map((file) => window.milobid.file.getPathForFile(file)).filter(Boolean);
     if (!filePaths.length) {
       showToast('未能读取所选图片路径', 'error');
       return;
     }
     setBusy(`profile-image-${fieldKey}`);
     try {
-      const data = await window.yibiao.credentialLibrary.addProfileImages(fieldKey, filePaths);
+      const data = await window.milobid.credentialLibrary.addProfileImages(fieldKey, filePaths);
       setSnapshot(data);
       showToast(`已添加 ${filePaths.length} 张图片`, 'success');
     } catch (error) {
@@ -269,7 +358,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
         key={fieldKey}
         title={title}
         hint={hint}
-        images={images.map((image) => ({ id: image.imageId, name: image.originalName, url: image.assetUrl }))}
+        images={images.map((image) => ({ id: image.imageId, name: image.originalName, url: image.assetUrl, assetId: image.assetId }))}
         disabled={busy !== null}
         onFiles={(files) => void addProfileImages(fieldKey, files)}
         onRemove={(image) => setPendingDelete({ kind: 'image', id: image.id, label: image.name })}
@@ -279,13 +368,14 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
 
   /** 打开列表记录新增或编辑弹窗。 */
   const openEditor = (type: EditorType, record?: CredentialRecord) => {
-    const nextRecord = record || (type === 'certificate'
+    const emptyRecord = (type === 'certificate'
       ? createEmptyCertificate()
       : type === 'employee'
         ? createEmptyEmployee()
         : type === 'project'
           ? createEmptyProject()
           : createEmptyOtherMaterial());
+    const nextRecord = { ...emptyRecord, ...record } as CredentialRecord;
     const ownerId = type === 'certificate'
       ? (nextRecord as CredentialCertificate).certificateId
       : type === 'employee'
@@ -362,6 +452,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
         id: image.imageId,
         name: image.originalName,
         url: image.assetUrl,
+        assetId: image.assetId,
         customName: editor.imageNameDrafts[image.imageId] ?? image.customName,
       }));
     const drafts = editor.newImages
@@ -390,7 +481,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
     if (!editor) return;
     const newImages = editor.newImages.map((image) => ({
       fieldKey: image.fieldKey,
-      filePath: window.yibiao.file.getPathForFile(image.file),
+      filePath: window.milobid.file.getPathForFile(image.file),
       customName: image.customName,
     }));
     if (newImages.some((image) => !image.filePath)) {
@@ -410,13 +501,13 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
     try {
       let result: CredentialLibraryMutationResult;
       if (editor.type === 'certificate') {
-        result = await window.yibiao.credentialLibrary.saveCertificate(payload as CredentialRecordSavePayload<CredentialCertificate>);
+        result = await window.milobid.credentialLibrary.saveCertificate(payload as CredentialRecordSavePayload<CredentialCertificate>);
       } else if (editor.type === 'employee') {
-        result = await window.yibiao.credentialLibrary.saveEmployee(payload as CredentialRecordSavePayload<CredentialEmployee>);
+        result = await window.milobid.credentialLibrary.saveEmployee(payload as CredentialRecordSavePayload<CredentialEmployee>);
       } else if (editor.type === 'project') {
-        result = await window.yibiao.credentialLibrary.saveProject(payload as CredentialRecordSavePayload<CredentialProject>);
+        result = await window.milobid.credentialLibrary.saveProject(payload as CredentialRecordSavePayload<CredentialProject>);
       } else {
-        result = await window.yibiao.credentialLibrary.saveOtherMaterial(payload as CredentialRecordSavePayload<CredentialOtherMaterial>);
+        result = await window.milobid.credentialLibrary.saveOtherMaterial(payload as CredentialRecordSavePayload<CredentialOtherMaterial>);
       }
       setSnapshot(result.snapshot);
       if (result.fileDeleteFailures.length) {
@@ -438,11 +529,11 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
     setBusy(`delete-${pendingDelete.kind}`);
     try {
       let result: CredentialLibraryMutationResult;
-      if (pendingDelete.kind === 'image') result = await window.yibiao.credentialLibrary.deleteImage(pendingDelete.id);
-      else if (pendingDelete.kind === 'certificate') result = await window.yibiao.credentialLibrary.deleteCertificate(pendingDelete.id);
-      else if (pendingDelete.kind === 'employee') result = await window.yibiao.credentialLibrary.deleteEmployee(pendingDelete.id);
-      else if (pendingDelete.kind === 'project') result = await window.yibiao.credentialLibrary.deleteProject(pendingDelete.id);
-      else result = await window.yibiao.credentialLibrary.deleteOtherMaterial(pendingDelete.id);
+      if (pendingDelete.kind === 'image') result = await window.milobid.credentialLibrary.deleteImage(pendingDelete.id);
+      else if (pendingDelete.kind === 'certificate') result = await window.milobid.credentialLibrary.deleteCertificate(pendingDelete.id);
+      else if (pendingDelete.kind === 'employee') result = await window.milobid.credentialLibrary.deleteEmployee(pendingDelete.id);
+      else if (pendingDelete.kind === 'project') result = await window.milobid.credentialLibrary.deleteProject(pendingDelete.id);
+      else result = await window.milobid.credentialLibrary.deleteOtherMaterial(pendingDelete.id);
       setSnapshot(result.snapshot);
       setPendingDelete(null);
       if (result.fileDeleteFailures.length) {
@@ -457,31 +548,56 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
     }
   };
 
+  /**
+   * 基本信息完成度。
+   *
+   * 20 多个字段一屏放不下，用户不知道还差几项。
+   * 顶部显示「已填 X/Y」，填完一项就动一次，给正向反馈。
+   */
+  const basicFieldKeys: Array<keyof typeof profile> = [
+    'companyName', 'unifiedSocialCreditCode', 'legalRepresentative',
+    'registeredCapital', 'address', 'phone', 'email',
+    'industry', 'companyType', 'businessScope',
+  ];
+  const basicFieldCount = basicFieldKeys.length;
+  const basicFilledCount = basicFieldKeys.filter((key) => {
+    const value = profile[key];
+    return typeof value === 'string' && value.trim() !== '';
+  }).length;
+
   /** 渲染企业基本信息。 */
   const renderBasicPanel = () => (
     <section className="credential-section-card">
       <div className="credential-section-head">
-        <div><strong>企业基本信息</strong><small>当前资信库固定维护一家企业，所有字段均可留空。</small></div>
+        <div>
+          <strong>企业基本信息</strong>
+          <small>共 {basicFieldCount} 项，已填 {basicFilledCount} 项</small>
+        </div>
         <span className="credential-save-status" aria-live="polite">{profileStatus}</span>
       </div>
       <div className="credential-form-grid">
+        <div className="credential-field-group">工商登记信息</div>
         <FormField label="公司名称"><input value={profile.companyName} onChange={(event) => updateProfile('companyName', event.target.value)} onBlur={() => void saveProfile({ companyName: profile.companyName })} /></FormField>
         <FormField label="统一社会信用代码"><input value={profile.unifiedSocialCreditCode} onChange={(event) => updateProfile('unifiedSocialCreditCode', event.target.value)} onBlur={() => void saveProfile({ unifiedSocialCreditCode: profile.unifiedSocialCreditCode })} /></FormField>
+        <div className="credential-field-group">联系方式</div>
         <FormField label="电话"><input type="tel" value={profile.phone} onChange={(event) => updateProfile('phone', event.target.value)} onBlur={() => void saveProfile({ phone: profile.phone })} /></FormField>
         <FormField label="邮箱"><input type="email" value={profile.email} onChange={(event) => updateProfile('email', event.target.value)} onBlur={() => void saveProfile({ email: profile.email })} /></FormField>
         <FormField label="邮政编码"><input value={profile.postalCode} onChange={(event) => updateProfile('postalCode', event.target.value)} onBlur={() => void saveProfile({ postalCode: profile.postalCode })} /></FormField>
         <FormField label="传真"><input type="tel" value={profile.fax} onChange={(event) => updateProfile('fax', event.target.value)} onBlur={() => void saveProfile({ fax: profile.fax })} /></FormField>
         <FormField label="法定代表人"><input value={profile.legalRepresentative} onChange={(event) => updateProfile('legalRepresentative', event.target.value)} onBlur={() => void saveProfile({ legalRepresentative: profile.legalRepresentative })} /></FormField>
         <FormField label="法定代表人身份证号"><input value={profile.legalRepresentativeIdNumber} onChange={(event) => updateProfile('legalRepresentativeIdNumber', event.target.value)} onBlur={() => void saveProfile({ legalRepresentativeIdNumber: profile.legalRepresentativeIdNumber })} /></FormField>
+        <div className="credential-field-group">经营与资质</div>
         <FormField label="注册资本"><input value={profile.registeredCapital} placeholder="如：1000万元" onChange={(event) => updateProfile('registeredCapital', event.target.value)} onBlur={() => void saveProfile({ registeredCapital: profile.registeredCapital })} /></FormField>
         <FormField label="经营期限开始"><input type="date" value={profile.operatingPeriodStart} onChange={(event) => updateProfile('operatingPeriodStart', event.target.value)} onBlur={() => void saveProfile({ operatingPeriodStart: profile.operatingPeriodStart })} /></FormField>
         <FormField label="经营期限结束"><input type="date" value={profile.operatingPeriodEnd} onChange={(event) => updateProfile('operatingPeriodEnd', event.target.value)} onBlur={() => void saveProfile({ operatingPeriodEnd: profile.operatingPeriodEnd })} /></FormField>
         <FormField label="所在行业"><input value={profile.industry} onChange={(event) => updateProfile('industry', event.target.value)} onBlur={() => void saveProfile({ industry: profile.industry })} /></FormField>
         <FormField label="公司性质"><input value={profile.companyType} onChange={(event) => updateProfile('companyType', event.target.value)} onBlur={() => void saveProfile({ companyType: profile.companyType })} /></FormField>
+        <div className="credential-field-group">规模指标</div>
         <FormField label="参保人数"><input type="number" min="0" value={profile.insuredEmployeeCount} onChange={(event) => updateProfile('insuredEmployeeCount', event.target.value)} onBlur={() => void saveProfile({ insuredEmployeeCount: profile.insuredEmployeeCount })} /></FormField>
         <FormField label="上年度从业人员（人）"><input type="number" min="0" value={profile.lastYearEmployeeCount} onChange={(event) => updateProfile('lastYearEmployeeCount', event.target.value)} onBlur={() => void saveProfile({ lastYearEmployeeCount: profile.lastYearEmployeeCount })} /></FormField>
         <FormField label="上年度营业收入（万元）"><input placeholder="按万元填写，如：1200" value={profile.lastYearRevenue} onChange={(event) => updateProfile('lastYearRevenue', event.target.value)} onBlur={() => void saveProfile({ lastYearRevenue: profile.lastYearRevenue })} /></FormField>
         <FormField label="上年度资产总额（万元）"><input placeholder="按万元填写，如：800" value={profile.lastYearTotalAssets} onChange={(event) => updateProfile('lastYearTotalAssets', event.target.value)} onBlur={() => void saveProfile({ lastYearTotalAssets: profile.lastYearTotalAssets })} /></FormField>
+        <div className="credential-field-group">地址与经营范围</div>
         <FormField label="地址" wide><input value={profile.address} onChange={(event) => updateProfile('address', event.target.value)} onBlur={() => void saveProfile({ address: profile.address })} /></FormField>
         <FormField label="经营范围" wide><textarea rows={5} value={profile.businessScope} onChange={(event) => updateProfile('businessScope', event.target.value)} onBlur={() => void saveProfile({ businessScope: profile.businessScope })} /></FormField>
       </div>
@@ -662,8 +778,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
             <div className="credential-form-grid">
               <FormField label="名称"><input value={record.name || ''} onChange={(event) => updateEditorRecord('name', event.target.value)} /></FormField>
               <FormField label="编号"><input value={record.number || ''} onChange={(event) => updateEditorRecord('number', event.target.value)} /></FormField>
-              <FormField label="有效期方式"><select value={record.validityMode || ''} onChange={(event) => {
-                const validityMode = event.target.value;
+              <FormField label="有效期方式"><AppSelect aria-label="有效期方式" value={record.validityMode || ''} onValueChange={(validityMode) => {
                 setEditor((current) => current ? {
                   ...current,
                   record: {
@@ -672,7 +787,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
                     ...(validityMode === 'range' ? {} : { validFrom: '', validTo: '' }),
                   } as CredentialRecord,
                 } : current);
-              }}><option value="">未设置</option><option value="range">日期范围</option><option value="long-term">长期</option></select></FormField>
+              }}><option value="">未设置</option><option value="range">日期范围</option><option value="long-term">长期</option></AppSelect></FormField>
               {record.validityMode === 'range' ? <><FormField label="有效期开始"><input type="date" value={record.validFrom || ''} onChange={(event) => updateEditorRecord('validFrom', event.target.value)} /></FormField><FormField label="有效期结束"><input type="date" value={record.validTo || ''} onChange={(event) => updateEditorRecord('validTo', event.target.value)} /></FormField></> : null}
             </div>
           </section>
@@ -690,10 +805,9 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
               <FormField label="身份证号"><input value={record.idNumber || ''} onChange={(event) => updateEditorRecord('idNumber', event.target.value)} /></FormField>
               <FormField label="职务"><input value={record.position || ''} onChange={(event) => updateEditorRecord('position', event.target.value)} /></FormField>
               <FormField label="职称"><input value={record.professionalTitle || ''} onChange={(event) => updateEditorRecord('professionalTitle', event.target.value)} /></FormField>
-              <FormField label="性别"><select value={record.gender || ''} onChange={(event) => updateEditorRecord('gender', event.target.value)}><option value="">未选择</option><option value="男">男</option><option value="女">女</option></select></FormField>
+              <FormField label="性别"><AppSelect aria-label="性别" value={record.gender || ''} onValueChange={(val) => updateEditorRecord('gender', val)}><option value="">未选择</option><option value="男">男</option><option value="女">女</option></AppSelect></FormField>
               <FormField label="联系电话"><input type="tel" value={record.phone || ''} onChange={(event) => updateEditorRecord('phone', event.target.value)} /></FormField>
-              <FormField label="身份证有效期方式"><select value={record.idValidityMode || ''} onChange={(event) => {
-                const idValidityMode = event.target.value;
+              <FormField label="身份证有效期方式"><AppSelect aria-label="身份证有效期方式" value={record.idValidityMode || ''} onValueChange={(idValidityMode) => {
                 setEditor((current) => current ? {
                   ...current,
                   record: {
@@ -702,7 +816,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
                     ...(idValidityMode === 'range' ? {} : { idValidFrom: '', idValidTo: '' }),
                   } as CredentialRecord,
                 } : current);
-              }}><option value="">未设置</option><option value="range">日期范围</option><option value="long-term">长期</option></select></FormField>
+              }}><option value="">未设置</option><option value="range">日期范围</option><option value="long-term">长期</option></AppSelect></FormField>
               {record.idValidityMode === 'range' ? <><FormField label="身份证有效期开始"><input type="date" value={record.idValidFrom || ''} onChange={(event) => updateEditorRecord('idValidFrom', event.target.value)} /></FormField><FormField label="身份证有效期结束"><input type="date" value={record.idValidTo || ''} onChange={(event) => updateEditorRecord('idValidTo', event.target.value)} /></FormField></> : null}
               <FormField label="学历"><input value={record.education || ''} onChange={(event) => updateEditorRecord('education', event.target.value)} /></FormField>
               <FormField label="学校"><input value={record.school || ''} onChange={(event) => updateEditorRecord('school', event.target.value)} /></FormField>
@@ -724,7 +838,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
               <FormField label="项目名称"><input value={record.projectName || ''} onChange={(event) => updateEditorRecord('projectName', event.target.value)} /></FormField>
               <FormField label="项目编号"><input value={record.projectNumber || ''} onChange={(event) => updateEditorRecord('projectNumber', event.target.value)} /></FormField>
               <FormField label="客户名称"><input value={record.customerName || ''} onChange={(event) => updateEditorRecord('customerName', event.target.value)} /></FormField>
-              <FormField label="项目类型"><select value={record.projectType || ''} onChange={(event) => updateEditorRecord('projectType', event.target.value)}><option value="">未选择</option><option value="service">服务</option><option value="goods">货物</option><option value="construction">工程</option></select></FormField>
+              <FormField label="项目类型"><AppSelect aria-label="项目类型" value={record.projectType || ''} onValueChange={(val) => updateEditorRecord('projectType', val)}><option value="">未选择</option><option value="service">服务</option><option value="goods">货物</option><option value="construction">工程</option></AppSelect></FormField>
               <FormField label="项目负责人"><input value={record.projectManager || ''} onChange={(event) => updateEditorRecord('projectManager', event.target.value)} /></FormField>
               <FormField label="合同金额"><input value={record.contractAmount || ''} placeholder="如：128.6万元" onChange={(event) => updateEditorRecord('contractAmount', event.target.value)} /></FormField>
               <FormField label="开始日期"><input type="date" value={record.startDate || ''} onChange={(event) => updateEditorRecord('startDate', event.target.value)} /></FormField>
@@ -764,7 +878,7 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
             <p>集中维护一家企业的资信数据和原始图片，所有资料均可按需选择录入。</p>
           </div>
           <div className="credential-library-summary">
-            {developerMode ? <button type="button" className="secondary-action" onClick={() => setImportConfirmOpen(true)} disabled={busy !== null}>{busy === 'import-test-data' ? '导入中...' : '导入测试数据'}</button> : null}
+            {developerMode ? <button type="button" className="secondary-action" onClick={() => web ? fixtureInput.current?.click() : setImportConfirmOpen(true)} disabled={loading || busy !== null}>{busy === 'import-test-data' ? '导入中...' : '导入测试数据'}</button> : null}
             <span>{profile.companyName || '未填写公司名称'}</span>
             <small>{snapshot?.employees.length || 0} 名员工 · {snapshot?.projects.length || 0} 项业绩 · {snapshot?.images.length || 0} 张图片</small>
           </div>
@@ -789,14 +903,29 @@ function CredentialLibraryPage({ developerMode }: { developerMode: boolean }) {
         </div>
       </section>
 
+      {web && developerMode && (
+        <input
+          type="file"
+          ref={(input) => {
+            fixtureInput.current = input;
+            if (input) input.webkitdirectory = true;
+          }}
+          hidden
+          aria-label="选择资信库测试数据文件夹"
+          onChange={(event) => {
+            selectFixtureFolder(event.currentTarget.files);
+            event.currentTarget.value = '';
+          }}
+        />
+      )}
       <AppDialog
         open={importConfirmOpen}
-        onOpenChange={(open) => busy === null && setImportConfirmOpen(open)}
+        onOpenChange={(open) => { if (!open && busy === null) closeFixtureImport(); }}
         kicker="开发者工具"
         title="完整替换当前资信库？"
-        description="继续后请选择包含 credential-library.json 的测试数据文件夹。当前资信文本、记录和工作区原图将被完整替换。"
+        description={web ? `将使用「${fixtureSelection?.name || ''}」中的测试数据完整替换当前资信文本、记录和工作区原图。` : '继续后请选择包含 credential-library.json 的测试数据文件夹。当前资信文本、记录和工作区原图将被完整替换。'}
         preventClose={busy !== null}
-        actions={<><button type="button" className="secondary-action" onClick={() => setImportConfirmOpen(false)} disabled={busy !== null}>取消</button><button type="button" className="danger-action" onClick={() => void importTestData()} disabled={busy !== null}>选择文件夹并导入</button></>}
+        actions={<><button type="button" className="secondary-action" onClick={closeFixtureImport} disabled={busy !== null}>取消</button><button type="button" className="danger-action" onClick={() => void importTestData()} disabled={busy !== null}>{busy === 'import-test-data' ? '正在导入…' : web ? '确认替换' : '选择文件夹并导入'}</button></>}
       />
 
       <AppDialog

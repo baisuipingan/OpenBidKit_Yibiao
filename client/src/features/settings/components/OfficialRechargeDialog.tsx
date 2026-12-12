@@ -32,7 +32,7 @@ export default function OfficialRechargeDialog({ onClose, onViewOrders, initialO
   useEffect(() => {
     if (initialOrder && attempt === 0) return;
     let disposed = false;
-    void window.yibiao.officialAccount.getRechargeOptions().then((items) => {
+    void window.milobid.officialAccount.getRechargeOptions().then((items) => {
       if (disposed) return;
       setOptions(items);
       setSelectedId(items[0]?.id || '');
@@ -48,13 +48,31 @@ export default function OfficialRechargeDialog({ onClose, onViewOrders, initialO
   useEffect(() => {
     if (!order) return;
     let lastStatus = order.status;
-    return window.yibiao.officialAccount.onRechargeOrderChanged((next) => {
+    return window.milobid.officialAccount.onRechargeOrderChanged((next) => {
       if (next.orderNo !== order.orderNo) return;
       setOrder(next);
       if (next.status === 'PAID' && lastStatus !== 'PAID') showToast('充值成功', 'success');
       lastStatus = next.status;
     });
   }, [order?.orderNo, showToast]);
+
+  const waitingOrderNo = order?.status === 'WAITING' ? order.orderNo : null;
+  useEffect(() => {
+    if (window.milobid.platform !== 'web' || !waitingOrderNo) return;
+    let disposed = false;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const latest = await window.milobid.officialAccount.getRechargeOrder(waitingOrderNo);
+        if (disposed || latest.status !== 'WAITING') return;
+      } catch {
+        if (disposed) return;
+      }
+      timer = window.setTimeout(poll, 5000);
+    };
+    timer = window.setTimeout(poll, 5000);
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [waitingOrderNo]);
 
   // 显式点击才创建一份订单；同步锁阻止连续点击重复下单。
   const createOrder = async () => {
@@ -63,7 +81,7 @@ export default function OfficialRechargeDialog({ onClose, onViewOrders, initialO
     setSubmitting(true);
     setCreationFailed(false);
     try {
-      const created = await window.yibiao.officialAccount.createRechargeOrder({ productId: selected.id });
+      const created = await window.milobid.officialAccount.createRechargeOrder({ productId: selected.id });
       if (!mounted.current) return;
       setOrder(created);
       setQrCode(created.qrCode);
@@ -82,7 +100,7 @@ export default function OfficialRechargeDialog({ onClose, onViewOrders, initialO
     if (!order || checkingPayment) return;
     setCheckingPayment(true);
     try {
-      const latest = await window.yibiao.officialAccount.getRechargeOrder(order.orderNo);
+      const latest = await window.milobid.officialAccount.getRechargeOrder(order.orderNo);
       if (mounted.current && latest.status === 'WAITING') showToast('暂未查询到付款结果，请稍后再试', 'info');
     } catch (error) {
       if (mounted.current) showToast(error instanceof Error ? error.message : '查询订单状态失败', 'error');
@@ -104,7 +122,7 @@ export default function OfficialRechargeDialog({ onClose, onViewOrders, initialO
     <AppDialog
       open
       onOpenChange={(open) => { if (!open) onClose(); }}
-      kicker="标书工作台官方API"
+      kicker="milobid 官方 API"
       title={isSuccess ? '充值成功' : '充值'}
       description={isSuccess ? 'e点已入账，开始下一份精彩。' : order?.status === 'CLOSED' ? '可重新选择充值套餐。' : undefined}
       cardClassName={`donation-dialog-card official-recharge-dialog${isSuccess ? ' is-success' : ''}`}

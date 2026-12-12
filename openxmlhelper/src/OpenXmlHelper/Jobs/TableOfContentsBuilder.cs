@@ -3,10 +3,10 @@ using System.Text;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>目录的一个条目：指向标题书签、目录级别（1 起）、条目文字，以及标题是否排在目录之后。</summary>
 sealed record TocEntry(string Bookmark, int Level, string Text, bool AfterToc);
@@ -25,8 +25,10 @@ sealed record TocStyleSpec(string Font, int HalfPoints, Wp.SpacingBetweenLines S
 static class TableOfContentsBuilder
 {
     /// <summary>Main 写在目录生成小节正文中的标记段落。</summary>
-    public const string Marker = "YIBIAOTOC";
-    public const string Tag = "yibiao:toc";
+    public const string Marker = "MILOBIDTOC";
+    public const string LegacyMarker = "YIBIAOTOC";
+    public const string Tag = "milobid:toc";
+    public const string LegacyTag = "yibiao:toc";
     public const string TitleStyleId = "TOCHeading";
 
     // 页码回填只会变窄，不会新增换行；四位足够覆盖常见篇幅。
@@ -35,13 +37,22 @@ static class TableOfContentsBuilder
     // 避开格式自检书签（从 0 起）和商务模版书签（+1,000,000 偏移）。
     const int FirstBookmarkId = 2_000_000;
 
-    public static bool IsToc(Wp.SdtBlock sdt) =>
-        sdt.SdtProperties?.GetFirstChild<Wp.Tag>()?.Val?.Value == Tag;
+    public static bool IsToc(Wp.SdtBlock sdt)
+    {
+        var val = sdt.SdtProperties?.GetFirstChild<Wp.Tag>()?.Val?.Value;
+        return val == Tag || val == LegacyTag;
+    }
 
     /// <summary>把正文中的目录标记段落换成目录库内容控件，内容先放一个空段落；没有标记时返回 null。</summary>
     public static Wp.SdtBlock? ReplaceMarker(Wp.Body body)
     {
-        var markers = body.Elements<Wp.Paragraph>().Where(paragraph => paragraph.InnerText.Trim() == Marker).ToList();
+        var markers = body.Elements<Wp.Paragraph>()
+            .Where(paragraph =>
+            {
+                var trimmed = paragraph.InnerText.Trim();
+                return trimmed == Marker || trimmed == LegacyMarker;
+            })
+            .ToList();
         if (markers.Count == 0) return null;
         if (markers.Count > 1) throw new InvalidOperationException("整本导出只能生成一个目录");
         // sdtPr 子元素按 schema 顺序构造：alias、tag、id、docPartObj。

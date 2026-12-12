@@ -21,42 +21,52 @@ function formatPercent(value: number) {
 
 function DeveloperTokenStatsWindow() {
   const [stats, setStats] = useState<DeveloperTextTokenStats>(emptyStats);
+  const [errorMessage, setErrorMessage] = useState('');
+  const isWeb = window.milobid?.platform === 'web';
 
   useEffect(() => {
     document.documentElement.classList.add('token-stats-transparent-root');
     document.body.classList.add('token-stats-transparent-root');
 
     let mounted = true;
-    void window.yibiao?.developerTokenStats.get()
-      .then((nextStats) => {
-        if (mounted && nextStats) {
-          setStats(nextStats);
-        }
-      })
-      .catch((error) => {
-        if (mounted) {
-          console.warn(error instanceof Error ? error.message : '读取 Token 统计失败');
-        }
-      });
+    const fetchStats = () => {
+      void window.milobid?.developerTokenStats.get()
+        .then((nextStats) => {
+          if (mounted && nextStats) {
+            setStats(nextStats);
+            setErrorMessage('');
+          }
+        })
+        .catch((error) => {
+          if (mounted) {
+            setStats(emptyStats);
+            setErrorMessage(error instanceof Error ? error.message : '读取 Token 统计失败');
+          }
+        });
+    };
+    fetchStats();
+    const poll = isWeb ? window.setInterval(fetchStats, 4000) : undefined;
 
-    const unsubscribe = window.yibiao?.developerTokenStats.onChanged((nextStats) => {
+    const unsubscribe = isWeb ? undefined : window.milobid?.developerTokenStats.onChanged((nextStats) => {
       setStats(nextStats);
-    }) ?? (() => undefined);
+    });
 
     return () => {
       mounted = false;
-      unsubscribe();
+      window.clearInterval(poll);
+      unsubscribe?.();
       document.documentElement.classList.remove('token-stats-transparent-root');
       document.body.classList.remove('token-stats-transparent-root');
     };
-  }, []);
+  }, [isWeb]);
 
   const resetStats = async () => {
     try {
-      const nextStats = await window.yibiao?.developerTokenStats.reset();
+      const nextStats = await window.milobid?.developerTokenStats.reset();
       setStats(nextStats || emptyStats);
+      setErrorMessage('');
     } catch (error) {
-      console.warn(error instanceof Error ? error.message : '重置 Token 统计失败');
+      setErrorMessage(error instanceof Error ? error.message : '重置 Token 统计失败');
     }
   };
 
@@ -74,15 +84,16 @@ function DeveloperTokenStatsWindow() {
       <section className="token-stats-shell">
         <header className="token-stats-header">
           <div>
-            <span>Developer Overlay</span>
+            <span>{isWeb ? '本次服务运行' : 'Developer Overlay'}</span>
             <h1>Token 统计</h1>
           </div>
           <div className="token-stats-actions">
-            <button type="button" onClick={resetStats}>重置</button>
+            <button type="button" onClick={resetStats} disabled={Boolean(errorMessage)}>重置</button>
             <button type="button" aria-label="关闭 Token 统计小窗" onClick={() => window.close()}>×</button>
           </div>
         </header>
 
+        {errorMessage && <p role="status">{errorMessage}</p>}
         <div className="token-stats-grid">
           {statItems.map((item) => (
             <div className={`token-stats-card is-${item.tone}`} key={item.label}>

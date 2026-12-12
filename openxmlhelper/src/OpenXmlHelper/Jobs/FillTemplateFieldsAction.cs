@@ -6,7 +6,7 @@ using DocumentFormat.OpenXml.Validation;
 using DW = DocumentFormat.OpenXml.Drawing.Wordprocessing;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>以空白底稿为基准，把字段值写入对应内容控件，生成已填写的投标模版。</summary>
 static class FillTemplateFieldsAction
@@ -44,9 +44,9 @@ static class FillTemplateFieldsAction
                 // 文本框兼容显示（mc:Fallback）只有纯文字占位，不含内容控件。
                 var controls = (wordDocument.Body?.Descendants<Wp.SdtElement>() ?? [])
                     .Where(item => !item.Ancestors<AlternateContentFallback>().Any())
-                    .Select(item => (Control: item, Tag: item.GetFirstChild<Wp.SdtProperties>()?.GetFirstChild<Wp.Tag>()?.Val?.Value ?? ""))
-                    .Where(item => item.Tag.StartsWith(TemplateFieldSdtWriter.TagPrefix, StringComparison.Ordinal))
-                    .GroupBy(item => item.Tag[TemplateFieldSdtWriter.TagPrefix.Length..], StringComparer.Ordinal)
+                    .Select(item => (Control: item, FieldId: TemplateFieldSdtWriter.ExtractFieldId(item.GetFirstChild<Wp.SdtProperties>()?.GetFirstChild<Wp.Tag>()?.Val?.Value)))
+                    .Where(item => item.FieldId is not null)
+                    .GroupBy(item => item.FieldId!, StringComparer.Ordinal)
                     .ToDictionary(group => group.Key, group => group.Select(item => item.Control).ToList(), StringComparer.Ordinal);
 
                 var mainPart = document.MainDocumentPart!;
@@ -71,7 +71,7 @@ static class FillTemplateFieldsAction
                 {
                     writtenElements.AddRange(RuleTableWriter.Fill(wordDocument.Body!, controls, table));
                 }
-                ListRowRemover.Remove(controls, request.RemoveRowFieldIds ?? []);
+                ListRowRemover.Remove(wordDocument.Body!, request.RemoveRowFieldIds ?? []);
                 // 未使用的条目只标为待删，块数不变，章节块号仍与字段清单一致；并入章节和截章时删除。
                 TemplateRepeats.MarkIdle(wordDocument.Body!, request.RemoveRowFieldIds ?? []);
 

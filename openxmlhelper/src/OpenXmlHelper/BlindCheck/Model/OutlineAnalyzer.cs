@@ -1,8 +1,8 @@
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Model;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Model;
 
 sealed record TocEntry(int Level, string Text, string Normalized);
 

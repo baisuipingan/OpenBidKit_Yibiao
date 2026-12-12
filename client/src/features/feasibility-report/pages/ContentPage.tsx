@@ -1,3 +1,4 @@
+import { loadWorkspaceRuntime } from '../../../shared/bridge/web';
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { MarkdownEditor, MarkdownFullscreenViewer, MarkdownRenderer, ProgressBar, useToast } from '../../../shared/ui';
 import type { OutlineData, OutlineItem } from '../../../shared/types';
@@ -16,6 +17,7 @@ interface ContentPageProps {
   reviewing: boolean;
   locked: boolean;
   hasKeyParameters: boolean;
+  onTaskUpdate?: (task: FeasibilityBackgroundTaskState, outlineData?: OutlineData) => void;
   onSave: (item: OutlineItem, content: string) => Promise<void>;
 }
 
@@ -92,6 +94,7 @@ function ContentPage({
   reviewing,
   locked,
   hasKeyParameters,
+  onTaskUpdate,
   onSave,
 }: ContentPageProps) {
   const { showToast } = useToast();
@@ -101,6 +104,8 @@ function ContentPage({
   const [preview, setPreview] = useState(true);
   const [statsCollapsed, setStatsCollapsed] = useState(false);
   const [pausePending, setPausePending] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const web = window.milobid?.platform === "web";
   const [exportFormat, setExportFormat] = useState<ExportFormatConfig>(DEFAULT_EXPORT_FORMAT);
   const leaves = useMemo(() => collectFeasibilityLeaves(outlineData?.outline || []), [outlineData]);
   const selectedItem = useMemo(() => {
@@ -127,6 +132,7 @@ function ContentPage({
   const progressLogs = task?.logs || [];
   const latestLog = progressLogs[progressLogs.length - 1] || '';
   const failed = task?.status === 'error';
+  const retryReview = web && failed && inReviewPhase;
   const selectedIsLeaf = Boolean(selectedItem && !selectedItem.children?.length);
   const progress = running
     ? Math.max(5, Math.min(99, Number(task?.progress || 0) || 5))
@@ -151,7 +157,7 @@ function ContentPage({
     ? '正在暂停中...'
     : running
       ? '暂停'
-      : paused
+      : paused || retryReview
         ? '继续'
         : generatedCount === leaves.length && leaves.length
           ? '重新生成正文'
@@ -165,12 +171,11 @@ function ContentPage({
   );
 
   useEffect(() => {
-    const validIds = new Set(leaves.map((item) => item.id));
-    setSelectedItemId((prev) => (prev && validIds.has(prev) ? prev : leaves[0]?.id || ''));
-  }, [leaves]);
+    if (!selectedItemId && leaves[0]) setSelectedItemId(leaves[0].id);
+  }, [leaves, selectedItemId]);
 
   useEffect(() => {
-    window.yibiao?.config.load()
+    loadWorkspaceRuntime()
       .then((config) => {
         if (config?.export_format) setExportFormat(config.export_format);
       })
@@ -190,7 +195,9 @@ function ContentPage({
 
   const startContentGeneration = async (payload: { onlyMissing?: boolean; resume?: boolean }) => {
     try {
-      await window.yibiao!.tasks.startFeasibilityContent(payload);
+      setStarting(true);
+      const result = await window.milobid!.tasks.startFeasibilityContent(payload) as { task?: FeasibilityBackgroundTaskState; outlineData?: OutlineData } | undefined;
+      if (result?.task) onTaskUpdate?.(result.task, result.outlineData);
       showToast(payload.resume
         ? '已继续正文生成任务'
         : payload.onlyMissing
@@ -200,13 +207,16 @@ function ContentPage({
             : '正文生成任务已在后台启动', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '启动正文生成失败', 'error');
+    } finally {
+      setStarting(false);
     }
   };
 
   const pauseContentGeneration = async () => {
     setPausePending(true);
     try {
-      await window.yibiao!.tasks.pauseFeasibilityContent();
+      const result = await window.milobid!.tasks.pauseFeasibilityContent() as { task?: FeasibilityBackgroundTaskState } | undefined;
+      if (result?.task) onTaskUpdate?.(result.task);
       showToast('正在暂停正文生成，当前 AI 请求完成后会停止调度新任务', 'info');
     } catch (error) {
       setPausePending(false);
@@ -219,7 +229,7 @@ function ContentPage({
       void pauseContentGeneration();
       return;
     }
-    if (paused) {
+    if (paused || retryReview) {
       void startContentGeneration({ resume: true, onlyMissing: true });
       return;
     }
@@ -282,7 +292,7 @@ function ContentPage({
         <div>
           <span className="section-kicker">STEP 06</span>
           <strong>正文生成</strong>
-          <p>按叶子章节增量生成正文，完成后自动自然化审校。选址、工艺、环保、进度类章节会插入插图指引框。</p>
+          <p>按叶子章节生成正文并自动审校。选址、工艺、环保、进度等章节会插入可编辑的插图指引。</p>
         </div>
         <div className="content-generation-stats" aria-label="正文生成统计">
           <span><strong>{leaves.length}</strong> 个章节</span>
@@ -294,7 +304,7 @@ function ContentPage({
             type="button"
             className="primary-action"
             onClick={handleGenerationButtonClick}
-            disabled={pausing || !leaves.length || !hasKeyParameters}
+            disabled={starting || pausing || !leaves.length || !hasKeyParameters}
           >
             {generationButtonLabel}
           </button>

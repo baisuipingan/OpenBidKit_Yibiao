@@ -8,7 +8,7 @@
  * 那条链路走的是共享几何 + C# 排版，不吃这里的变量。
  */
 
-import { resolveChromeLayoutWithText } from '../../../electron/shared/chrome/index.mjs';
+import { resolveChromeLayoutWithText } from '../../../shared/chrome/index.mjs';
 import type { ExportFormatConfig, HeadingStyleConfig, ListStyle, OrderedListStyle } from '../types/exportFormat';
 import { SIZE_TO_PT, FONT_TO_CSS, ALIGNMENT_TO_CSS } from '../types/exportFormat';
 

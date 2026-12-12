@@ -1,7 +1,11 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useEffect, useState } from 'react';
-import { EmptyState, useToast } from '../../../shared/ui';
+import { ReaderIcon } from '@radix-ui/react-icons';
+import { useEffect, useState, type ReactNode } from 'react';
+import { AppDialog, AppSelect, EmptyState, useToast } from '../../../shared/ui';
 import type { AvailablePlugin } from '../../../shared/types/ipc';
+import type { WebPetChange, WebPetSettings } from '../../../shared/bridge/web';
+import { useCanManageWorkspace } from '../../../shared/bridge/webSession';
+import { changeWebPet, openWebPet, refreshWebPet, useWebPetState } from '../webPetState';
 
 const downloadCountFormatter = new Intl.NumberFormat('zh-CN');
 
@@ -12,7 +16,167 @@ function formatPluginOperationError(action: string, error: unknown) {
   return `${action}失败：${message}`;
 }
 
-function PluginsPage() {
+type PluginCardInfo = Pick<AvailablePlugin, 'name' | 'description' | 'author' | 'version' | 'tags' | 'iconUrl'>;
+
+function PluginCard({ plugin, status, icon, children }: { plugin: PluginCardInfo; status: ReactNode; icon?: ReactNode; children: ReactNode }) {
+  const [failedIconUrl, setFailedIconUrl] = useState('');
+
+  return (
+    <article className="plugin-card">
+      <div className="plugin-card-head">
+        {icon ?? (plugin.iconUrl && plugin.iconUrl !== failedIconUrl ? (
+          <img className="plugin-card-icon" src={plugin.iconUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
+            onError={(event) => setFailedIconUrl(event.currentTarget.getAttribute('src') ?? '')} />
+        ) : (
+          <span className="plugin-card-icon is-placeholder" aria-hidden="true">📦</span>
+        ))}
+        <div className="plugin-card-title">
+          <strong>{plugin.name}</strong>
+          <small>{plugin.author || '未知作者'}{plugin.version && ` · v${plugin.version}`}</small>
+          {plugin.tags.length > 0 && (
+            <div className="plugin-card-tags">
+              {plugin.tags.slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <p className="plugin-card-description">{plugin.description || '暂无插件描述。'}</p>
+      <div className="plugin-card-footer">
+        <div className="plugin-card-status">{status}</div>
+        <div className="plugin-card-actions">{children}</div>
+      </div>
+    </article>
+  );
+}
+
+const webPetCard: PluginCardInfo = {
+  name: '工作台助手',
+  description: '在浮动面板查看当前项目的任务进度，并打开投标或可研工作台。',
+  author: 'milobid',
+  version: '',
+  tags: [],
+  iconUrl: '',
+};
+
+function WebPetCard() {
+  const canManageWorkspace = useCanManageWorkspace();
+  const pet = useWebPetState();
+  const { showToast } = useToast();
+  const [dialog, setDialog] = useState<'configure' | 'uninstall' | null>(null);
+  const [placement, setPlacement] = useState<WebPetSettings['placement']>('right');
+  const [busy, setBusy] = useState(false);
+
+  async function apply(change: WebPetChange) {
+    if (!canManageWorkspace || busy) return;
+    setBusy(true);
+    try {
+      await changeWebPet(change);
+      setDialog(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '无法保存工作台助手设置', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const status = pet.error ? '读取失败' : !pet.ready ? '正在读取' : pet.enabled ? '已启用' : pet.installed ? '已停用' : '未安装';
+  return (
+    <>
+      <PluginCard plugin={webPetCard} icon={<span className="plugin-card-icon is-placeholder" aria-hidden="true"><ReaderIcon width={24} height={24} /></span>} status={
+        <span className={`plugin-status-pill${pet.enabled ? ' is-enabled' : ''}`}>{status}</span>
+      }>
+        {pet.error ? (
+          <button type="button" className="secondary-action" onClick={() => void refreshWebPet()}>重试</button>
+        ) : pet.ready && !canManageWorkspace ? (
+          pet.enabled && <button type="button" className="primary-action" onClick={openWebPet}>打开助手</button>
+        ) : pet.ready && (
+          pet.installed ? (
+            <>
+              {pet.enabled && <button type="button" className="primary-action" onClick={openWebPet}>打开助手</button>}
+              <button type="button" className={pet.enabled ? 'secondary-action' : 'primary-action'} disabled={busy}
+                onClick={() => void apply({ action: pet.enabled ? 'disable' : 'enable' })}
+              >{pet.enabled ? '停用' : '启用'}</button>
+              <button type="button" className="secondary-action" disabled={busy} onClick={() => {
+                setPlacement(pet.placement);
+                setDialog('configure');
+              }}>配置</button>
+              <button type="button" className="danger-action" disabled={busy} onClick={() => setDialog('uninstall')}>卸载</button>
+            </>
+          ) : (
+            <button type="button" className="primary-action" disabled={busy} onClick={() => void apply({ action: 'install' })}>
+              {busy ? '正在安装' : '安装'}
+            </button>
+          )
+        )}
+      </PluginCard>
+      <AppDialog
+        open={canManageWorkspace && dialog === 'configure'}
+        title="工作台助手设置"
+        onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
+        preventClose={busy}
+        actions={
+          <>
+            <button type="button" className="secondary-action" disabled={busy} onClick={() => setDialog(null)}>取消</button>
+            <button type="button" className="primary-action" disabled={busy} onClick={() => void apply({ action: 'configure', placement })}>保存</button>
+          </>
+        }
+      >
+        <label className="mb-form-field">
+          <span>停靠位置</span>
+          <AppSelect
+            value={placement}
+            onValueChange={(val) => setPlacement(val === 'left' ? 'left' : 'right')}
+            disabled={busy}
+            aria-label="停靠位置"
+            options={[
+              { value: 'left', label: '左侧' },
+              { value: 'right', label: '右侧' },
+            ]}
+          />
+        </label>
+      </AppDialog>
+      <AppDialog
+        open={canManageWorkspace && dialog === 'uninstall'}
+        title="卸载工作台助手"
+        description="卸载后将移除浮动面板和助手设置。"
+        onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
+        preventClose={busy}
+        actions={
+          <>
+            <button type="button" className="secondary-action" disabled={busy} onClick={() => setDialog(null)}>取消</button>
+            <button type="button" className="danger-action" disabled={busy} onClick={() => void apply({ action: 'uninstall' })}>确认卸载</button>
+          </>
+        }
+      />
+    </>
+  );
+}
+
+function WebPluginsPage({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
+  return (
+    <div className="plugins-page">
+      <section className="plugins-panel" aria-label="内置插件">
+        <div className="plugins-head">
+          <div className="plugins-head-copy">
+            <h2>内置插件</h2>
+          </div>
+          <div className="plugins-head-actions">
+            <button type="button" className="primary-action" onClick={onOpenWorkbench}>打开投标工作台</button>
+          </div>
+        </div>
+
+        <div className="plugins-list">
+          <div className="plugins-grid" aria-label="网页插件">
+            <WebPetCard />
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function DesktopPluginsPage() {
   const [plugins, setPlugins] = useState<AvailablePlugin[]>([]);
   const [loading, setLoading] = useState(false);
   const [operatingPluginId, setOperatingPluginId] = useState<string | null>(null);
@@ -32,18 +196,18 @@ function PluginsPage() {
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('yibiao:plugins-changed', loadPlugins);
+    window.addEventListener('milobid:plugins-changed', loadPlugins);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('yibiao:plugins-changed', loadPlugins);
+      window.removeEventListener('milobid:plugins-changed', loadPlugins);
     };
   }, []);
 
   const loadPlugins = async () => {
     try {
       setLoading(true);
-      const availablePlugins = await window.yibiao?.plugins?.getAvailablePlugins();
+      const availablePlugins = await window.milobid?.plugins?.getAvailablePlugins();
       setPlugins(availablePlugins || []);
     } catch (error) {
       showToast(error instanceof Error ? error.message : '加载插件列表失败', 'error');
@@ -56,7 +220,7 @@ function PluginsPage() {
     setOperatingPluginId(pluginId);
     try {
       showToast('正在安装插件...', 'info');
-      await window.yibiao?.plugins?.install(pluginId);
+      await window.milobid?.plugins?.install(pluginId);
       showToast('插件安装成功', 'success');
       await loadPlugins();
     } catch (error) {
@@ -70,7 +234,7 @@ function PluginsPage() {
   const handleUninstall = async (pluginId: string) => {
     setOperatingPluginId(pluginId);
     try {
-      await window.yibiao?.plugins?.uninstall(pluginId);
+      await window.milobid?.plugins?.uninstall(pluginId);
       showToast('插件已卸载', 'success');
       await loadPlugins();
     } catch (error) {
@@ -84,7 +248,7 @@ function PluginsPage() {
   const handleEnable = async (pluginId: string) => {
     setOperatingPluginId(pluginId);
     try {
-      await window.yibiao?.plugins?.enable(pluginId);
+      await window.milobid?.plugins?.enable(pluginId);
       showToast('插件已启用', 'success');
       await loadPlugins();
     } catch (error) {
@@ -97,7 +261,7 @@ function PluginsPage() {
   const handleDisable = async (pluginId: string) => {
     setOperatingPluginId(pluginId);
     try {
-      await window.yibiao?.plugins?.disable(pluginId);
+      await window.milobid?.plugins?.disable(pluginId);
       showToast('插件已禁用', 'success');
       await loadPlugins();
     } catch (error) {
@@ -112,7 +276,7 @@ function PluginsPage() {
     const toastId = showToast('正在更新插件...', 'info', { persistent: true });
 
     try {
-      await window.yibiao?.plugins?.update(pluginId);
+      await window.milobid?.plugins?.update(pluginId);
       dismissToast(toastId);
       showToast('插件更新成功', 'success');
       await loadPlugins();
@@ -127,7 +291,7 @@ function PluginsPage() {
 
   const handleOpenConfig = async (pluginId: string) => {
     try {
-      await window.yibiao?.plugins?.openConfig(pluginId);
+      await window.milobid?.plugins?.openConfig(pluginId);
     } catch (error) {
       showToast(error instanceof Error ? error.message : '打开配置失败', 'error');
     }
@@ -135,7 +299,7 @@ function PluginsPage() {
 
   const clearUpdateFailedState = async (pluginId: string) => {
     try {
-      await window.yibiao?.plugins?.clearUpdateFailedState(pluginId);
+      await window.milobid?.plugins?.clearUpdateFailedState(pluginId);
       await loadPlugins();
     } catch (error) {
       showToast(error instanceof Error ? error.message : '清除失败', 'error');
@@ -146,7 +310,7 @@ function PluginsPage() {
   const handleOfflineInstall = async () => {
     setLoading(true);
     try {
-      const result = await window.yibiao?.plugins?.installOffline();
+      const result = await window.milobid?.plugins?.installOffline();
       if (!result || result.canceled) return;
 
       await loadPlugins();
@@ -165,7 +329,7 @@ function PluginsPage() {
   const handleRefresh = async () => {
     setLoading(true);
     try {
-      await window.yibiao?.plugins?.refreshMarket();
+      await window.milobid?.plugins?.refreshMarket();
       await loadPlugins();
       showToast('插件市场已刷新', 'success');
     } catch (error) {
@@ -211,110 +375,83 @@ function PluginsPage() {
               {plugins.map((plugin) => {
                 const busy = operatingPluginId === plugin.id;
                 return (
-                  <article className="plugin-card" key={plugin.id}>
-                    <div className="plugin-card-head">
-                      {plugin.iconUrl ? (
-                        <img className="plugin-card-icon" src={plugin.iconUrl} alt="" />
-                      ) : (
-                        <span className="plugin-card-icon is-placeholder" aria-hidden="true">📦</span>
-                      )}
-                      <div className="plugin-card-title">
-                        <strong>{plugin.name}</strong>
-                        <small>{plugin.author || '未知作者'} · v{plugin.version}</small>
-                        {plugin.tags.length > 0 ? (
-                          <div className="plugin-card-tags">
-                            {plugin.tags.slice(0, 3).map((tag) => (
-                              <span key={tag}>{tag}</span>
-                            ))}
-                          </div>
+                  <PluginCard key={plugin.id} plugin={plugin} status={
+                    plugin.updating ? (
+                      <span className="plugin-status-pill is-updating">更新中...</span>
+                    ) : plugin.updateFailed ? (
+                      <span className="plugin-status-pill is-error">更新失败</span>
+                    ) : plugin.installed ? (
+                      <>
+                        <span className="plugin-status-pill is-installed">已安装 v{plugin.installedVersion}</span>
+                        {plugin.enabled ? <span className="plugin-status-pill is-enabled">已启用</span> : null}
+                        {plugin.hasUpdate ? <span className="plugin-status-pill is-update">可更新</span> : null}
+                      </>
+                    ) : (
+                      <span className="plugin-status-pill">下载 {downloadCountFormatter.format(plugin.downloadCount)} 次</span>
+                    )
+                  }>
+                    {plugin.updating ? (
+                      <button type="button" className="secondary-action" disabled>
+                        更新中
+                      </button>
+                    ) : plugin.updateFailed ? (
+                      <>
+                        <button
+                          type="button"
+                          className="primary-action"
+                          onClick={() => handleInstall(plugin.id)}
+                          disabled={controlsDisabled}
+                        >
+                          重新安装
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-action"
+                          onClick={() => setErrorDialogPlugin(plugin)}
+                          disabled={controlsDisabled}
+                        >
+                          查看错误
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-action"
+                          onClick={() => clearUpdateFailedState(plugin.id)}
+                          disabled={controlsDisabled}
+                        >
+                          忽略
+                        </button>
+                      </>
+                    ) : !plugin.installed ? (
+                      <button type="button" className="primary-action" onClick={() => handleInstall(plugin.id)} disabled={controlsDisabled}>
+                        {busy ? '安装中' : '安装'}
+                      </button>
+                    ) : (
+                      <>
+                        {plugin.enabled ? (
+                          <button type="button" className="secondary-action" onClick={() => handleDisable(plugin.id)} disabled={controlsDisabled}>
+                            禁用
+                          </button>
+                        ) : (
+                          <button type="button" className="primary-action" onClick={() => handleEnable(plugin.id)} disabled={controlsDisabled}>
+                            启用
+                          </button>
+                        )}
+                        {plugin.hasUpdate ? (
+                          <button type="button" className="secondary-action" onClick={() => handleUpdate(plugin.id)} disabled={controlsDisabled}>
+                            更新
+                          </button>
                         ) : null}
-                      </div>
-                    </div>
-
-                    <p className="plugin-card-description">{plugin.description || '暂无插件描述。'}</p>
-
-                    <div className="plugin-card-footer">
-                      <div className="plugin-card-status">
-                        {plugin.updating ? (
-                          <span className="plugin-status-pill is-updating">更新中...</span>
-                        ) : plugin.updateFailed ? (
-                          <span className="plugin-status-pill is-error">更新失败</span>
-                        ) : plugin.installed ? (
-                          <>
-                            <span className="plugin-status-pill is-installed">已安装 v{plugin.installedVersion}</span>
-                            {plugin.enabled ? <span className="plugin-status-pill is-enabled">已启用</span> : null}
-                            {plugin.hasUpdate ? <span className="plugin-status-pill is-update">可更新</span> : null}
-                          </>
-                        ) : (
-                          <span className="plugin-status-pill">下载 {downloadCountFormatter.format(plugin.downloadCount)} 次</span>
-                        )}
-                      </div>
-
-                      <div className="plugin-card-actions">
-                        {plugin.updating ? (
-                          <button type="button" className="secondary-action" disabled>
-                            更新中
+                        {plugin.hasConfig ? (
+                          <button type="button" className="secondary-action" onClick={() => handleOpenConfig(plugin.id)} disabled={controlsDisabled}>
+                            配置
                           </button>
-                        ) : plugin.updateFailed ? (
-                          <>
-                            <button 
-                              type="button" 
-                              className="primary-action" 
-                              onClick={() => handleInstall(plugin.id)} 
-                              disabled={controlsDisabled}
-                            >
-                              重新安装
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary-action"
-                              onClick={() => setErrorDialogPlugin(plugin)}
-                              disabled={controlsDisabled}
-                            >
-                              查看错误
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary-action"
-                              onClick={() => clearUpdateFailedState(plugin.id)}
-                              disabled={controlsDisabled}
-                            >
-                              忽略
-                            </button>
-                          </>
-                        ) : !plugin.installed ? (
-                          <button type="button" className="primary-action" onClick={() => handleInstall(plugin.id)} disabled={controlsDisabled}>
-                            {busy ? '安装中' : '安装'}
-                          </button>
-                        ) : (
-                          <>
-                            {plugin.enabled ? (
-                              <button type="button" className="secondary-action" onClick={() => handleDisable(plugin.id)} disabled={controlsDisabled}>
-                                禁用
-                              </button>
-                            ) : (
-                              <button type="button" className="primary-action" onClick={() => handleEnable(plugin.id)} disabled={controlsDisabled}>
-                                启用
-                              </button>
-                            )}
-                            {plugin.hasUpdate ? (
-                              <button type="button" className="secondary-action" onClick={() => handleUpdate(plugin.id)} disabled={controlsDisabled}>
-                                更新
-                              </button>
-                            ) : null}
-                            {plugin.hasConfig ? (
-                              <button type="button" className="secondary-action" onClick={() => handleOpenConfig(plugin.id)} disabled={controlsDisabled}>
-                                配置
-                              </button>
-                            ) : null}
-                            <button type="button" className="danger-action" onClick={() => setUninstallTarget(plugin)} disabled={controlsDisabled}>
-                              卸载
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </article>
+                        ) : null}
+                        <button type="button" className="danger-action" onClick={() => setUninstallTarget(plugin)} disabled={controlsDisabled}>
+                          卸载
+                        </button>
+                      </>
+                    )}
+                  </PluginCard>
                 );
               })}
             </div>
@@ -357,9 +494,9 @@ function PluginsPage() {
             )}
             <div className="plugin-uninstall-actions">
               <Dialog.Close className="secondary-action" type="button">关闭</Dialog.Close>
-              <button 
-                type="button" 
-                className="primary-action" 
+              <button
+                type="button"
+                className="primary-action"
                 onClick={() => {
                   const pluginId = errorDialogPlugin!.id;
                   setErrorDialogPlugin(null);
@@ -376,4 +513,8 @@ function PluginsPage() {
   );
 }
 
-export default PluginsPage;
+export default function PluginsPage({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
+  return window.milobid.platform === 'web'
+    ? <WebPluginsPage onOpenWorkbench={onOpenWorkbench} />
+    : <DesktopPluginsPage />;
+}

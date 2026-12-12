@@ -34,12 +34,12 @@
 .restricted-html-tabs button[aria-selected='true'] {
   color: var(--yb-primary);
   background: #ffffff;
-  border-color: rgba(33, 116, 253, 0.16);
+  border-color: rgba(79, 70, 229, 0.16);
 }
 
 .restricted-html-tabs button:focus-visible,
 .restricted-html-editable:focus-visible {
-  outline: 2px solid rgba(33, 116, 253, 0.42);
+  outline: 2px solid rgba(79, 70, 229, 0.42);
   outline-offset: -2px;
 }
 
@@ -152,7 +152,7 @@
 }
 
 .restricted-html-document th {
-  background: rgba(33, 116, 253, 0.06);
+  background: rgba(79, 70, 229, 0.06);
 }
 
 .restricted-html-document template,
@@ -416,7 +416,7 @@
 
 .content-template-restricted-preview .restricted-html-document thead th {
   color: var(--ef-table-header-color, var(--yb-text));
-  background: var(--ef-table-header-background, rgba(33, 116, 253, 0.06));
+  background: var(--ef-table-header-background, rgba(79, 70, 229, 0.06));
 }
 
 .content-template-restricted-preview .restricted-html-document tbody th {

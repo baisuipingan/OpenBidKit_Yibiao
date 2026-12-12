@@ -1,14 +1,18 @@
-import type { AppMenuItem, AppMenuNotice, SectionId } from '../shared/types/navigation';
+import type { AppMenuItem, SectionId } from '../shared/types/navigation';
+import { webUnavailableNotice } from '../shared/ui/useNoticeToast';
 
-const comingSoonNotice: AppMenuNotice = {
-  message: '该功能仍在开发中，敬请期待。',
-};
+export const PROJECTS_LABEL = '工程项目';
 
 export const appMenuItems: AppMenuItem[] = [
   {
+    id: 'dashboard',
+    label: PROJECTS_LABEL,
+    description: '新建和管理工程，准备项目底料',
+  },
+  {
     id: 'bid-generation',
-    label: '内容生成',
-    description: '标书与可研报告内容编制',
+    label: '标书编制',
+    description: '综合评分技术标全流程编制',
     children: [
       {
         id: 'technical-plan',
@@ -27,13 +31,13 @@ export const appMenuItems: AppMenuItem[] = [
   },
   {
     id: 'template-settings',
-    label: '模版设置',
-    description: '标书导出模板与排版配置',
+    label: '排版模板中心',
+    description: '标书导出模板与明暗标排版配置',
   },
   {
     id: 'knowledge-base',
-    label: '知识库',
-    description: '素材、模板和案例资产',
+    label: '资料与知识库',
+    description: '企业资信、文档素材与案例资产',
     children: [
       {
         id: 'document-knowledge-base',
@@ -43,8 +47,8 @@ export const appMenuItems: AppMenuItem[] = [
       },
       {
         id: 'credential-library',
-        label: '资信库',
-        description: '管理单家企业的资质、人员、业绩和财务资料',
+        label: '企业资信库',
+        description: '管理企业资质、人员、业绩和财务资料',
         icon: 'shield',
       },
       {
@@ -52,15 +56,22 @@ export const appMenuItems: AppMenuItem[] = [
         label: '图片知识库',
         description: '管理图片素材、图示和视觉参考资料',
         icon: 'file',
-        notice: comingSoonNotice,
+        notice: webUnavailableNotice,
       },
     ],
   },
   {
     id: 'bid-check',
-    label: '标书检查',
-    description: '查重、废标项与合规检查',
+    label: '质检与评标',
+    description: '模拟评标、查重、废标项与暗标合规',
     children: [
+      {
+        id: 'ai-evaluation',
+        label: 'AI 模拟评标',
+        description: '按招标评分办法模拟打分，支持多方案横向对比择优',
+        icon: 'tool',
+        badge: '新',
+      },
       {
         id: 'duplicate-check',
         label: '标书查重',
@@ -78,32 +89,6 @@ export const appMenuItems: AppMenuItem[] = [
         label: '暗标合规检查',
         description: '匿名性与排版格式合规检查',
         icon: 'shield',
-      },
-      {
-        id: 'ai-evaluation',
-        label: 'AI评标',
-        description: '模拟AI评标，对标书进行打分，出具评标报告',
-        icon: 'tool',
-        notice: comingSoonNotice,
-      },
-    ],
-  },
-  {
-    id: 'resource-download',
-    label: '其他功能',
-    description: '实用工具与插件扩展',
-    children: [
-      {
-        id: 'dual-layer-pdf',
-        label: 'Word批量转换（双层PDF、图片）',
-        description: '把 Word 批量转换成双层 PDF 或逐页图片',
-        icon: 'export',
-      },
-      {
-        id: 'plugin-manager',
-        label: '插件管理',
-        description: '安装和管理插件，扩展软件功能',
-        icon: 'code',
       },
     ],
   },
@@ -159,9 +144,9 @@ const developerMenuItems: AppMenuItem[] = [
       },
       {
         id: 'developer-agent-test',
-        label: 'Pi Agent 链路测试',
-        description: '验证 Pi Agent 的状态、自检、任务输出和诊断。',
-        icon: 'tool',
+        label: 'Agent 验证台',
+        description: '运行工具化 Agent 诊断会话，查看实时过程和结果。',
+        icon: 'code',
       },
     ],
   },
@@ -171,14 +156,12 @@ export function getAppMenuItems(developerMode: boolean): AppMenuItem[] {
   return developerMode ? [...appMenuItems, ...developerMenuItems] : appMenuItems;
 }
 
-export function getSectionOrder(developerMode: boolean): SectionId[] {
-  return getAppMenuItems(developerMode).flatMap((item) => [item.id, ...(item.children?.map((child) => child.id) ?? [])]);
+export function getAppMenuItemById(sectionId: SectionId, developerMode: boolean) {
+  return getAppMenuItems(developerMode).find((item) => item.id === sectionId);
 }
 
-export function getAppMenuItemById(id: SectionId, developerMode: boolean): AppMenuItem | undefined {
-  return getAppMenuItems(developerMode).find((item) => item.id === id);
-}
-
-export function getParentMenuItemBySection(section: SectionId, developerMode: boolean): AppMenuItem | undefined {
-  return getAppMenuItems(developerMode).find((item) => item.id === section || item.children?.some((child) => child.id === section));
+export function getParentMenuItemBySection(sectionId: SectionId, developerMode: boolean) {
+  return getAppMenuItems(developerMode).find(
+    (item) => item.id === sectionId || item.children?.some((child) => child.id === sectionId),
+  );
 }

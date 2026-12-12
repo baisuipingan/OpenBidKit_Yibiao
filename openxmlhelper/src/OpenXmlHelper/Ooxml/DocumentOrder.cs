@@ -1,6 +1,6 @@
 using DocumentFormat.OpenXml;
 
-namespace Yibiao.OpenXmlHelper.Ooxml;
+namespace MiloBid.OpenXmlHelper.Ooxml;
 
 /// <summary>文档顺序：按开始标签出现的先后比较同一棵树里的两个元素，祖先排在后代之前。</summary>
 static class DocumentOrder

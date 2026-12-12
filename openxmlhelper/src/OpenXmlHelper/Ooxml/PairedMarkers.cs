@@ -2,7 +2,7 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Ooxml;
+namespace MiloBid.OpenXmlHelper.Ooxml;
 
 /// <summary>
 /// R4 成对标记：书签、域、批注不能只剩一半。按整批被删内容判断，须在删除之前调用。

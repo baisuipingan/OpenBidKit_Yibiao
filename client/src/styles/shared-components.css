@@ -1,25 +1,41 @@
 /* [559-728] floating-toolbar + drag-handle + group/separator/button variants + settings-page override */
+
+/* ------------------------------------------------------------
+ * 页面操作栏
+ *
+ * 原来用 position:absolute 悬浮在内容上方，会遮住列表最后几行。
+ * 改为「贴底固定」：脱离内容流的遮挡关系，内容区自己加
+ * padding-bottom 预留高度（见 .has-page-toolbar）。
+ *
+ * 仍然保留浮动胶囊造型 —— 它比通栏长条更轻，且不切断页面视觉。
+ * ------------------------------------------------------------ */
 .floating-toolbar {
-  position: absolute;
-  right: 42px;
-  bottom: 28px;
-  left: 42px;
-  z-index: 20;
+  position: fixed;
+  right: auto;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
   display: flex;
   width: max-content;
-  max-width: calc(100% - 84px);
+  max-width: calc(100vw - 120px);
   align-items: center;
   justify-content: center;
   gap: 0;
-  margin: 0 auto;
+  margin: 0;
   padding: 8px;
   color: var(--yb-text);
-  background: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.94);
   border: 1px solid rgba(228, 233, 240, 0.92);
   border-radius: var(--yb-radius-pill);
-  box-shadow: var(--yb-shadow-lg);
+  box-shadow: 0 8px 32px rgba(16, 24, 40, 0.14), 0 2px 8px rgba(16, 24, 40, 0.06);
   backdrop-filter: blur(18px);
   -webkit-app-region: no-drag;
+}
+
+/* 内容区底部留出操作栏高度，避免最后一行被盖住 */
+.has-page-toolbar {
+  padding-bottom: 88px !important;
 }
 
 .floating-toolbar.is-dragging {
@@ -89,8 +105,8 @@
 
 .floating-toolbar-button:hover:not(:disabled) {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.07);
-  border-color: rgba(33, 116, 253, 0.12);
+  background: rgba(79, 70, 229, 0.07);
+  border-color: rgba(79, 70, 229, 0.12);
   transform: translateY(-1px);
 }
 
@@ -106,8 +122,8 @@
 .floating-toolbar-button.is-primary {
   color: #ffffff;
   background: linear-gradient(135deg, var(--yb-primary) 0%, var(--yb-violet) 100%);
-  border-color: rgba(33, 116, 253, 0.2);
-  box-shadow: 0 10px 22px rgba(33, 116, 253, 0.2);
+  border-color: rgba(79, 70, 229, 0.2);
+  box-shadow: 0 10px 22px rgba(79, 70, 229, 0.2);
 }
 
 .floating-toolbar-button.is-primary:hover:not(:disabled) {
@@ -180,10 +196,13 @@
 }
 
 .settings-page > .floating-toolbar {
+  /* 设置页把工具条锚定在侧栏右侧的内容区；必须清掉基类的
+     left:50% + translateX(-50%)，否则会整体左移半个宽度压住侧栏。 */
   position: fixed;
   right: 42px;
   bottom: 28px;
   left: calc(286px + 42px);
+  transform: none;
   z-index: 30;
 }
 
@@ -218,16 +237,16 @@
   font-weight: 600;
   background: linear-gradient(135deg, var(--yb-primary) 0%, var(--yb-violet) 100%);
   border-radius: var(--yb-radius-pill);
-  box-shadow: 0 14px 30px rgba(33, 116, 253, 0.2);
+  box-shadow: 0 14px 30px rgba(79, 70, 229, 0.2);
 }
 
 .primary-action:hover:not(:disabled) {
-  box-shadow: 0 18px 36px rgba(33, 116, 253, 0.28);
+  box-shadow: 0 18px 36px rgba(79, 70, 229, 0.28);
   transform: translateY(-1px);
 }
 
 .primary-action:active:not(:disabled) {
-  box-shadow: 0 10px 20px rgba(33, 116, 253, 0.22);
+  box-shadow: 0 10px 20px rgba(79, 70, 229, 0.22);
   transform: translateY(0) scale(0.98);
 }
 
@@ -240,13 +259,13 @@
   color: var(--yb-primary);
   font-weight: 600;
   background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(33, 116, 253, 0.18);
+  border: 1px solid rgba(79, 70, 229, 0.18);
   border-radius: var(--yb-radius-pill);
 }
 
 .secondary-action:hover:not(:disabled) {
-  background: rgba(33, 116, 253, 0.06);
-  border-color: rgba(33, 116, 253, 0.3);
+  background: rgba(79, 70, 229, 0.06);
+  border-color: rgba(79, 70, 229, 0.3);
   transform: translateY(-1px);
 }
 
@@ -275,28 +294,6 @@
 
 .danger-action:active:not(:disabled) {
   transform: translateY(0) scale(0.98);
-}
-
-.template-default-badge,
-option.template-default-option::after {
-  display: inline-flex;
-  width: max-content;
-  padding: 2px 7px;
-  color: var(--yb-success-deep);
-  font-size: 12px;
-  font-style: normal;
-  font-weight: 700;
-  line-height: 1.25;
-  vertical-align: middle;
-  white-space: nowrap;
-  background: var(--yb-success-soft);
-  border: 1px solid var(--yb-success-border);
-  border-radius: var(--yb-radius-pill);
-}
-
-option.template-default-option::after {
-  content: '默认';
-  margin-inline-start: auto;
 }
 
 .primary-action:disabled,
@@ -342,7 +339,7 @@ option.template-default-option::after {
   overflow: hidden;
   padding: 28px 30px 26px 32px;
   background:
-    radial-gradient(circle at 92% 0%, rgba(33, 116, 253, 0.09), transparent 34%),
+    radial-gradient(circle at 92% 0%, rgba(79, 70, 229, 0.09), transparent 34%),
     linear-gradient(135deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 253, 0.7));
   border: 1px solid var(--yb-border-soft);
   border-radius: var(--yb-radius-xl);
@@ -366,7 +363,7 @@ option.template-default-option::after {
   width: 132px;
   height: 1px;
   content: '';
-  background: linear-gradient(90deg, transparent, rgba(33, 116, 253, 0.28));
+  background: linear-gradient(90deg, transparent, rgba(79, 70, 229, 0.28));
 }
 
 .secondary-menu-list-head > div {
@@ -435,7 +432,7 @@ option.template-default-option::after {
 }
 
 .secondary-menu-row:hover {
-  background: rgba(33, 116, 253, 0.045);
+  background: rgba(79, 70, 229, 0.045);
 }
 
 .secondary-menu-row:hover::before {
@@ -448,8 +445,8 @@ option.template-default-option::after {
   height: 42px;
   place-items: center;
   color: var(--yb-primary);
-  background: linear-gradient(150deg, rgba(33, 116, 253, 0.12), rgba(91, 84, 211, 0.08));
-  border: 1px solid rgba(33, 116, 253, 0.12);
+  background: linear-gradient(150deg, rgba(79, 70, 229, 0.12), rgba(91, 84, 211, 0.08));
+  border: 1px solid rgba(79, 70, 229, 0.12);
   border-radius: 13px;
   transition: transform var(--yb-duration-fast) ease;
 }
@@ -487,7 +484,7 @@ option.template-default-option::after {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.04em;
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
   border-radius: var(--yb-radius-pill);
 }
 
@@ -518,7 +515,7 @@ option.template-default-option::after {
 
 .secondary-menu-row:hover .secondary-menu-row-arrow {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.08);
+  background: rgba(79, 70, 229, 0.08);
   transform: translateX(2px);
 }
 
@@ -541,7 +538,7 @@ option.template-default-option::after {
   display: block;
   height: 8px;
   overflow: hidden;
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
   border-radius: var(--yb-radius-pill);
 }
 
@@ -605,22 +602,131 @@ option.template-default-option::after {
 }
 
 /* 统一空态卡片（shared/ui/EmptyState.tsx）：虚线卡片 + 标题/说明 + 可选引导按钮 */
+/* ============================================================
+ * 统一空态（shared/ui/EmptyState.tsx）
+ *
+ * 三段式：图标 → 标题+说明 → 主操作。
+ * 关键原则：空态必须给出下一步可执行的动作，
+ * 只写「暂无数据」等于把用户卡在这里。
+ * ============================================================ */
+
 .yb-empty-state {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   grid-column: 1 / -1;
-  align-content: center;
-  justify-items: center;
-  gap: 8px;
-  padding: 42px 24px;
+  gap: 0;
+  padding: 40px 24px;
+  text-align: center;
   color: var(--yb-text-soft);
   background: rgba(255, 255, 255, 0.72);
   border: 1px dashed rgba(94, 111, 143, 0.24);
   border-radius: var(--yb-radius-xl);
 }
 
-.yb-empty-state strong {
+/* 尺寸变体 */
+.yb-empty-state.is-card {
+  padding: 34px 24px;
+}
+
+.yb-empty-state.is-page {
+  padding: 72px 24px;
+  min-height: 320px;
+  border-style: solid;
+  border-color: var(--yb-border);
+  background: var(--yb-surface);
+}
+
+/* 图标 */
+.yb-empty-state-icon {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  margin-bottom: 14px;
+  background: var(--yb-border-soft);
+  color: var(--yb-text-muted);
+}
+
+.yb-empty-state.is-page .yb-empty-state-icon {
+  width: 54px;
+  height: 54px;
+  border-radius: 15px;
+  font-size: 23px;
+}
+
+/* 语气变体：只改图标配色，标题始终保持正文色 */
+.yb-empty-state.is-info .yb-empty-state-icon {
+  background: var(--yb-primary-soft);
+  color: var(--yb-primary);
+}
+
+.yb-empty-state.is-success .yb-empty-state-icon {
+  background: var(--yb-success-soft);
+  color: var(--yb-success);
+}
+
+.yb-empty-state.is-warning .yb-empty-state-icon {
+  background: var(--yb-warning-soft);
+  color: var(--yb-warning);
+}
+
+.yb-empty-state.is-error .yb-empty-state-icon {
+  background: #feeceb;
+  color: var(--yb-danger);
+}
+
+/* 标题与说明 */
+.yb-empty-state-title,
+.yb-empty-state strong.yb-empty-state-title {
+  display: block;
   color: var(--yb-text);
-  font-size: 16px;
+  font-size: 15px;
+  font-weight: 650;
+  margin: 0 0 6px;
+}
+
+.yb-empty-state.is-page .yb-empty-state-title {
+  font-size: 17px;
+}
+
+.yb-empty-state-hint {
+  display: block;
+  max-width: 460px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--yb-text-muted);
+  margin: 0;
+}
+
+.yb-empty-state.is-page .yb-empty-state-hint {
+  font-size: 13px;
+}
+
+/* 操作区 */
+.yb-empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+/* 底部补充提示 */
+.yb-empty-state-tip {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--yb-border);
+  font-size: 12px;
+  color: var(--yb-text-muted);
+  max-width: 460px;
+  line-height: 1.7;
 }
 
 /* 可点击选项卡片（shared/ui/OptionCardList.tsx）：整张卡片是按钮，左侧图标、右侧箭头；is-highlighted 标出推荐或上次的选择 */
@@ -648,13 +754,13 @@ option.template-default-option::after {
 
 /* 用内阴影补出 2px 描边，标出与否卡片尺寸不变 */
 .yb-option-card.is-highlighted {
-  background: rgba(33, 116, 253, 0.04);
+  background: rgba(79, 70, 229, 0.04);
   border-color: var(--yb-primary);
   box-shadow: inset 0 0 0 1px var(--yb-primary);
 }
 
 .yb-option-card:hover:not(:disabled) {
-  background: rgba(33, 116, 253, 0.05);
+  background: rgba(79, 70, 229, 0.05);
   border-color: var(--yb-primary);
 }
 
@@ -693,7 +799,7 @@ option.template-default-option::after {
 .yb-option-card.is-highlighted .yb-option-card-icon,
 .yb-option-card:hover:not(:disabled) .yb-option-card-icon {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
   border-color: transparent;
 }
 
@@ -721,7 +827,7 @@ option.template-default-option::after {
   font-size: 11px;
   font-weight: 600;
   line-height: 18px;
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
   border-radius: var(--yb-radius-pill);
 }
 
@@ -752,7 +858,7 @@ option.template-default-option::after {
 .inline-spinner {
   width: 15px;
   height: 15px;
-  border: 2px solid rgba(33, 116, 253, 0.22);
+  border: 2px solid rgba(79, 70, 229, 0.22);
   border-top-color: var(--yb-primary);
   border-radius: var(--yb-radius-pill);
   animation: yb-spin 780ms linear infinite;
@@ -799,7 +905,7 @@ option.template-default-option::after {
   color: #ffffff;
   font-size: 13px;
   background: #172033;
-  border: 1px solid rgba(33, 116, 253, 0.24);
+  border: 1px solid rgba(79, 70, 229, 0.24);
   border-radius: var(--yb-radius-md);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
 }
@@ -835,8 +941,8 @@ option.template-default-option::after {
 
 .entry-browser-nav-button:hover:not(:disabled) {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.06);
-  border-color: rgba(33, 116, 253, 0.24);
+  background: rgba(79, 70, 229, 0.06);
+  border-color: rgba(79, 70, 229, 0.24);
 }
 
 .entry-browser-nav-button:disabled {
@@ -846,14 +952,9 @@ option.template-default-option::after {
 }
 
 .entry-browser-select {
-  height: 38px;
+  min-height: 38px;
   min-width: 0;
   flex: 1 1 auto;
-  padding: 0 42px 0 14px;
-  color: var(--yb-text);
-  background-color: var(--yb-surface);
-  border: 1px solid var(--yb-border);
-  border-radius: var(--yb-radius-md);
 }
 
 .entry-browser-loading {
@@ -868,4 +969,20 @@ option.template-default-option::after {
 .entry-browser-empty {
   flex: 1 1 auto;
   align-content: center;
+}
+
+.template-default-badge {
+  display: inline-flex;
+  width: max-content;
+  padding: 2px 7px;
+  color: var(--yb-success-deep);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.25;
+  vertical-align: middle;
+  white-space: nowrap;
+  background: var(--yb-success-soft);
+  border: 1px solid var(--yb-success-border);
+  border-radius: var(--yb-radius-pill);
 }

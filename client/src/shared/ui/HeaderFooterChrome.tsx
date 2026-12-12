@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { buildChrome } from '../../../electron/shared/chrome/index.mjs';
+import { buildChrome } from '../../../shared/chrome/index.mjs';
 import type { HeaderFooterStyle, PageSetupConfig } from '../types/exportFormat';
 import { HEADER_FOOTER_STYLE_OPTIONS, resolveHeaderFooterStyle } from '../types/exportFormat';
 

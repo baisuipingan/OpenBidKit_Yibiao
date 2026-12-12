@@ -1,19 +1,20 @@
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using A = DocumentFormat.OpenXml.Drawing;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>整本导出并入的已填商务模版：模版路径与字段清单中各章节的顶层块范围。</summary>
-sealed record BusinessTemplateSource(string Path, IReadOnlyList<TemplateChapterRange> Chapters);
+sealed record BusinessTemplateSource(
+    string Path, IReadOnlyList<TemplateChapterRange> Chapters, IReadOnlyList<string> SignatureFieldIds, IReadOnlyList<string> IdleListFieldIds);
 
 /// <summary>
 /// 把已填写商务模版的章节按原样并入整本导出文档。
 /// 模版样式以新 ID 复制进来，不映射到导出文档的同名样式，表单的字体、行距和表格保持模版原样；
-/// 字段内容控件只保留内容，签章与未填占位由回填阶段决定。
+/// 字段内容控件只保留内容，签章位置在导出副本中留白。
 /// 例外是分页和标题段：附在小节后的商务生成模板、生成模板之后的章节、开启一级标题另起页时的一级章节，章首加段前分页；
 /// 章节标题段（大纲标题）按导出模板对应级别的标题样式排版，不改缩进和段落样式。
 /// </summary>
@@ -34,6 +35,8 @@ sealed class BusinessTemplateMerger : IDisposable
     readonly MainDocumentPart _destPart;
     readonly List<OpenXmlElement> _blocks;
     readonly Dictionary<string, TemplateChapterRange> _chapters;
+    readonly HashSet<string> _blankFieldIds;
+    readonly IReadOnlyList<string> _idleListFieldIds;
     readonly Wp.SectionProperties? _section;
     readonly A.FontScheme? _fontScheme;
     readonly string _eastAsiaScript;
@@ -56,6 +59,8 @@ sealed class BusinessTemplateMerger : IDisposable
             .Where(item => !string.IsNullOrWhiteSpace(item.Id))
             .GroupBy(item => item.Id!, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        _idleListFieldIds = template.IdleListFieldIds;
+        _blankFieldIds = new HashSet<string>(template.SignatureFieldIds.Concat(_idleListFieldIds), StringComparer.Ordinal);
         _fontScheme = _sourcePart.ThemePart?.Theme?.ThemeElements?.FontScheme;
         _eastAsiaScript = EastAsiaScript(_sourcePart.DocumentSettingsPart?.Settings?.GetFirstChild<Wp.ThemeFontLanguages>()?.EastAsia?.Value);
 
@@ -127,6 +132,11 @@ sealed class BusinessTemplateMerger : IDisposable
             .Skip(chapter.StartBlock)
             .Take(chapter.EndBlock - chapter.StartBlock)
             .Select(block => block.CloneNode(true)));
+        if (_idleListFieldIds.Count != 0)
+        {
+            ListRowRemover.Remove(container, _idleListFieldIds);
+            TemplateRepeats.MarkIdle(container, _idleListFieldIds);
+        }
         RemoveFormatText(container);
         TemplateRepeats.RemoveIdle(container);
         var heading = TakeHeading(container, chapter.Heading, title);
@@ -134,6 +144,7 @@ sealed class BusinessTemplateMerger : IDisposable
         RemoveUnsupported(container, title);
         ResolveThemeFonts(container);
         ApplyDefaultStyles(container);
+        WordStructure.EnsureTableProperties(container);
         CrossDocumentImport.NormalizeStyleReferences(container, _context.StyleIds);
         CrossDocumentImport.RemapNumbering(container, _sourcePart, _destPart, _context);
         CrossDocumentImport.RemapRelationships(container, _sourcePart, _destPart, _context.RelationshipIds);
@@ -261,6 +272,15 @@ sealed class BusinessTemplateMerger : IDisposable
         // 倒序先处理内层控件，外层去壳时内容已是普通元素。
         var controls = container.Descendants<Wp.SdtElement>().ToList();
         controls.Reverse();
+        if (_blankFieldIds.Count != 0)
+        {
+            // 兼容文本框按同名控件的出现顺序定位，去壳前清除需留白的占位。
+            foreach (var control in controls)
+            {
+                if (TemplateLayoutReader.FieldIdOf(control) is { } id && _blankFieldIds.Contains(id))
+                    TemplateFieldSdtWriter.ClearPlaceholder(control, id);
+            }
+        }
         var fieldIds = new List<string>();
         foreach (var control in controls)
         {
@@ -539,7 +559,7 @@ sealed class BusinessTemplateMerger : IDisposable
         foreach (var control in container.Descendants<Wp.SdtRun>().ToList())
         {
             var tag = control.SdtProperties?.GetFirstChild<Wp.Tag>()?.Val?.Value ?? "";
-            if (!tag.StartsWith(TemplateFieldSdtWriter.FormatTagPrefix, StringComparison.Ordinal)) continue;
+            if (!TemplateFieldSdtWriter.IsFormatTag(tag)) continue;
             if (control.Ancestors<Wp.Paragraph>().FirstOrDefault() is { } owner && !touched.Contains(owner)) touched.Add(owner);
             controls.Add(control);
         }

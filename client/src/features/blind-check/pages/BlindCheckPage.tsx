@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRightIcon, CopyIcon, FileTextIcon, ListBulletIcon, MagicWandIcon, Pencil1Icon, ReloadIcon, TrashIcon, UploadIcon } from '@radix-ui/react-icons';
 import { trackPageView } from '../../../shared/analytics/analytics';
-import { AppDialog, FloatingToolbar, OptionCardList, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, UploadBoard, UploadEmpty, UploadFilePill, UploadRow, useToast } from '../../../shared/ui';
+import { AppDialog, AppSelect, FloatingToolbar, OptionCardList, ProgressBar, ToolbarArrowLeftIcon, ToolbarArrowRightIcon, ToolbarDocumentIcon, UploadBoard, UploadEmpty, UploadFilePill, UploadRow, useToast } from '../../../shared/ui';
 import type { FloatingToolbarGroup } from '../../../shared/ui';
 import ExtractionNotice from '../components/ExtractionNotice';
 import FindingGroupList, { categoryLabels, severityLabels } from '../components/FindingGroupList';
@@ -76,6 +76,7 @@ function errorMessage(error: unknown, fallback: string) {
 
 export default function BlindCheckPage() {
   const { showToast } = useToast();
+  const isWebRuntime = window.milobid?.platform === 'web';
   const [step, setStep] = useState<BlindCheckStep>('upload');
   const [presetTab, setPresetTab] = useState<BlindCheckPresetTab>('page');
   const [resultTab, setResultTab] = useState<BlindCheckResultTab>('all');
@@ -102,6 +103,7 @@ export default function BlindCheckPage() {
   const [fixResult, setFixResult] = useState<BlindCheckFixResultState>(emptyFixResult);
   const [fixTask, setFixTask] = useState<BlindCheckTaskState | undefined>();
   const [startingFix, setStartingFix] = useState(false);
+  const [savingFixRules, setSavingFixRules] = useState(false);
   const [savingFixed, setSavingFixed] = useState(false);
   const [savedFixedPath, setSavedFixedPath] = useState('');
   const [extractionTask, setExtractionTask] = useState<BlindCheckTaskState | undefined>();
@@ -115,13 +117,10 @@ export default function BlindCheckPage() {
   const checkStatusRef = useRef<string | undefined>(undefined);
   const saveSequenceRef = useRef(0);
 
-  const applyState = useCallback((state: BlindCheckWorkspaceState, options: { syncViewState?: boolean } = {}) => {
-    const syncViewState = options.syncViewState !== false;
-    if (syncViewState) {
-      setStep(state.step);
-      setPresetTab(state.presetTab);
-      setResultTab(state.resultTab);
-    }
+  const applyState = useCallback((state: BlindCheckWorkspaceState) => {
+    setStep(state.step);
+    setPresetTab(state.presetTab);
+    setResultTab(state.resultTab);
     setFile(state.file);
     setPresetId(state.presetId);
     setUseCredentialWords(state.useCredentialWords);
@@ -166,17 +165,18 @@ export default function BlindCheckPage() {
     void (async () => {
       try {
         const [state, presetList, words] = await Promise.all([
-          window.yibiao.blindCheck.loadState(),
-          window.yibiao.blindCheck.listPresets(),
-          window.yibiao.blindCheck.getCredentialWords(),
+          window.milobid.blindCheck.loadState(),
+          window.milobid.blindCheck.listPresets(),
+          window.milobid.blindCheck.getCredentialWords(),
         ]);
         if (canceled) return;
         setPresets(presetList);
         setCredentialWords(words);
         applyState(state);
+        if (isWebRuntime) return;
 
-        unsubscribe = window.yibiao.tasks.onTaskEvent((event) => {
-          if (event.blindCheck) applyState(event.blindCheck, { syncViewState: false });
+        unsubscribe = window.milobid.tasks.onTaskEvent((event) => {
+          if (event.blindCheck) applyState(event.blindCheck);
           const patch = event.blindCheckPatch;
           if (!patch) return;
           if (Object.prototype.hasOwnProperty.call(patch, 'checkTask')) setCheckTask(patch.checkTask);
@@ -187,11 +187,11 @@ export default function BlindCheckPage() {
           if (Object.prototype.hasOwnProperty.call(patch, 'extractionTask')) setExtractionTask(patch.extractionTask);
         });
 
-        const activeTypes = new Set((await window.yibiao.tasks.getActiveTasks()).map((task) => task.type));
+        const activeTypes = new Set((await window.milobid.tasks.getActiveTasks()).map((task) => task.type));
         if (canceled) return;
         const finishedMeanwhile = ([[state.checkTask, 'blind-check-run'], [state.fixTask, 'blind-check-fix'], [state.extractionTask, 'blind-check-preset-extraction']] as const)
           .some(([task, type]) => task?.status === 'running' && !activeTypes.has(type));
-        if (finishedMeanwhile) applyState(await window.yibiao.blindCheck.loadState());
+        if (finishedMeanwhile) applyState(await window.milobid.blindCheck.loadState());
       } catch (error) {
         if (!canceled) showToast(errorMessage(error, '读取暗标合规检查状态失败'), 'error');
       } finally {
@@ -205,11 +205,47 @@ export default function BlindCheckPage() {
       canceled = true;
       unsubscribe?.();
     };
-  }, [applyState, showToast]);
+  }, [applyState, isWebRuntime, showToast]);
+
+  const webCheckRunning = isWebRuntime && result.status === 'running';
+  const webReviewRunning = isWebRuntime && review.status === 'running';
+  const webFixRunning = isWebRuntime && fixResult.status === 'running';
+  const webExtractionRunning = isWebRuntime && extractionTask?.status === 'running';
+  useEffect(() => {
+    if (!webCheckRunning && !webReviewRunning && !webFixRunning && !webExtractionRunning) return;
+    let canceled = false;
+    let timer: number | undefined;
+    const refresh = async () => {
+      try {
+        const state = await window.milobid.blindCheck.loadState();
+        if (canceled) return;
+        setResult(state.result);
+        setIssues(state.issues);
+        setFixResult(state.fixResult);
+        setExtractionTask(state.extractionTask);
+        setReview(state.review);
+        if (webCheckRunning && state.result.status === 'success' && state.review.status === 'idle') showToast('暗标检查已完成', 'success');
+        if (webCheckRunning && state.result.status === 'error') showToast(state.result.error || '暗标检查失败', 'error');
+        if ((webCheckRunning || webReviewRunning) && state.review.status === 'success') showToast('暗标 AI 复核已完成', 'success');
+        if ((webCheckRunning || webReviewRunning) && state.review.status === 'error') showToast(state.review.error || '暗标 AI 复核失败', 'error');
+        if (webFixRunning && state.fixResult.status === 'success') showToast('暗标修复已完成', 'success');
+        if (webFixRunning && state.fixResult.status === 'error') showToast(state.fixResult.error || '暗标修复失败', 'error');
+        if (state.result.status !== 'running' && state.fixResult.status !== 'running' && state.extractionTask?.status !== 'running' && state.review.status !== 'running') return;
+      } catch {
+        // 短暂断线后继续尝试读取服务端任务状态。
+      }
+      if (!canceled) timer = window.setTimeout(() => void refresh(), 1000);
+    };
+    void refresh();
+    return () => {
+      canceled = true;
+      window.clearTimeout(timer);
+    };
+  }, [showToast, webCheckRunning, webReviewRunning, webExtractionRunning, webFixRunning]);
 
   useEffect(() => {
     if (!hydratedRef.current) return;
-    void window.yibiao.blindCheck.saveUiState({ step, presetTab, resultTab })
+    void window.milobid.blindCheck.saveUiState({ step, presetTab, resultTab })
       .catch((error) => showToast(errorMessage(error, '保存暗标合规检查页面状态失败'), 'error'));
   }, [presetTab, resultTab, showToast, step]);
 
@@ -233,29 +269,33 @@ export default function BlindCheckPage() {
       showToast(extractionTask.error || '从招标文件提取格式要求失败', 'error');
       return;
     }
-    void Promise.all([window.yibiao.blindCheck.listPresets(), window.yibiao.blindCheck.loadState()])
+    void Promise.all([window.milobid.blindCheck.listPresets(), window.milobid.blindCheck.loadState()])
       .then(([presetList, state]) => {
         setPresets(presetList);
-        applyState(state, { syncViewState: false });
+        if (isWebRuntime) {
+          setPresetId(state.presetId);
+        } else {
+          applyState(state);
+        }
         setPresetTab('source');
         showToast(extractionTask.logs.at(-1) || '已从招标文件生成预设', extractionTask.stats?.unverified || extractionTask.stats?.omissions || extractionTask.stats?.fewFields ? 'info' : 'success');
       })
       .catch((error) => showToast(errorMessage(error, '读取生成的预设失败'), 'error'));
-  }, [applyState, extractionTask, showToast]);
+  }, [applyState, extractionTask, isWebRuntime, showToast]);
 
   // 检查任务（含 AI 复核）结束时重新读取一次状态，拿到 Main 按最终结论算好的问题清单。
   useEffect(() => {
     const previous = checkStatusRef.current;
     checkStatusRef.current = checkTask?.status;
     if (previous !== 'running' || !checkTask || checkTask.status === 'running') return;
-    void window.yibiao.blindCheck.loadState()
-      .then((state) => applyState(state, { syncViewState: false }))
+    void window.milobid.blindCheck.loadState()
+      .then(applyState)
       .catch((error) => showToast(errorMessage(error, '读取暗标检查结果失败'), 'error'));
   }, [applyState, checkTask, showToast]);
 
   const openSourceDialog = async () => {
     try {
-      setTenderSources(await window.yibiao.blindCheck.getTenderSources());
+      setTenderSources(await window.milobid.blindCheck.getTenderSources());
       setSourceDialogOpen(true);
     } catch (error) {
       showToast(errorMessage(error, '读取招标文件来源失败'), 'error');
@@ -265,7 +305,7 @@ export default function BlindCheckPage() {
   const startExtraction = async (source: 'technical-plan' | 'file') => {
     let filePath: string | undefined;
     if (source === 'file') {
-      const selection = await window.yibiao.file.selectBlindCheckTenderFile().catch((error) => {
+      const selection = await window.milobid.file.selectBlindCheckTenderFile().catch((error) => {
         showToast(errorMessage(error, '选择招标文件失败'), 'error');
         return null;
       });
@@ -281,7 +321,8 @@ export default function BlindCheckPage() {
     setDismissedExtractionError('');
     extractionStatusRef.current = 'running';
     try {
-      await window.yibiao.tasks.startBlindCheckPresetExtraction({ source, filePath });
+      const task = await window.milobid.tasks.startBlindCheckPresetExtraction({ source, filePath });
+      if (isWebRuntime) setExtractionTask(task as BlindCheckTaskState);
     } catch (error) {
       extractionStatusRef.current = undefined;
       showToast(errorMessage(error, '启动格式要求提取失败'), 'error');
@@ -295,7 +336,13 @@ export default function BlindCheckPage() {
     setCheckDialogOpen(false);
     setAiReviewEnabled(aiReview);
     setStarting(true);
-    void window.yibiao.tasks.startBlindCheck({ aiReview })
+    void window.milobid.tasks.startBlindCheck({ aiReview })
+      .then(() => {
+        if (!isWebRuntime) return;
+        setResult({ ...emptyResult(), status: 'running' });
+        setReview(emptyReview());
+        setIssues([]);
+      })
       .catch((error) => showToast(errorMessage(error, '启动暗标合规检查失败'), 'error'))
       .finally(() => setStarting(false));
   };
@@ -304,7 +351,7 @@ export default function BlindCheckPage() {
   useEffect(() => {
     if (!analyticsReady || step !== 'results' || !file) return;
     let canceled = false;
-    void window.yibiao.blindCheck.getInputSignature()
+    void window.milobid.blindCheck.getInputSignature()
       .then((signature) => {
         if (!canceled) setCurrentSignature(signature);
       })
@@ -318,7 +365,7 @@ export default function BlindCheckPage() {
   useEffect(() => {
     if (!analyticsReady || step !== 'fix' || !file) return;
     let canceled = false;
-    void window.yibiao.blindCheck.getInputSignature()
+    void window.milobid.blindCheck.getInputSignature()
       .then((signature) => {
         if (!canceled) setCurrentSignature(signature);
       })
@@ -333,7 +380,10 @@ export default function BlindCheckPage() {
     setFixDialogOpen(false);
     setFixAiEnabled(ai);
     setStartingFix(true);
-    void window.yibiao.tasks.startBlindCheckFix({ ai })
+    void window.milobid.tasks.startBlindCheckFix({ ai })
+      .then(() => {
+        if (isWebRuntime) setFixResult({ ...emptyFixResult(), status: 'running' });
+      })
       .catch((error) => showToast(errorMessage(error, '启动暗标自动修复失败'), 'error'))
       .finally(() => setStartingFix(false));
   };
@@ -341,25 +391,30 @@ export default function BlindCheckPage() {
   const toggleFixRule = async (ruleId: string, enabled: boolean) => {
     const next = enabled ? [...fixRules, ruleId] : fixRules.filter((item) => item !== ruleId);
     setFixRules(next);
+    if (isWebRuntime) setSavingFixRules(true);
     try {
-      const state = await window.yibiao.blindCheck.saveFixRules(next);
+      const state = await window.milobid.blindCheck.saveFixRules(next);
       setFixRules(state.fixRules);
+      if (isWebRuntime) setFixResult(state.fixResult);
       showToast('保存成功', 'success');
     } catch (error) {
+      if (isWebRuntime) setFixRules(fixRules);
       showToast(errorMessage(error, '保存修复项失败'), 'error');
+    } finally {
+      if (isWebRuntime) setSavingFixRules(false);
     }
   };
 
   const saveFixedDocument = async () => {
     setSavingFixed(true);
     try {
-      const saved = await window.yibiao.blindCheck.saveFixedDocument();
+      const saved = await window.milobid.blindCheck.saveFixedDocument();
       if (saved.canceled) return;
       if (!saved.success || !saved.path) {
         showToast(saved.message || '修复结果导出失败', 'error');
         return;
       }
-      setSavedFixedPath(saved.path);
+      if (!isWebRuntime) setSavedFixedPath(saved.path);
       showToast(saved.message || '修复结果已导出', 'success');
     } catch (error) {
       showToast(errorMessage(error, '修复结果导出失败'), 'error');
@@ -370,7 +425,7 @@ export default function BlindCheckPage() {
 
   const openSavedDocument = async () => {
     try {
-      await window.yibiao.export.openFile(savedFixedPath);
+      await window.milobid.export.openFile(savedFixedPath);
       setSavedFixedPath('');
     } catch (error) {
       showToast(errorMessage(error, '打开文档失败'), 'error');
@@ -380,13 +435,13 @@ export default function BlindCheckPage() {
   const chooseFile = async (filePaths?: string[]) => {
     setBusy('file');
     try {
-      const selection = await window.yibiao.file.selectBlindCheckFile({ filePaths });
+      const selection = await window.milobid.file.selectBlindCheckFile({ filePaths });
       if (!selection?.success || !selection.files?.length) {
         const message = selection?.message || '未选择文件';
         showToast(message, message === '已取消选择' ? 'info' : 'error');
         return;
       }
-      applyState(await window.yibiao.blindCheck.importFile(selection.files[0].file_path));
+      applyState(await window.milobid.blindCheck.importFile(selection.files[0].file_path));
       showToast('已选择待检文档', 'success');
     } catch (error) {
       showToast(errorMessage(error, '选择待检文档失败'), 'error');
@@ -398,7 +453,7 @@ export default function BlindCheckPage() {
   const removeFile = async () => {
     setBusy('file');
     try {
-      applyState(await window.yibiao.blindCheck.removeFile());
+      applyState(await window.milobid.blindCheck.removeFile());
     } catch (error) {
       showToast(errorMessage(error, '移除待检文档失败'), 'error');
     } finally {
@@ -408,7 +463,7 @@ export default function BlindCheckPage() {
 
   const resetAll = async () => {
     try {
-      applyState(await window.yibiao.blindCheck.clear());
+      applyState(await window.milobid.blindCheck.clear());
       setCurrentSignature(null);
       showToast('已重置暗标合规检查', 'success');
     } catch (error) {
@@ -419,7 +474,7 @@ export default function BlindCheckPage() {
   const selectPreset = async (nextId: string) => {
     setBusy('preset');
     try {
-      applyState(await window.yibiao.blindCheck.selectPreset(nextId));
+      applyState(await window.milobid.blindCheck.selectPreset(nextId));
     } catch (error) {
       showToast(errorMessage(error, '切换格式预设失败'), 'error');
     } finally {
@@ -439,13 +494,13 @@ export default function BlindCheckPage() {
     saveSequenceRef.current = sequence;
     setPresets((current) => current.map((preset) => (preset.id === targetId ? { ...preset, profile } : preset)));
     try {
-      const saved = await window.yibiao.blindCheck.updatePreset(targetId, { profile });
+      const saved = await window.milobid.blindCheck.updatePreset(targetId, { profile });
       if (saveSequenceRef.current !== sequence) return;
       setPresets((current) => current.map((preset) => (preset.id === saved.id ? saved : preset)));
       showToast('保存成功', 'success');
     } catch (error) {
       showToast(errorMessage(error, '保存格式预设失败'), 'error');
-      const presetList = await window.yibiao.blindCheck.listPresets().catch(() => null);
+      const presetList = await window.milobid.blindCheck.listPresets().catch(() => null);
       if (presetList) setPresets(presetList);
     }
   };
@@ -456,9 +511,9 @@ export default function BlindCheckPage() {
     const baseName = activePreset.name;
     setBusy('preset');
     try {
-      const created = await window.yibiao.blindCheck.createPreset({ basePresetId: activePreset.id });
-      await window.yibiao.blindCheck.updatePreset(created.id, { profile });
-      setPresets(await window.yibiao.blindCheck.listPresets());
+      const created = await window.milobid.blindCheck.createPreset({ basePresetId: activePreset.id });
+      await window.milobid.blindCheck.updatePreset(created.id, { profile });
+      setPresets(await window.milobid.blindCheck.listPresets());
       setPresetId(created.id);
       showToast(`内置预设不可修改，已复制为「${created.name}」并保存修改`, 'success');
     } catch (error) {
@@ -486,12 +541,12 @@ export default function BlindCheckPage() {
     setBusy('preset');
     try {
       if (presetDialog.mode === 'create') {
-        const created = await window.yibiao.blindCheck.createPreset({ name: presetDialog.name.trim(), basePresetId: activePreset.id });
-        setPresets(await window.yibiao.blindCheck.listPresets());
+        const created = await window.milobid.blindCheck.createPreset({ name: presetDialog.name.trim(), basePresetId: activePreset.id });
+        setPresets(await window.milobid.blindCheck.listPresets());
         setPresetId(created.id);
         showToast('已创建我的预设', 'success');
       } else {
-        const renamed = await window.yibiao.blindCheck.updatePreset(activePreset.id, { name: presetDialog.name.trim() });
+        const renamed = await window.milobid.blindCheck.updatePreset(activePreset.id, { name: presetDialog.name.trim() });
         setPresets((current) => current.map((preset) => (preset.id === renamed.id ? renamed : preset)));
         showToast('保存成功', 'success');
       }
@@ -507,8 +562,8 @@ export default function BlindCheckPage() {
     if (!activePreset || activePreset.builtin) return;
     setBusy('preset');
     try {
-      setPresets(await window.yibiao.blindCheck.deletePreset(activePreset.id));
-      applyState(await window.yibiao.blindCheck.loadState());
+      setPresets(await window.milobid.blindCheck.deletePreset(activePreset.id));
+      applyState(await window.milobid.blindCheck.loadState());
       setDeleteOpen(false);
       showToast('已删除预设', 'success');
     } catch (error) {
@@ -521,7 +576,7 @@ export default function BlindCheckPage() {
   const toggleCredentialWords = async (enabled: boolean) => {
     setBusy('credential');
     try {
-      applyState(await window.yibiao.blindCheck.setUseCredentialWords(enabled));
+      applyState(await window.milobid.blindCheck.setUseCredentialWords(enabled));
       showToast('保存成功', 'success');
     } catch (error) {
       showToast(errorMessage(error, '保存资信库设置失败'), 'error');
@@ -540,7 +595,8 @@ export default function BlindCheckPage() {
   // 与当前检查结果对应的 AI 复核成功时，修复才能选 AI 修复。
   const reviewReady = review.status === 'success' && Boolean(review.review) && currentSignature !== null && review.inputSignature === currentSignature && result.inputSignature === currentSignature;
   const fixStale = fixResult.status !== 'idle' && fixResult.status !== 'running' && currentSignature !== null && fixResult.inputSignature !== currentSignature;
-  const hasFixedDocument = !isFixRunning && fixResult.status === 'success' && !fixStale && Boolean(fixResult.outputPath);
+  const hasFixedDocument = !isFixRunning && fixResult.status === 'success' && !fixStale && Boolean(fixResult.outputPath)
+    && (!isWebRuntime || (checkReady && !savingFixRules));
   // 修复项开关旁的"当前 N 处"：按最终问题清单里该规则的处数。
   const currentRuleCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -601,7 +657,7 @@ export default function BlindCheckPage() {
           onClick: () => goToOffset(-1),
         },
         // 最后一步把「下一步」换成导出，与投标文件最后一步的「导出 Word」一致。
-        step === 'fix' ? {
+        ...(step === 'fix' ? (!isWebRuntime || hasFixedDocument ? [{
           id: 'export-fixed-document',
           label: savingFixed ? '导出中...' : '导出修复结果',
           icon: <ToolbarDocumentIcon />,
@@ -613,7 +669,7 @@ export default function BlindCheckPage() {
               ? '把修复后的文档导出为 Word，原文件不会被覆盖'
               : '还没有当前文件和预设对应的修复结果',
           onClick: () => { void saveFixedDocument(); },
-        } : {
+        }] : []) : [{
           id: 'next-step',
           label: '下一步',
           icon: <ToolbarArrowRightIcon />,
@@ -621,13 +677,13 @@ export default function BlindCheckPage() {
           disabled: !canGoNext,
           tooltip: nextTooltip,
           onClick: () => goToOffset(1),
-        },
+        }]),
       ],
     },
   ];
 
   const resolveDroppedFilePaths = (files: FileList) =>
-    Array.from(files).map((item) => window.yibiao.file.getPathForFile(item) || '').filter(Boolean);
+    Array.from(files).map((item) => window.milobid.file.getPathForFile(item) || '').filter(Boolean);
 
   const renderUploadStep = () => (
     <>
@@ -698,7 +754,7 @@ export default function BlindCheckPage() {
         <StepHeader kicker="STEP 02" title="格式要求">
           <div className="blind-check-preset-picker">
             <span className="blind-check-preset-picker-label">当前预设</span>
-            <select aria-label="当前预设" value={activePreset.id} onChange={(event) => void selectPreset(event.target.value)} disabled={busy !== null || isExtracting}>
+            <AppSelect aria-label="当前预设" value={activePreset.id} onValueChange={(val) => void selectPreset(val)} disabled={busy !== null || isExtracting}>
               <optgroup label="内置预设">
                 {builtinPresets.map((preset) => <option value={preset.id} key={preset.id}>{preset.name}</option>)}
               </optgroup>
@@ -707,7 +763,7 @@ export default function BlindCheckPage() {
                   {userPresets.map((preset) => <option value={preset.id} key={preset.id}>{preset.name}</option>)}
                 </optgroup>
               )}
-            </select>
+            </AppSelect>
             {activePreset.builtin ? (
               <span className="blind-check-preset-badge">内置</span>
             ) : (
@@ -768,7 +824,10 @@ export default function BlindCheckPage() {
             </div>
           )}
           {activePreset.builtin && (
-            <div className="blind-check-readonly-note">当前为内置参考预设。直接修改会自动复制为"我的预设"，内置预设保持不变；也可点「从招标文件生成」由 AI 按招标文件生成。</div>
+            <div className="blind-check-readonly-note">
+              当前为内置参考预设。直接修改会自动复制为「我的预设」。
+              也可点「从招标文件生成」由 AI 按招标文件生成。
+            </div>
           )}
           {shownPresetTab === 'source' && activePreset.source ? (
             <ExtractionNotice source={activePreset.source} profile={activePreset.profile} />
@@ -806,7 +865,7 @@ export default function BlindCheckPage() {
           <p>{checkTask?.logs?.at(-1) || '正在准备检查。'}</p>
           {isReviewing
             ? <ProgressBar value={50} active label="AI 复核进行中" />
-            : <ProgressBar value={progress} label={`暗标合规检查进度 ${progress}%`} />}
+            : <ProgressBar value={progress} active={isWebRuntime} label={isWebRuntime ? '暗标合规检查进行中' : `暗标合规检查进度 ${progress}%`} />}
         </div>
       );
     }
@@ -922,7 +981,7 @@ export default function BlindCheckPage() {
                 running={isFixRunning}
                 checkReady={checkReady}
                 stale={fixStale}
-                busy={isCheckBusy}
+                busy={isCheckBusy || savingFixRules}
                 reviewReady={reviewReady}
                 onToggle={(ruleId, enabled) => void toggleFixRule(ruleId, enabled)}
                 onStart={() => setFixDialogOpen(true)}

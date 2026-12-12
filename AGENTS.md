@@ -1,61 +1,110 @@
 # AGENTS.md
 
-## 范围
-- 当前有效产品代码在 `client/`。
-- `analytics/` 是独立 Cloudflare Worker API 与 Dashboard：除埋点采集、聚合和查看外，也承载客户端公告、更新日志、资源、插件、按需下载的依赖、模型信息、许可证和 Agent 失败诊断等在线服务；修改上述在线服务协议时同步检查两端。
+本文档是 **MiloBid — AI 标书制作平台（纯 Web 架构）** 的开发规范与架构指南。修改前后端代码前，请先通读本文档与 [`docs/UI_DESIGN_SYSTEM.md`](docs/UI_DESIGN_SYSTEM.md)。
 
-## Client
-- 开发 `client/` 前以及初次对话时，必须先完整阅读 `client/开发说明.md`，保持框架风格一致性。
-- 没有 root `package.json`；客户端命令都先 `cd client`。
-- 安装/验证：`npm ci` 后 `npm run build`。`npm run build` 等价 `tsc --noEmit && vite build`，仓库未配置统一 lint/test 脚本。
-- 开发启动：`npm run dev`，固定 Vite `127.0.0.1:5173 --strictPort` 后再启动 Electron。
-- 打包：`npm run dist:win` / `npm run dist:mac`，配置在 `client/package.json` 的 `build` 字段，产物在 `client/release/`。
-- Electron Main 和 preload 是 CommonJS：`client/electron/**/*.cjs`；Renderer 是 ESM TypeScript：`client/src/**/*.ts(x)`。
-- Renderer 不直接访问 Node、`fs`、`path`、`ipcRenderer`，只通过 `window.yibiao`；改 preload API 时同步 `client/src/shared/types/ipc.ts`。
-- 新业务 IPC 默认只注册/转发，业务逻辑放 `electron/services/*.cjs`；数据库生命周期装配和现有插件编排是例外，不作为普通功能模板。
-- Main 侧文件读写显式使用 UTF-8，并把 Windows 中文路径当默认场景处理。
+## 目录结构与职责
+- `client/`：React 19 + TypeScript + Vite（`vite.web.config.ts`）Web 工作台前端。
+  - `client/src/`：页面、组件与 Web Bridge 适配层。
+  - `client/shared/`：纯 JS/MJS 共享逻辑与模板资源（页眉页脚 SVG 与版式计算 `chrome/`、配图布局 `imageLayout/`、字数统计 `utils/wordCount.cjs`、正文 HTML 模板 `resources/正文模板.html`、排版测量入口 `webWordLayout.mjs`）。
+  - `client/assets/` 与 `client/public/`：MiloBid 品牌 Logo、配图示例、模板预览图与 Favicon 等静态资源。
+  - `client/scripts/build-web-layout.mjs`：将 `shared/webWordLayout.mjs` 打包供 Render Sidecar 使用。
+- `milobid-web/`：Go 后端 API 服务（Echo + PostgreSQL 17 + Goose Migrations + sqlc）。
+  - `milobid-web/sidecars/agent/`：Node Pi Agent Sidecar（负责大模型流式对话、工具调用、阶段校验回调，并在 `desktop/` 中内置暗标预设抽取与复核模块）。
+  - `milobid-web/sidecars/render/`：Node Chromium 渲染 Sidecar（负责 Mermaid、HTML 配图、施工图件高清渲染与 Word 排版测量）。
+  - `milobid-web/deploy/`：Docker Compose、多阶段 Dockerfile 与生产发布脚本。
+- `openxmlhelper/`：.NET C# OpenXmlHelper 进程（Go 通过 stdio 调用，负责 DOCX 拼装、商务底稿编辑、施工图件嵌入与暗标程序修复）。
+- `docs/`：
+  - [`docs/UI_DESIGN_SYSTEM.md`](docs/UI_DESIGN_SYSTEM.md)：Web 前端视觉与表单组件强制规范。
+  - [`docs/milobid-v2/README.md`](docs/milobid-v2/README.md)：MiloBid v2 产品重构、AI 评标、施工图件与商业化闭环规范及落地状态。
+- [`开发交接.md`](开发交接.md)：本地启动、源码地图与部署交接文档。
 
-## Client 架构
-- 主窗口 Renderer 入口：`client/src/main.tsx` -> `AppProviders` -> `WorkspaceDatabaseGate` -> `App` -> `AppShell` / `src/app/AppRouter.tsx`；开发者独立窗口由 `main.tsx` 的 `?window=...` 分支挂载。
-- 新增菜单页面要同步 `src/shared/types/navigation.ts`、`src/app/menuConfig.ts`、`src/app/AppRouter.tsx`、`src/components/Sidebar.tsx` 的图标映射，以及 `analytics/dashboard/public/src/pages/traffic.js` 的埋点路由中文名；页面操作条按需复用 `FloatingToolbar`。
-- 功能代码放 `src/features/<feature>/`；跨功能运行时代码放 `src/shared/`，且不引用 feature。现有 bridge/type barrel 组合 feature 类型是边界例外，不扩展成组件或服务依赖。
-- Renderer 可复用 Prompt 放 `src/shared/prompts/`，feature 或 Main 后台任务专用 Prompt 与对应 service/task 放在一起；不要在产品组件内硬编码大段 Prompt。
-- UI 使用全局 CSS + Radix 基础组件，不使用 Tailwind；用户可见文案用中文。
-- 成功、失败和普通提示走 `shared/ui/ToastProvider` 的 `success` / `error` / `info`，不要用 `alert`；确认或长文案使用 `AppDialog`。
-- 页面根容器保持 `height: 100%`/`min-height: 0`，长内容在页面内部滚动；不要依赖 `body` 全局滚动或为 `FloatingToolbar` 额外留大空白。
+## Web 前端开发规范（`client/`）
+- **开发与构建命令**（在 `client/` 下执行）：
+  - 安装依赖：`npm ci --ignore-scripts --no-audit --no-fund && ./node_modules/.bin/patch-package --error-on-fail --error-on-warn`
+  - 热更新调试：`API_TARGET=http://127.0.0.1:18452 PUBLIC_HOST=127.0.0.1 PUBLIC_PORT=5173 npm run dev`
+  - 类型与生产构建验证：`npm run build`（等价 `tsc --noEmit && vite build --config vite.web.config.ts`）
+  - 排版测量脚本验证：`node scripts/build-web-layout.mjs /tmp/milobid-word-layout.js`
+- **入口与上下文作用域**：
+  - 入口链：`src/main.tsx` -> `AuthGate`（`LoginPage`）-> `App` -> `AppShell` -> `AppRouter`。
+  - 全部后端请求通过 `src/shared/bridge/web.ts` 适配为 `window.milobid.*` -> `/api/*` 与 SSE，自动附带 `Authorization`、`X-Project-Id` 与 `X-Document-Id`；修改接口契约时同步 `src/shared/types/ipc.ts`、`src/shared/bridge/web.ts` 与 `src/shared/bridge/mock.ts`。
+  - `AppRouter` 对 `TechnicalPlanHome` 使用 `key="${projectKey}:${documentId || 'default'}"`，切换项目或项目内文档/方案时自动重置页面状态。
+- **菜单与功能模块**：
+  - 当前一级/二级菜单（`src/app/menuConfig.ts`）：
+    - `dashboard`（工程项目）。左侧菜单和面包屑共用 `menuConfig.ts` 的 `PROJECTS_LABEL`，浏览器标题为「工程项目 | MiloBid」。
+    - `bid-generation` 下有 `technical-plan`（标书编制工作台）与 `feasibility-report`（可行性研究报告 Beta）。
+    - `template-settings`（排版模板中心）
+    - `knowledge-base`：`document-knowledge-base`（文档知识库）、`credential-library`（企业资信库）、`image-knowledge-base`（暂不可用占位）
+    - `bid-check`：`ai-evaluation`（AI 模拟评标与多方案择优）、`duplicate-check`（标书查重）、`rejection-check`（废标项检查）、`blind-check`（暗标合规检查）
+    - `settings`（仅管理员/所有者可见：模型与预设配置、解析器、商业化与服务工单管理、存储与关于）及开发者模式 `developer-*` 测试页。
+  - 新增菜单页面须同步 `src/shared/types/navigation.ts`、`src/app/menuConfig.ts`、`src/app/AppRouter.tsx` 与 `src/components/Sidebar.tsx`。
+  - **已移除模块**：独立产物库页（`AssetsPage`）和 Word 批量转换/双层 PDF（`dual-layer-pdf` / `wordconvert`）已彻底移除，不得恢复或新增引用。
+- **UI 设计规范红线（必守）**：
+  - 严格遵循 [`docs/UI_DESIGN_SYSTEM.md`](docs/UI_DESIGN_SYSTEM.md)（Linear / Stripe 清透现代蓝灰风格，Tokens 定义在 `src/styles/tokens.css` 与 `src/styles/milobid-theme.css`）。
+  - **零原生 `<select>`**：严禁在任何页面或弹窗中新增原生 `<select>`，统一使用 `shared/ui` 的 `AppSelect`。
+  - 表单控件统一使用 `AppInput`、`AppTextarea`、`AppField`、`InputWithAction`、`AppSwitch`、`AppDialog`、`useToast`、`EmptyState`、`ProgressBar`、`FloatingToolbar` 与 `--yb-control-*` 变量，禁止硬编码旧版散落色值。
+  - `MarkdownRenderer` 渲染 AI、Agent 或不可信内容时必须显式传 `allowRawHtml={false}`。
+  - `AgentQuestionDialogProvider` 支持最小化为悬浮胶囊并同步后端最新待答状态。
 
-## 数据与流程
-- 配置存到 Electron `userData/user_config.json`；业务工作区存到 `userData/workspace/`；结构化业务状态的权威存储是 `userData/workspace/yibiao.sqlite`。运行时 schema/migration 以 `electron/services/sqliteDatabase.cjs` 为准，改表时同步根目录 `sql/workspace_schema.sql`；技术方案旧 `technical_plan.json` 仅是启动清理对象，不得继续读写。
-- Renderer 只用 `localStorage` 存轻量 UI 偏好；草稿、API Key、流程状态以及业务正文都走 Main 侧存储/IPC。
-- 技术方案除文件导入/展示外，标书分析、目录、全局事实和正文等耗时流程都在 Electron Main 后台任务中运行，并持续写入对应 SQLite Store；页面卸载不应取消任务。
-- 技术方案目录与正文以 `technical_plan_outline_nodes`（Renderer 对应 `outlineData.outline[*].content`）为权威。`saveOutline()` 的 `reason` 是持久化协议：`replace` 清空全部旧正文，`edit` / `delete` / `add-*` 只使受影响节点失效，`sort` 只改变顺序和显示编号，保持节点 ID、正文文件名和相关状态不变；不要在 Renderer 复制清理规则。
-- 技术方案节点 `id` 是程序分配的稳定 UUID；`number` 按目录树顺序计算，仅供展示和章节编号。数据库以 `node_id` 关联、`parent_node_id` 表示父子关系、`sort_order` 表示同级顺序；不得从 ID 推算编号、层级或顺序。
-- Mermaid 只用于技术方案正文生成：Agent 生成源码后，由 Main 的 `localImageRenderService.cjs` 立即在本地转成图片，正文以 figure 引用。Markdown 中的 `mermaid` 代码块不再预览或转图，按普通代码块处理。
-- `MarkdownRenderer` 当前默认允许原始 HTML；AI、Agent、远程公告等非本地可信内容必须显式传 `allowRawHtml={false}`，只有明确需要保留本地解析 HTML 时才开启。
+## 工程项目与标书编制
 
-## 聚焦验证
-- 改 Renderer/TypeScript：`cd client; npm run build`。
-- 改 Electron Main/preload：先在 `client/` 下运行 `node --check electron\preload.cjs` 或对应 `.cjs` 文件，再跑 `npm run build`；涉及窗口/IPC 还要 `npm run dev` 手动打开验证。
-- 改 SQLite Store、migration 或 native 模块：增加 `npm run smoke:electron-native`。
-- 改依赖：`cd client; npm audit`。
-- `npm run build` 可能只有既有 chunk 体积警告；不要把它当失败，除非命令退出非 0。
+- 空工作区从「新建工程项目」开始。`POST /api/projects/current` 在没有工程时返回 `data: null`。`/api/documents` 的列表接口在没有文稿时返回空列表。由用户发起工程与文稿创建，已有工程和文稿沿用其保存进度。
+- `DashboardPage` 与 `ProjectFoundationPanel` 按「上传并解析主招标文件 → 核对并确认评分办法与废标项 → 确认工程事实底账」开放操作，默认展开当前步骤。待投标范围和评分核对完成后开放底账，底料确认后突出「开始编制」或「继续编制」。
+- 标书编制保留「大纲与版式 → 正文与施工图件 → 质检与交付」三个阶段。旧的 `step` 仍用于读取历史项目，大纲生成前由 Go 校验当前标段的已确认底料。
+- `internal/service/project_foundation.go` 管理按标段存储的共享底料与版本。`POST /api/technical-plan/save-project-foundation` 使用 `confirmAnalysis` 提交评分核对，使用 `confirm` 提交底账确认。保存时校验客户端提交的版本。
+- 文稿快照保存各方案的编写口径和底料引用版本。大纲保存成功后记录引用版本。补遗或资料变更使旧底料确认失效，并提示复核受影响的方案。保留已有大纲、正文和任务记录，复核完成后可通过 `POST /api/technical-plan/review-project-foundation` 更新该方案的引用版本。
 
-## 发布
-- `.github/workflows/release.yml` 只在推送 `v*` tag 或手动输入 `tag_name` 时发布客户端。
-- Release CI 使用 Node 22，在 `client/` 下 `npm ci`，从 tag 同步 `package.json` 版本，再用 `electron-builder --publish never` 构建并由 `gh release upload` 上传产物。
-- 正式发布会用私钥生成构建证明，但尚未接入 Windows/macOS 操作系统代码签名；未签名提示是已知发布约束，不要在普通功能改动里临时绕过。
+## Go 后端开发规范（`milobid-web/`）
+- **路由与鉴权**：
+  - 路由装配在 `internal/http/server/router.go`；CORS 放行 `X-Project-Id`、`X-Document-Id` 并暴露 `X-Preview-Truncated`、`X-Preview-Limit`、`X-Preview-Total-Pages` 等预览响应头。
+  - `internal/http/middleware/auth.go` 注入租户、角色、`X-Project-Id`（`CtxProject`）与 `X-Document-Id`（`CtxDocument`）；全局设置、模型预设、商业化配置、充值与协助工单管理接口必须挂 `middleware.RequireAdministrator`。
+- **数据库与增量迁移**：
+  - 所有表结构变更通过 `internal/db/migrations/` 下的 Goose SQL 迁移顺序追加（当前最新 `00038_bid_documents.sql`），保持向上兼容旧项目数据并配套 Down 脚本。
+  - 核心新增表与列：
+    - `00033_technical_plan_v2_config.sql`：`technical_plan_generation_config` 新增 `bid_format_mode`、`service_tier`、`target_pages`。
+    - `00034_bid_variants_and_evaluation.sql`：`bid_plan_variants`、`bid_evaluations`、`bid_evaluation_items`。
+    - `00035_engineering_charts.sql`：`project_engineering_charts`（施工进度计划图 & 现场总平面布置图）。
+    - `00036_commercial_and_orders.sql`：租户商业化配置、积分/额度流水、工程师协助工单与 SMTP 邮件交付记录。
+    - `00037_model_presets_default.sql`：`service_tier` 默认值改为 `''`（跟随工作区默认模型或选中管理员模型预设 ID）。
+    - `00038_bid_documents.sql`：`bid_documents` 主表（支持 6 类项目内文档：`technical_plan` / `business_response` / `special_scheme` / `feasibility_report` / `clarification` / `custom_text`），并将 `document_id` / `active_document_id` 下沉至大纲、正文、配置、任务、图件、资产和评标表。
+- **核心业务服务（`internal/service/`）**：
+  - `document/`（`/api/documents/*`）：一项目多方案/多文本 CRUD、克隆、激活切换、主方案设定与摘要统计。
+  - `variant/`（`/api/variants/*`）：多方案快照、批量策略生成（上限 10 份）与激活择优。
+  - `evaluation/`（`/api/evaluation/*`）：按真实招标评分细则逐条打分、启动时自动恢复僵死任务（`RecoverStale`）、一键按建议修订对应小节。
+  - `charts/`（`/api/charts/*`）：AI 初始化工序、CPM 关键线路计算、甘特图/双代号网络图与底图矢量平面图渲染（支持暗标灰度转换）、导出时经 `openxml/engineering_figure.go` 自动嵌入 DOCX 与 PDF 预览。
+  - `commercial/`（`/api/commercial/*`）：额度台账、前 5 页试看截断与付费解锁导出、工程师协助工单流转、加密 SMTP 成品发信（超 15 MiB 自动切换 72 小时签名下载链接）。
+  - `settings/tier_routing.go`：支持管理员配置最多 20 条文本模型预设（`ModelPreset`），真实 API Key 加密存入 `tenant_secrets.text_model_profile_keys["preset:"+ID]`，绝不落盘至明文 JSONB；向下兼容历史 `silver`/`gold` 结构。
+  - `docparse/`：`drawing_vision.go` 支持施工图纸与扫描件多模态工程要点提取（≤20 MB PNG/JPG/WebP/GIF，BMP 自动转 PNG，支持 tesseract 降级）；`spreadsheet_boq.go` 支持大体积或多 Sheet Excel 工程量清单结构化摘要提炼。
+  - `agent/`：支持长篇分批写作校验、流式事件归一化、一致性审计与标书检查的可恢复流错误/空回复重试，以及 `ask_user` 中断态透传（`sidecars/agent/src/index.mjs`）。
+- **业务不变式**：
+  - 技术方案目录节点使用稳定 UUID；`saveOutline()` 严格遵循 `replace` / `edit` / `delete` / `add-*` / `sort` 清理协议。
+  - 所有长耗时 AI 任务必须持久化到任务表，支持页面刷新恢复与断点续跑。
+  - 修改 Word 导出或图件嵌入时，必须保证 DOCX 结构完整、A4 PDF 分页预览正常且暗标图件保持黑白。
 
-## Analytics
-- Worker：`cd analytics\worker; npm install; npm run dev` 或 `npm run deploy`。
-- Dashboard：`cd analytics\dashboard; npm install; npm run dev` 或 `npm run deploy`。
-- `analytics/scripts/deploy-if-changed.mjs` 在 Cloudflare Workers CI 下只部署对应目录变化；强制部署用 `FORCE_DEPLOY=1 npm run deploy`。
-- 生产 API Worker 所在 Cloudflare 账户已启用 Workers Paid Plan；当前允许使用 5 个统计 Cron 和独立的模型信息同步 Cron，不要再按免费计划 5 个 Cron 上限要求合并任务。
-- 不把 `ACCOUNT_ID`、`ADMIN_TOKEN`、`ANALYTICS_API_TOKEN` 等密钥写入仓库；Worker 配置保留 `keep_vars: true`，不要在 `wrangler.jsonc` 增加 `secrets.required`。
-- 禁止删除、绕过或弱化任何埋点、统计、Analytics Dashboard 展示和 Worker 聚合逻辑；如确需调整，必须等价保留统计能力并说明影响。
+## 聚焦验证与交付检查
+- 前端类型与构建：
+  ```sh
+  cd client && npm run build
+  ```
+- Go 后端全量单测：
+  ```sh
+  cd milobid-web && go test -mod=readonly -p 2 ./...
+  ```
+- 端到端冒烟（隔离 Docker Compose）：
+  ```sh
+  sh milobid-web/scripts/acceptance/run.sh "$PWD" /dev/null /tmp/milobid-smoke all --parse-only
+  ```
+- 工程流程改动应覆盖空工作区、评分确认门槛、已有项目续做、方案口径隔离及补遗保留稿件。数据库回归与本轮验证范围见 [开发交接](开发交接.md#验证与发布)。
+- UI 改动提交前，必须完成 [`docs/UI_DESIGN_SYSTEM.md`](docs/UI_DESIGN_SYSTEM.md) 第 4 节自查清单（零 `<select>`、无散落硬编码色值、弹窗浮层不被裁切）。
+- 涉及权限、密钥或商业化配置变更时，同时验证前端角色可见性与后端中间件/接口拦截。
+
+## 代码修改后的本地服务更新
+
+- 每次完成会影响运行的代码、静态资源、依赖或配置修改并通过对应验证后，交付前必须主动更新本地 `milobid-dev` 的 `api` 和 `web`。即使本次只改一端，也执行前后端更新和健康检查，无需等待用户另行要求重启。
+- 按 [代码修改后更新本地服务](开发交接.md#代码修改后更新本地服务) 执行。先构建，再替换 `api` 和 `web` 容器，沿用现有开发数据库和存储卷。验证本地工作台和 Go API 均可用。若 Vite 已在运行，同时检查热更新入口和 API 代理。
+- 更新范围是本地开发服务。纯文档修改无需更新服务。构建、启动或健康检查失败时，先排查并重试，交付时如实说明服务状态和失败原因。
 
 ## 必须遵守的原则
 - 尽量保持整体编码风格统一；前端组件和样式优先封装、复用现有实现。
-- 当用户提出功能异常时，不要猜原因；先真实排查代码和复现链路，按需增加诊断日志，精准定位后再修复。
-- 这是一个开源客户端项目，前端后端等所有数据传输层都在用户本地客户端上，Electron Renderer、preload、Main 和内部 IPC 属于用户本机可信边界，不在层级间重复堆叠参数校验，只在用户输入层进行校验，进入软件传输之后，任何层级间不用校验。
-- 这是一个开源客户端项目，前端后端等所有数据传输层都在用户本地客户端上，客户不会自己攻击自己，不会恶意使用程序，所以不需要加过多安全性兜底。
-- 严格遵守用户命令。额外想法只在 Plan 阶段提出；进入 Build 阶段后仅执行确认方案，如需增加范围必须先向用户确认。
+- 当出现功能异常时，不要猜原因；先真实排查代码和复现链路，精准定位后再修复。
+- 涉及鉴权、租户隔离、管理员权限、密钥加密与商业化解锁的接口必须在 Go 后端严格校验。
+- 严格遵守用户命令，额外想法仅在方案讨论阶段提出；执行阶段不擅自扩范围。

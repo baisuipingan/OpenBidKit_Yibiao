@@ -13,7 +13,7 @@
   gap: 12px;
   width: 100%;
   overflow: visible;
-  padding-bottom: 24px;
+  padding-bottom: 96px;
 }
 
 .settings-page-section {
@@ -52,12 +52,12 @@
 
 .settings-tab.is-active {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.12);
+  background: rgba(79, 70, 229, 0.12);
 }
 
 .settings-tab:hover:not(.is-active) {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.06);
+  background: rgba(79, 70, 229, 0.06);
 }
 
 /* [8971-8973] (rewritten) settings-page-section second decl (overflow hidden) */
@@ -142,14 +142,24 @@ fieldset.settings-list {
 .settings-row textarea,
 .settings-row .settings-readonly-value {
   width: 100%;
-  min-height: 36px;
-  padding: 8px 12px;
+  min-height: var(--yb-control-height-md);
+  padding: 7px 12px;
   color: var(--yb-text);
   font-size: 13px;
-  background-color: #eef3fa;
-  border: 1px solid #ccd6e3;
-  border-radius: var(--yb-radius-md);
+  background-color: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius);
   outline: none;
+  transition:
+    background-color var(--yb-duration-fast) ease,
+    border-color var(--yb-duration-fast) ease,
+    box-shadow var(--yb-duration-fast) ease;
+}
+
+.settings-row input:hover:not(:disabled):not(:focus),
+.settings-row textarea:hover:not(:disabled):not(:focus) {
+  background-color: var(--yb-control-bg-hover);
+  border-color: var(--yb-control-border-hover);
 }
 
 .settings-row .settings-readonly-value {
@@ -159,7 +169,10 @@ fieldset.settings-list {
 }
 
 .settings-row select {
-  padding-right: 42px;
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 36px;
 }
 
 .settings-row textarea {
@@ -265,7 +278,7 @@ fieldset.settings-list {
 .font-picker-option:hover,
 .font-picker-option.is-selected {
   color: var(--yb-primary-deep);
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
 }
 
 .font-picker-empty {
@@ -303,26 +316,35 @@ fieldset.settings-list {
 .export-bullet-option.is-active {
   background: #ffffff;
   border-color: var(--yb-primary-deep);
-  box-shadow: 0 0 0 3px rgba(33, 116, 253, 0.14);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
 }
 
 .settings-row input:focus,
 .settings-row select:focus,
 .settings-row textarea:focus {
-  background-color: #ffffff;
-  border-color: rgba(33, 116, 253, 0.5);
+  background-color: var(--yb-control-bg-focus);
+  border-color: var(--yb-control-border-focus);
   box-shadow: var(--yb-focus-ring);
 }
 
 .input-with-action {
   display: grid;
   width: 100%;
-  min-height: 36px;
+  min-height: var(--yb-control-height-md);
   grid-template-columns: minmax(0, 1fr) auto;
   overflow: hidden;
-  background: #eef3fa;
-  border: 1px solid #ccd6e3;
-  border-radius: var(--yb-radius-md);
+  background: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius);
+  transition:
+    background-color var(--yb-duration-fast) ease,
+    border-color var(--yb-duration-fast) ease,
+    box-shadow var(--yb-duration-fast) ease;
+}
+
+.input-with-action:hover:not(:focus-within) {
+  background: var(--yb-control-bg-hover);
+  border-color: var(--yb-control-border-hover);
 }
 
 .input-with-action.has-password-reveal {
@@ -330,8 +352,8 @@ fieldset.settings-list {
 }
 
 .input-with-action:focus-within {
-  background: #ffffff;
-  border-color: rgba(33, 116, 253, 0.5);
+  background: var(--yb-control-bg-focus);
+  border-color: var(--yb-control-border-focus);
   box-shadow: var(--yb-focus-ring);
 }
 
@@ -376,7 +398,7 @@ fieldset.settings-list {
 .input-with-action-icon-button:hover:not(:disabled),
 .input-with-action-icon-button[aria-pressed="true"]:not(:disabled) {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
 }
 
 .input-with-action-icon-button:disabled {
@@ -396,7 +418,7 @@ fieldset.settings-list {
 
 .input-with-action-button:hover:not(:disabled) {
   color: var(--yb-primary-deep);
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
 }
 
 .input-with-action-button:disabled {
@@ -475,13 +497,13 @@ fieldset.settings-list {
 
 .official-account-form input {
   width: 100%;
-  min-height: 38px;
-  padding: 8px 12px;
+  min-height: var(--yb-control-height-md);
+  padding: 7px 12px;
   color: var(--yb-text);
   font-size: 13px;
-  background: #eef3fa;
-  border: 1px solid #ccd6e3;
-  border-radius: var(--yb-radius-md);
+  background: var(--yb-control-bg);
+  border: 1px solid var(--yb-control-border);
+  border-radius: var(--yb-control-radius);
 }
 
 .official-account-form .input-with-action input {
@@ -498,88 +520,6 @@ fieldset.settings-list {
 
 .official-account-dialog {
   width: min(480px, calc(100vw - 32px));
-}
-
-.official-model-setup-dialog {
-  width: min(488px, calc(100vw - 32px));
-  padding: clamp(20px, 5vw, 32px);
-}
-
-.official-model-setup-choices {
-  display: grid;
-  gap: 10px;
-  min-height: 0;
-  overflow: auto;
-}
-
-.official-model-setup-official,
-.official-model-setup-custom {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.official-model-setup-official {
-  min-height: 126px;
-  padding: clamp(14px, 4vw, 22px);
-  color: var(--yb-surface);
-  background: linear-gradient(120deg, var(--yb-primary-deep), var(--yb-violet));
-  border: 0;
-  border-radius: var(--yb-radius-lg);
-}
-
-.official-model-setup-official strong {
-  display: block;
-  font-size: clamp(17px, 4.6vw, 24px);
-  line-height: 1.4;
-}
-
-.official-model-setup-official small {
-  display: block;
-  margin-top: 6px;
-  color: color-mix(in srgb, var(--yb-surface) 90%, transparent);
-  font-size: 13px;
-}
-
-.official-model-setup-arrow {
-  display: grid;
-  flex: 0 0 36px;
-  height: 36px;
-  place-items: center;
-  background: color-mix(in srgb, var(--yb-surface) 16%, transparent);
-  border-radius: var(--yb-radius-pill);
-}
-
-.official-model-setup-official:hover .official-model-setup-arrow {
-  background: color-mix(in srgb, var(--yb-surface) 28%, transparent);
-}
-
-.official-model-setup-custom {
-  padding: 13px 16px;
-  color: var(--yb-text);
-  background: var(--yb-bg);
-  border: 1px solid var(--yb-border);
-  border-radius: var(--yb-radius-md);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.official-model-setup-custom:hover {
-  border-color: var(--yb-primary);
-}
-
-.official-model-setup-official:focus-visible,
-.official-model-setup-custom:focus-visible {
-  outline: 2px solid var(--yb-primary);
-  outline-offset: -3px;
-}
-
-.official-model-setup-later {
-  justify-self: center;
-  color: var(--yb-text-soft);
 }
 
 /* 充值复用支持开源的暖色弹窗及金额卡片，商品内容独立滚动。 */
@@ -805,22 +745,9 @@ fieldset.settings-list {
 }
 
 .official-source-select {
-  min-width: 0;
+  width: auto;
+  min-width: 140px;
   max-width: 280px;
-  min-height: 32px;
-  padding: 4px 32px 4px 10px;
-  color: var(--yb-text);
-  font-size: 13px;
-  background-color: #eef3fa;
-  border: 1px solid #ccd6e3;
-  border-radius: var(--yb-radius-md);
-  outline: none;
-}
-
-.official-source-select:focus {
-  background-color: #ffffff;
-  border-color: rgba(33, 116, 253, 0.5);
-  box-shadow: var(--yb-focus-ring);
 }
 
 .official-api-table.official-orders-table {
@@ -964,7 +891,7 @@ fieldset.settings-list {
 .official-api-tab:hover,
 .official-api-tab.is-active {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.06);
+  background: rgba(79, 70, 229, 0.06);
 }
 
 .official-api-tab.is-active {
@@ -1054,8 +981,8 @@ fieldset.settings-list {
   color: var(--yb-primary);
   font-size: 13px;
   font-weight: 800;
-  background: rgba(33, 116, 253, 0.1);
-  border: 1px solid rgba(33, 116, 253, 0.16);
+  background: rgba(79, 70, 229, 0.1);
+  border: 1px solid rgba(79, 70, 229, 0.16);
   border-radius: var(--yb-radius-md);
 }
 
@@ -1069,7 +996,7 @@ fieldset.settings-list {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  margin: 16px 24px 12px;
+  margin: 0 24px 12px;
   padding: 12px 16px;
   background: #ffffff;
   border: 1px solid var(--yb-border-soft);
@@ -1161,7 +1088,7 @@ fieldset.settings-list {
 
 .agent-self-check-status.is-checking em {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
 }
 
 .agent-self-check-status.is-normal em {
@@ -1282,7 +1209,7 @@ fieldset.settings-list {
 }
 
 .agent-self-check-step.is-running {
-  border-color: rgba(33, 116, 253, 0.24);
+  border-color: rgba(79, 70, 229, 0.24);
 }
 
 .agent-diagnostic-section {
@@ -1303,7 +1230,7 @@ fieldset.settings-list {
 }
 
 .agent-diagnostic-section.is-running {
-  border-color: rgba(33, 116, 253, 0.24);
+  border-color: rgba(79, 70, 229, 0.24);
 }
 
 .agent-diagnostic-section.is-error {
@@ -1358,7 +1285,7 @@ fieldset.settings-list {
 
 .agent-diagnostic-section.is-running .agent-diagnostic-section-head em {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
 }
 
 .agent-diagnostic-section.is-error .agent-diagnostic-section-head em {
@@ -1465,7 +1392,7 @@ fieldset.settings-list {
 .agent-tool-check-item.is-pending em,
 .agent-tool-check-item.is-running em {
   color: var(--yb-primary);
-  background: rgba(33, 116, 253, 0.1);
+  background: rgba(79, 70, 229, 0.1);
 }
 
 .agent-tool-check-item.is-warning {
@@ -1555,8 +1482,8 @@ fieldset.settings-list {
   color: var(--yb-text-soft);
   font-size: 13px;
   line-height: 1.55;
-  background: rgba(33, 116, 253, 0.06);
-  border: 1px solid rgba(33, 116, 253, 0.12);
+  background: rgba(79, 70, 229, 0.06);
+  border: 1px solid rgba(79, 70, 229, 0.12);
   border-radius: var(--yb-radius-md);
 }
 
@@ -1619,13 +1546,13 @@ fieldset.settings-list {
   color: var(--yb-primary);
   font-size: 11px;
   font-weight: 800;
-  background: rgba(33, 116, 253, 0.1);
-  border: 1px solid rgba(33, 116, 253, 0.14);
+  background: rgba(79, 70, 229, 0.1);
+  border: 1px solid rgba(79, 70, 229, 0.14);
   border-radius: var(--yb-radius-pill);
 }
 
 .parser-help-table thead .parser-help-col-primary {
-  background: linear-gradient(180deg, rgba(33, 116, 253, 0.12) 0%, rgba(248, 250, 253, 0.95) 100%);
+  background: linear-gradient(180deg, rgba(79, 70, 229, 0.12) 0%, rgba(248, 250, 253, 0.95) 100%);
 }
 
 .parser-help-table thead .parser-help-col-accent {
@@ -1670,13 +1597,13 @@ fieldset.settings-list {
   background: var(--yb-bg);
   border: 1px solid var(--yb-border-soft);
   border-radius: var(--yb-radius-xl);
-  box-shadow: 0 12px 28px rgba(33, 116, 253, 0.06);
+  box-shadow: 0 12px 28px rgba(79, 70, 229, 0.06);
 }
 
 .about-update-card {
   align-content: start;
   background:
-    radial-gradient(circle at top right, rgba(33, 116, 253, 0.16), transparent 42%),
+    radial-gradient(circle at top right, rgba(79, 70, 229, 0.16), transparent 42%),
     linear-gradient(135deg, #ffffff, #f7fbff);
 }
 
@@ -1697,8 +1624,8 @@ fieldset.settings-list {
   color: var(--yb-primary);
   font-size: 12px;
   font-weight: 800;
-  background: rgba(33, 116, 253, 0.08);
-  border: 1px solid rgba(33, 116, 253, 0.12);
+  background: rgba(79, 70, 229, 0.08);
+  border: 1px solid rgba(79, 70, 229, 0.12);
   border-radius: var(--yb-radius-pill);
 }
 
@@ -1715,10 +1642,6 @@ fieldset.settings-list {
   color: var(--yb-text-soft);
   font-size: 13px;
   line-height: 1.7;
-}
-
-.about-attribution {
-  margin: 0 0 4px;
 }
 
 .about-links-list {
@@ -1788,7 +1711,7 @@ fieldset.settings-list {
 }
 
 .about-links-activate:hover {
-  border-color: rgba(33, 116, 253, 0.28);
+  border-color: rgba(79, 70, 229, 0.28);
   transform: translateY(-1px);
 }
 
@@ -1861,11 +1784,11 @@ fieldset.settings-list {
   padding: 18px;
   color: var(--yb-text-soft);
   background:
-    radial-gradient(circle at top left, rgba(33, 116, 253, 0.14), transparent 36%),
+    radial-gradient(circle at top left, rgba(79, 70, 229, 0.14), transparent 36%),
     linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(248, 251, 255, 0.92));
-  border: 1px solid rgba(33, 116, 253, 0.16);
+  border: 1px solid rgba(79, 70, 229, 0.16);
   border-radius: var(--yb-radius-lg);
-  box-shadow: 0 12px 28px rgba(33, 116, 253, 0.07);
+  box-shadow: 0 12px 28px rgba(79, 70, 229, 0.07);
 }
 
 .privacy-statement-head {
@@ -1881,8 +1804,8 @@ fieldset.settings-list {
   font-weight: 800;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  background: rgba(33, 116, 253, 0.1);
-  border: 1px solid rgba(33, 116, 253, 0.16);
+  background: rgba(79, 70, 229, 0.1);
+  border: 1px solid rgba(79, 70, 229, 0.16);
   border-radius: var(--yb-radius-pill);
 }
 
@@ -1909,7 +1832,7 @@ fieldset.settings-list {
   gap: 10px;
   padding: 16px;
   background: rgba(255, 255, 255, 0.86);
-  border: 1px solid rgba(33, 116, 253, 0.12);
+  border: 1px solid rgba(79, 70, 229, 0.12);
   border-radius: var(--yb-radius-lg);
 }
 

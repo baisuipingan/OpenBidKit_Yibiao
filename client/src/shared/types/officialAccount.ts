@@ -8,6 +8,7 @@ export interface OfficialAccountSource {
 export interface OfficialAccountState {
   status: 'loading' | 'signed-out' | 'signed-in';
   clientId: string;
+  canEnableAnonymous?: boolean;
   identityType: 'anonymous' | 'email' | null;
   error: string;
   email: string | null;

@@ -4,10 +4,10 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
-using Yibiao.OpenXmlHelper.Ooxml;
+using MiloBid.OpenXmlHelper.Ooxml;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 sealed class ExtractChapterSpec
 {
@@ -30,6 +30,8 @@ sealed class ExtractChaptersRequest
     public string Action { get; set; } = "";
     public List<string> Sources { get; set; } = [];
     public List<ExtractChapterSpec> Chapters { get; set; } = [];
+    public Dictionary<string, List<int>>? ExcludedBlocks { get; set; }
+    public Dictionary<string, Dictionary<int, List<int>>>? ExcludedTableRows { get; set; }
     public string Output { get; set; } = "";
 }
 
@@ -84,7 +86,18 @@ static class ExtractChaptersAction
             var session = WordWorkspace.OpenSources(workspace, sourcePaths);
             try
             {
-                var matches = ResolveChapters(workspace, session, chapters);
+                var excluded = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in request.ExcludedBlocks ?? [])
+                {
+                    var source = ResolveSource(workspace, session, item.Key);
+                    if (source is null || item.Value.Any(index => index < 0 || index >= source.Blocks.Count))
+                    {
+                        return JobResult.Fail("标段的 Word 块范围无效");
+                    }
+                    excluded[source.Path] = item.Value.ToHashSet();
+                }
+                var excludedRows = TenderTableRows.Resolve(session, request.ExcludedTableRows);
+                var matches = ResolveChapters(workspace, session, chapters, excluded, excludedRows.Count > 0);
                 var missing = matches.Where(item => item.Error is not null).Select(item => item.Error!).ToList();
                 if (missing.Count > 0)
                 {
@@ -118,9 +131,11 @@ static class ExtractChaptersAction
                         .Select(item => item.Hit!.BlockIndex)
                         .ToHashSet();
                     var blocks = session[hit.SourcePath].Blocks;
-                    return (Match: match, Range: ExtendRange(blocks, match.Range ?? GetRange(blocks, hit.BlockIndex, otherStarts), otherStarts));
+                    var range = ExtendRange(blocks, match.Range ?? GetRange(blocks, hit.BlockIndex, otherStarts), otherStarts);
+                    if (excluded.TryGetValue(hit.SourcePath, out var skipped)) range.RemoveAll(block => skipped.Contains(block.BlockIndex));
+                    return (Match: match, Range: range);
                 }).ToList();
-                var kept = KeepSelectedBlocks(session, ranges);
+                var kept = KeepSelectedBlocks(session, ranges, excludedRows);
 
                 foreach (var (match, range) in ranges)
                 {
@@ -162,6 +177,7 @@ static class ExtractChaptersAction
 
                 // 投标模版不保留招标原件的批注：清空壳文档时批注条目已随标记删除，再去掉各章带进来的批注标记，避免引用指向不存在的批注。
                 WordStructure.RemoveAllComments(destPart);
+                WordStructure.EnsureTableProperties(destBody);
                 destPart.Document.Save();
                 var chapterRangeFile = new TemplateChapterRangeFile { Chapters = chapterRanges };
                 File.WriteAllText(
@@ -188,7 +204,7 @@ static class ExtractChaptersAction
         }
     }
 
-    static List<ChapterMatch> ResolveChapters(string workspace, Dictionary<string, SourceDocument> session, List<ExtractChapterSpec> chapters)
+    static List<ChapterMatch> ResolveChapters(string workspace, Dictionary<string, SourceDocument> session, List<ExtractChapterSpec> chapters, Dictionary<string, HashSet<int>> excluded, bool hasExcludedRows)
     {
         var result = new List<ChapterMatch>();
         foreach (var chapter in chapters)
@@ -231,7 +247,7 @@ static class ExtractChaptersAction
                 continue;
             }
 
-            var hit = FindByTitle(session, lookupTitle, chapter.Source, workspace);
+            var hit = FindByTitle(session, lookupTitle, chapter.Source, workspace, excluded, hasExcludedRows);
             if (hit is null)
             {
                 result.Add(new ChapterMatch(chapter, null, null, $"招标原文中找不到：{lookupTitle}"));
@@ -265,7 +281,7 @@ static class ExtractChaptersAction
             string.Equals(Path.GetFileName(item.Path), Path.GetFileName(source), StringComparison.OrdinalIgnoreCase));
     }
 
-    static BlockInfo? FindByTitle(Dictionary<string, SourceDocument> session, string title, string sourceHint, string workspace)
+    static BlockInfo? FindByTitle(Dictionary<string, SourceDocument> session, string title, string sourceHint, string workspace, Dictionary<string, HashSet<int>> excluded, bool hasExcludedRows)
     {
         IEnumerable<SourceDocument> sources = session.Values;
         var hinted = ResolveSource(workspace, session, sourceHint);
@@ -280,7 +296,8 @@ static class ExtractChaptersAction
         {
             foreach (var block in source.Blocks)
             {
-                if (block.Kind != "paragraph")
+                if (block.Kind != "paragraph" ||
+                    (excluded.TryGetValue(source.Path, out var skipped) && skipped.Contains(block.BlockIndex)))
                 {
                     continue;
                 }
@@ -290,6 +307,11 @@ static class ExtractChaptersAction
                 {
                     bestScore = score;
                     best = block;
+                }
+                else if (score == bestScore && score > 0 && (excluded.Count != 0 || hasExcludedRows))
+                {
+                    // A scoped extraction must be unambiguous among retained headings.
+                    best = null;
                 }
             }
         }
@@ -359,7 +381,8 @@ static class ExtractChaptersAction
     /// </summary>
     static Dictionary<string, KeptBlocks> KeepSelectedBlocks(
         Dictionary<string, SourceDocument> session,
-        IEnumerable<(ChapterMatch Match, List<BlockInfo> Range)> ranges)
+        IEnumerable<(ChapterMatch Match, List<BlockInfo> Range)> ranges,
+        Dictionary<(string Path, int Block), HashSet<int>> excludedRows)
     {
         var result = new Dictionary<string, KeptBlocks>(StringComparer.OrdinalIgnoreCase);
         foreach (var group in ranges.GroupBy(item => item.Match.Hit!.SourcePath, StringComparer.OrdinalIgnoreCase))
@@ -367,7 +390,15 @@ static class ExtractChaptersAction
             var selected = group.SelectMany(item => item.Range).Select(block => block.BlockIndex).ToHashSet();
             var clones = session[group.Key].Blocks.Select(block => block.Element.CloneNode(true)).ToList();
             var container = new Wp.Body(clones);
-            WordStructure.RemoveRange(clones.Where((_, index) => !selected.Contains(index)).ToList(), keepEnclosedBookmarks: false);
+            var removed = clones.Where((_, index) => !selected.Contains(index)).ToList();
+            foreach (var index in selected)
+            {
+                if (excludedRows.TryGetValue((group.Key, index), out var rows) && clones[index] is Wp.Table table)
+                {
+                    removed.AddRange(TenderTableRows.PrepareRemoval(table, rows));
+                }
+            }
+            WordStructure.RemoveRange(removed, keepEnclosedBookmarks: false);
             result[group.Key] = new KeptBlocks(container, selected.ToDictionary(index => index, index => clones[index]));
         }
         return result;

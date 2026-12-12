@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Wp = DocumentFormat.OpenXml.Wordprocessing;
 
-namespace Yibiao.OpenXmlHelper.Jobs;
+namespace MiloBid.OpenXmlHelper.Jobs;
 
 /// <summary>
 /// 把扫描结果写成模版提取 Agent 通读的文字：按章节分组，每个非空段落一行“定位号  文字”。

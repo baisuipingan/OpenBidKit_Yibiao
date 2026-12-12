@@ -61,8 +61,8 @@ function formatJson(value: unknown) {
 }
 
 function getBridge() {
-  if (!window.yibiao) throw new Error('当前 preload 未暴露标书工作台客户端 API');
-  return window.yibiao;
+  if (!window.milobid) throw new Error('当前 preload 未暴露标书工作台客户端 API');
+  return window.milobid;
 }
 
 function AgentTestPage() {

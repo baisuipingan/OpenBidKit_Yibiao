@@ -1,8 +1,8 @@
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
-using Yibiao.OpenXmlHelper.BlindCheck.Ooxml;
+using MiloBid.OpenXmlHelper.BlindCheck.Ooxml;
 
-namespace Yibiao.OpenXmlHelper.BlindCheck.Model;
+namespace MiloBid.OpenXmlHelper.BlindCheck.Model;
 
 /// <summary>段落自动编号（Word 多级列表）的显示格式：编号格式、编号文字模板里用到的各级格式，以及模板里的级数。</summary>
 sealed record AutoNumber(string Format, string Text, IReadOnlyList<string> Formats)

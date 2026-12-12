@@ -2,7 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { OUTLINE_CONTENT_MODE_LABELS, OUTLINE_RULE_BASIS_LABELS } from '../../../shared/types';
 import type { OutlineContentMode, OutlineRuleBasis } from '../../../shared/types';
-import { AppSwitch, useAutoAnswer } from '../../../shared/ui';
+import { AppSelect, AppSwitch, useAutoAnswer } from '../../../shared/ui';
 import type { OutlineAttribute, OutlineSelectionBasis, OutlineSelectionItem, OutlineSelectionState } from '../types';
 
 interface OutlineSelectionDialogProps {
@@ -71,7 +71,7 @@ function OutlineSelectionDialog({
   const [selectedIds, setSelectedIds] = useState<string[]>(selection.selected_ids);
   const [countdownSeconds, setCountdownSeconds] = useState(0);
   const interactionReportedRef = useRef(false);
-  const { enabled: autoAnswerEnabled, saving: autoAnswerSaving, setEnabled: setAutoAnswerEnabled } = useAutoAnswer();
+  const { canSetEnabled, enabled: autoAnswerEnabled, saving: autoAnswerSaving, setEnabled: setAutoAnswerEnabled } = useAutoAnswer();
   const rows = useMemo(() => flattenItems(items), [items]);
   const rowsById = useMemo(() => new Map(rows.map((row) => [row.item.id, row])), [rows]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -85,7 +85,7 @@ function OutlineSelectionDialog({
     setItems(selection.items);
     setSelectedIds(selection.selected_ids);
     interactionReportedRef.current = false;
-  }, [open, selection]);
+  }, [open]);
 
   useEffect(() => {
     if (!selection.auto_answer_at) {
@@ -218,38 +218,43 @@ function OutlineSelectionDialog({
                       {item.post_award && <span className="outline-selection-tag">中标后使用</span>}
                     </div>
                     {row.depth === 0 && item.attr ? (
-                      <select
+                      <AppSelect
+                        size="sm"
+                        className="outline-selection-attr-select"
                         value={item.attr}
                         aria-label={`${item.title}的目录属性`}
-                        onChange={(event) => changeAttribute(item.id, event.target.value as OutlineAttribute)}
+                        onValueChange={(val) => changeAttribute(item.id, val as OutlineAttribute)}
                         disabled={saving}
                       >
                         {outlineAttributes.map((attribute) => <option key={attribute} value={attribute}>{attribute}</option>)}
-                      </select>
+                      </AppSelect>
                     ) : (
                       <span className="outline-selection-blank is-attribute" aria-hidden="true">—</span>
                     )}
                     {leaf && item.content_mode ? (
                       <div className="outline-selection-mode">
-                        <select
+                        <AppSelect
+                          size="sm"
                           value={item.content_mode}
                           aria-label={`${item.title}的内容处理模式`}
-                          onChange={(event) => changeContentMode(item.id, event.target.value as OutlineContentMode)}
+                          onValueChange={(val) => changeContentMode(item.id, val as OutlineContentMode)}
                           disabled={saving}
                         >
                           {contentModes.map((mode) => <option key={mode} value={mode}>{OUTLINE_CONTENT_MODE_LABELS[mode]}</option>)}
-                        </select>
+                        </AppSelect>
                         {item.content_mode === 'rule-page' && (
-                          <select
+                          <AppSelect
+                            size="sm"
+                            invalid={!item.rule_basis}
                             className={item.rule_basis ? undefined : 'is-missing'}
                             value={item.rule_basis || ''}
+                            placeholder="选择应答依据"
                             aria-label={`${item.title}的应答依据`}
-                            onChange={(event) => changeRuleBasis(item.id, event.target.value as OutlineRuleBasis)}
+                            onValueChange={(val) => changeRuleBasis(item.id, val as OutlineRuleBasis)}
                             disabled={saving}
                           >
-                            <option value="" disabled>选择应答依据</option>
                             {ruleBases.map((basis) => <option key={basis} value={basis}>依据：{OUTLINE_RULE_BASIS_LABELS[basis]}</option>)}
-                          </select>
+                          </AppSelect>
                         )}
                       </div>
                     ) : (
@@ -272,10 +277,10 @@ function OutlineSelectionDialog({
             <div className="outline-selection-summary">
               <span>{!selectedLeafCount ? '请至少选择一个目录' : missingRuleBasis ? '请为规则和页码目录选择应答依据' : `将使用 ${selectedLeafCount} 个目录`}</span>
               <div className="outline-selection-auto-answer">
-                <label>
+                {canSetEnabled && <label>
                   <AppSwitch checked={autoAnswerEnabled} disabled={autoAnswerSaving || saving} onCheckedChange={(checked) => void setAutoAnswerEnabled(checked)} />
                   <span>自动确认</span>
-                </label>
+                </label>}
                 {selection.auto_answer_at && (
                   <small>{countdownSeconds} 秒后自动提交默认选择</small>
                 )}
