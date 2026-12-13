@@ -1,8 +1,14 @@
 # MiloBid — AI Bid Production Platform
 
-MiloBid is a native web AI bid production workspace built for teams and bid engineers, supporting collaboration between administrators and workspace members. The browser handles project management, guided bid authoring, interactive engineering charts, AI mock evaluation, and delivery review. The Go backend manages document parsing, multi-model preset routing, long-running Agent jobs, and export pipelines. PostgreSQL stores project, multi-document, and task state; server local storage holds uploads, sessions, and export artifacts; C# OpenXmlHelper and Chromium render sidecars produce editable Word (DOCX) files and paginated A4 PDF previews.
+MiloBid is a native web AI bid production workspace for teams and bid engineers. Each account has its own workspace. The browser handles project management, guided bid authoring, interactive engineering charts, AI mock evaluation, and delivery review. The Go backend manages document parsing, multi-model preset routing, long-running Agent jobs, and export pipelines. PostgreSQL stores project, multi-document, and task state; server local storage holds uploads, sessions, and export artifacts; C# OpenXmlHelper and Chromium render sidecars produce editable Word (DOCX) files and paginated A4 PDF previews.
 
 [简体中文](README.md)
+
+## Sign-in and workspaces
+
+Sign in to [MiloBid](https://bid.milorouter.com/) with your account and password. The app selects your workspace automatically. If an old sign-in page asks for a workspace ID, reload the page and sign in again.
+
+Projects, documents, uploads, knowledge bases, company credentials, and custom templates are private to each account. Owners and administrators can configure models in their own workspace. Members have no Settings access. New workspaces do not inherit another account’s model keys.
 
 ## Core Capabilities
 
@@ -21,7 +27,7 @@ MiloBid is a native web AI bid production workspace built for teams and bid engi
 ## Repository Layout
 
 - `client/`: React 19 + TypeScript + Vite web frontend and shared pure modules (`client/shared/`).
-- `milobid-web/`: Go backend API, PostgreSQL migrations (`00001..00038`), Pi Agent / Chromium Render sidecars, and Docker deployment configs.
+- `milobid-web/`: Go backend API, PostgreSQL migrations (`00001..00040`), Pi Agent / Chromium Render sidecars, and Docker deployment configs.
 - `openxmlhelper/`: C# .NET OpenXmlHelper Word engine.
 - `docs/`: UI Design System and MiloBid v2 architecture & design specs.
 

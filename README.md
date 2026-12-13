@@ -1,8 +1,15 @@
 # MiloBid — AI 标书制作平台
 
-MiloBid 是面向团队与专业投标人员打造的原生 Web AI 标书制作平台，支持同一工作区内管理员与普通成员协同作业。浏览器提供工程项目管理、引导式编标、施工图件编辑、AI 模拟评标与质检交付体验；Go 后端负责文件解析、多模型路由、长任务编排与导出；PostgreSQL 持久化项目、多方案文稿与任务状态；服务器本地文件系统保存上传资料、Agent 会话与导出产物；C# OpenXmlHelper 与 Chromium 渲染服务协作生成可编辑 Word（DOCX）与 A4 分页预览 PDF。
+MiloBid 是面向团队与专业投标人员打造的原生 Web AI 标书制作平台，每个账号都有独立工作区。浏览器提供工程项目管理、引导式编标、施工图件编辑、AI 模拟评标与质检交付体验；Go 后端负责文件解析、多模型路由、长任务编排与导出；PostgreSQL 持久化项目、多方案文稿与任务状态；服务器本地文件系统保存上传资料、Agent 会话与导出产物；C# OpenXmlHelper 与 Chromium 渲染服务协作生成可编辑 Word（DOCX）与 A4 分页预览 PDF。
 
 [English](README.en.md)
+
+## 登录与工作区
+
+在[线上工作台](https://bid.milorouter.com/)输入账号和密码，系统会自动进入你的工作区。首次进入时，从「新建工程项目」开始。如果升级后仍看到工作区 ID 输入框，请刷新页面并重新登录。
+
+- 每个账号单独管理项目、文稿、上传文件、知识库、企业资信和自定义模板。管理员也只能看到自己工作区的项目。
+- 所有者和管理员可在「设置」中配置本工作区的模型。普通用户没有设置入口，新工作区也不会继承其他账号的模型密钥。
 
 ## 核心能力
 
@@ -21,7 +28,7 @@ MiloBid 是面向团队与专业投标人员打造的原生 Web AI 标书制作�
 ## 仓库结构
 
 - `client/`：React 19 + TypeScript + Vite Web 前端与共享纯逻辑模块（`client/shared/`）。
-- `milobid-web/`：Go 后端 API、PostgreSQL 迁移（`00001..00038`）、Pi Agent / Chromium Render Sidecars 与 Docker 部署配置。
+- `milobid-web/`：Go 后端 API、PostgreSQL 迁移（`00001..00040`）、Pi Agent / Chromium Render Sidecars 与 Docker 部署配置。
 - `openxmlhelper/`：C# .NET Word 文档引擎。
 - `docs/`：UI 设计规范与 MiloBid v2 架构设计文档。
 

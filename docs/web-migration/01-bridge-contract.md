@@ -33,8 +33,8 @@ window.milobid.<ns>.<method>(args)   →   POST /api/<ns-kebab>/<method-kebab>
 POST /api/technical-plan/save-outline
 Content-Type: application/json
 Authorization: Bearer <jwt>
-X-Tenant-Id: <tenant>        // 单租户时可省，中间件填默认
 X-Project-Id: <project>      // 项目作用域接口必带
+X-Document-Id: <document>    // 指定当前项目内的文稿时传入
 
 { "reason": "edit", "outlineData": {...} }
 

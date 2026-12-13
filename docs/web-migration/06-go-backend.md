@@ -191,7 +191,7 @@ type Scope struct {
 
 ---
 
-## 四、常用命令
+## 四、迁移期开发容器命令（历史记录）
 
 ```bash
 # 进容器
@@ -215,13 +215,6 @@ bash run-api.sh --migrate
 
 # 重新生成 sqlc 代码（改了 query/*.sql 或 migrations 后）
 cd sqlc && sqlc generate
-
-# 建测试项目
-go run ./cmd/cli create-project --name "测试项目"
-go run ./cmd/cli list-projects
-
-# 建测试用户
-go run ./cmd/cli create-user --email a@b.com --password 12345678 --role admin
 ```
 
 ### 改 schema 的流程
@@ -240,51 +233,35 @@ rsync -az srv253:/opt/milobid-dev/workspace/milobid-web/internal/store/ ./intern
 
 ---
 
-## 五、默认凭据（开发环境）
+## 五、开发环境登录与工作区
 
-| 项 | 值 |
-|---|---|
-| 租户 ID | 启动日志里打印，或 `GET /api/public/bootstrap` |
-| 管理员邮箱 | `admin@local` |
-| 管理员密码 | `admin12345` |
-| 界面提示 | 无（需手输） |
+Compose 首次启动创建 `admin@local`，初始密码从本地私有目录的 `bootstrap_admin_password` 读取。开发命令 `create-user` 会在同一事务里创建工作区、系统模板和账号。省略 `--tenant` 时自动生成工作区标识，指定时必须使用新标识。
 
-**首次登录后必须改密码**——`mustChangePassword: true` 已在用户记录里，但改密接口还没实现。
+在仓库根目录执行以下 Bash 示例。先为 CLI 配置开发环境变量，确认 `DATABASE_URL` 指向已完成迁移的一次性测试库。
 
-单租户部署时前端会自动从 `/api/public/bootstrap` 拿到租户 ID，用户不用填。
+```bash
+cd milobid-web
+# 在独立开发库中创建普通测试账号及其新工作区
+# TEST_PASSWORD 由本地提供。仅使用一次性测试密码，CLI 参数对本机进程可见。
+go run ./cmd/cli create-user --email member@example.test --password "${TEST_PASSWORD:?}" --role member --tenant demo-member
+go run ./cmd/cli list-tenants
+
+# 项目命令显式指定刚创建的工作区，省略 --tenant 会使用 default
+go run ./cmd/cli create-project --tenant demo-member --name "测试项目"
+go run ./cmd/cli list-projects --tenant demo-member
+```
+
+`POST /api/auth/login` 使用 `email` 和 `password`。登录邮箱忽略大小写并在全站唯一。旧客户端传入的 `tenantId` 不会切换工作区。登录后用 `GET /api/auth/me` 核对当前账号、角色和工作区。详见[独立工作区交接](../../开发交接.md#独立工作区交接)。
 
 ---
 
 ## 六、验证清单
 
-改代码后按这个顺序验：
-
-```bash
-# 1. 编译
-cd /workspace/milobid-web && go build ./...
-
-# 2. 格式化检查（可选）
-gofmt -l . | grep -v internal/store
-
-# 3. 启动并跑迁移
-bash run-api.sh --bg && tail -20 /tmp/api.log
-
-# 4. 健康检查
-curl -s localhost:8080/health
-curl -s localhost:8080/health/ready
-
-# 5. 端到端（浏览器 → Go → PG）
-cd /workspace && node scripts/dev/verify-e2e.mjs
-
-# 6. 登录流程
-cd /workspace && node scripts/dev/verify-login.mjs
-```
-
-**改动涉及认证、租户隔离、错误码时，必须跑 5 和 6。**
+当前 Web 仓的前后端验证见[验证与发布](../../开发交接.md#验证与发布)。鉴权和租户变更另见[独立工作区回归](../../开发交接.md#独立工作区回归)。
 
 ---
 
-## 七、已知缺口
+## 七、迁移初期的已知缺口（历史记录）
 
 | 缺口 | 影响 | 计划 |
 |---|---|---|

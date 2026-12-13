@@ -56,9 +56,10 @@
 ## Go 后端开发规范（`milobid-web/`）
 - **路由与鉴权**：
   - 路由装配在 `internal/http/server/router.go`；CORS 放行 `X-Project-Id`、`X-Document-Id` 并暴露 `X-Preview-Truncated`、`X-Preview-Limit`、`X-Preview-Total-Pages` 等预览响应头。
-  - `internal/http/middleware/auth.go` 注入租户、角色、`X-Project-Id`（`CtxProject`）与 `X-Document-Id`（`CtxDocument`）；全局设置、模型预设、商业化配置、充值与协助工单管理接口必须挂 `middleware.RequireAdministrator`。
+  - 每个账号独占一个工作区。登录按邮箱定位账号。受保护的业务路由依次经过 `Auth`、`ProjectScope` 和 `WorkspaceScope`，核对账号、工作区、角色以及 `X-Project-Id` 和 `X-Document-Id` 的归属。请求体中的资源 ID 也要在业务查询中按工作区过滤。
+  - 工作区设置、模型预设、商业化配置、充值与协助工单管理接口必须挂 `middleware.RequireAdministrator`。管理权限仅在本工作区有效。
 - **数据库与增量迁移**：
-  - 所有表结构变更通过 `internal/db/migrations/` 下的 Goose SQL 迁移顺序追加（当前最新 `00038_bid_documents.sql`），保持向上兼容旧项目数据并配套 Down 脚本。
+  - 所有表结构变更通过 `internal/db/migrations/` 下的 Goose SQL 迁移顺序追加（当前最新 `00040_personal_workspaces.sql`），保持向上兼容旧项目数据并配套 Down 脚本。
   - 核心新增表与列：
     - `00033_technical_plan_v2_config.sql`：`technical_plan_generation_config` 新增 `bid_format_mode`、`service_tier`、`target_pages`。
     - `00034_bid_variants_and_evaluation.sql`：`bid_plan_variants`、`bid_evaluations`、`bid_evaluation_items`。
@@ -66,6 +67,8 @@
     - `00036_commercial_and_orders.sql`：租户商业化配置、积分/额度流水、工程师协助工单与 SMTP 邮件交付记录。
     - `00037_model_presets_default.sql`：`service_tier` 默认值改为 `''`（跟随工作区默认模型或选中管理员模型预设 ID）。
     - `00038_bid_documents.sql`：`bid_documents` 主表（支持 6 类项目内文档：`technical_plan` / `business_response` / `special_scheme` / `feasibility_report` / `clarification` / `custom_text`），并将 `document_id` / `active_document_id` 下沉至大纲、正文、配置、任务、图件、资产和评标表。
+    - `00039_check_project_files.sql` 为废标项检查保存关联的投标文件 ID。
+    - `00040_personal_workspaces.sql` 拆分共享工作区，约束登录邮箱全局唯一、每个工作区最多一个账号。参见[独立工作区回归](开发交接.md#独立工作区回归)。
 - **核心业务服务（`internal/service/`）**：
   - `document/`（`/api/documents/*`）：一项目多方案/多文本 CRUD、克隆、激活切换、主方案设定与摘要统计。
   - `variant/`（`/api/variants/*`）：多方案快照、批量策略生成（上限 10 份）与激活择优。
