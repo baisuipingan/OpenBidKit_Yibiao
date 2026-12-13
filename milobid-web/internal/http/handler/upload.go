@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"time"
 
 	"github.com/labstack/echo/v4"
 
@@ -90,9 +93,25 @@ func (h *Upload) Raw(c echo.Context) error {
 	id := c.Request().Header.Get("X-Upload-Id")
 	owner := requestUploadOwner(c)
 
+	// 流式反代下公网传输也占用默认的 30 秒读超时。仅延长已鉴权上传的读期限。
+	controller := http.NewResponseController(c.Response().Writer)
+	if err := controller.SetReadDeadline(time.Now().Add(10 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return httpx.Internal(err)
+	}
+
 	fh, err := c.FormFile("file")
 	if err != nil {
-		return httpx.BadRequest("缺少 file 字段")
+		var netErr net.Error
+		switch {
+		case errors.As(err, &netErr) && netErr.Timeout():
+			return httpx.NewAPIError(http.StatusRequestTimeout, "UPLOAD_TIMEOUT", "上传超时，请检查网络后重试")
+		case errors.Is(err, http.ErrMissingFile):
+			return httpx.BadRequest("缺少 file 字段")
+		case errors.Is(err, echo.ErrStatusRequestEntityTooLarge):
+			return httpx.NewAPIError(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "上传内容超过大小限制")
+		default:
+			return httpx.BadRequest("未能完整读取上传文件，请重新选择文件后重试")
+		}
 	}
 
 	if fh.Size > h.maxBytes {

@@ -666,7 +666,16 @@ function enqueueUpload(file: File): string {
       });
 
       if (!res.ok) {
-        throw new BridgeError('UPLOAD_FAILED', `上传失败（HTTP ${res.status}）`);
+        // API 返回结构化错误，外层代理可能只返回 HTML 错误页。
+        const error = res.headers.get('Content-Type')?.includes('application/json')
+          ? (await res.json().catch(() => null) as Envelope<unknown> | null)?.error
+          : undefined;
+        if (error?.message && error.code !== 'INTERNAL') {
+          throw new BridgeError(error.code || 'UPLOAD_FAILED', error.message, error.detail);
+        }
+        if (res.status === 413) throw new BridgeError('FILE_TOO_LARGE', '上传内容超过大小限制，请减小文件后重试');
+        if (res.status === 408 || res.status === 504) throw new BridgeError('UPLOAD_TIMEOUT', '上传超时，请检查网络后重试');
+        throw new BridgeError('UPLOAD_FAILED', `上传失败（HTTP ${res.status}），请稍后重试`);
       }
       await readResponse(res);
       return pseudo;

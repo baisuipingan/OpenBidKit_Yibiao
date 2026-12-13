@@ -6,6 +6,13 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.81-web',
+    changes: [
+      '文件上传时限从 30 秒延长到 10 分钟，解决慢速网络下上传标书出现 HTTP 400 的问题。',
+      '上传失败时，页面会区分超时、文件过大和传输中断，并提示如何重试。',
+    ],
+  },
+  {
     version: '0.1.80-web',
     changes: [
       '普通用户的使用说明不再显示开源许可和源码下载入口。',
