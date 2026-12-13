@@ -27,6 +27,11 @@
   background: var(--yb-bg);
 }
 
+.mb-content-shell > .project-check-empty {
+  flex: 1;
+  min-width: 0;
+}
+
 .content-shell.mb-content-shell:has(.technical-workbench) {
   padding-top: 0;
 }

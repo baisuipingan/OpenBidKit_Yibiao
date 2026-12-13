@@ -346,15 +346,6 @@ function Sidebar({
             <h4>资料与排版资产</h4>
             <p>在「文档知识库」「企业资信库」「排版模板中心」维护企业素材与明暗标版式，编标时自动引用。</p>
           </section>
-          {web && !canManageWorkspace ? (
-            <section>
-              <p>
-                <a href="?window=license" target="_blank" rel="noopener noreferrer">
-                  开源许可声明
-                </a>
-              </p>
-            </section>
-          ) : null}
         </div>
       </AppDialog>
 

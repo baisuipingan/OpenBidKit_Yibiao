@@ -41,7 +41,7 @@ createRoot(document.getElementById('root') as HTMLElement).render(
       ) : <PiAgentMonitorWindow />
     ) : windowMode === 'license' && window.milobid?.platform === 'web' ? (
       <AuthGate>
-        <WebLicensePage />
+        <Workspace><WebLicensePage /></Workspace>
       </AuthGate>
     ) : (
       <AuthGate>

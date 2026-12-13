@@ -6,6 +6,14 @@ export interface WebReleaseNote {
 // Add user-visible changes in release order, latest first.
 export const webReleaseNotes: WebReleaseNote[] = [
   {
+    version: '0.1.80-web',
+    changes: [
+      '普通用户的使用说明不再显示开源许可和源码下载入口。',
+      '未选择工程时，标书查重、废标项检查和暗标合规检查显示创建或选择工程提示。',
+      '登录使用邮箱和密码，自动进入账号所属工作区。',
+    ],
+  },
+  {
     version: '0.1.78-web',
     changes: [
       '原方案还原按行号分段读取，未匹配到原文的小节可以继续撰写。',

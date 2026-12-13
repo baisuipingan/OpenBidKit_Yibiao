@@ -23,6 +23,7 @@ import SettingsPage from '../features/settings/pages/SettingsPage';
 import TechnicalPlanHome from '../features/technical-plan/pages/TechnicalPlanHome';
 import FeasibilityReportHome from '../features/feasibility-report/pages/FeasibilityReportHome';
 import SecondaryMenuPage from '../shared/ui/SecondaryMenuPage';
+import EmptyState from '../shared/ui/EmptyState';
 
 interface AppRouterProps {
   activeSection: SectionId;
@@ -81,6 +82,27 @@ function AppRouter({
         onOpenMembership={onOpenMembership}
         onOpenEngineerAssist={onOpenEngineerAssist}
       />
+    );
+  }
+
+  // 检查记录与上传文件按工程保存，空工作区不挂载会加载项目数据的页面。
+  if (window.milobid.platform === 'web' && !projectId
+    && (activeSection === 'duplicate-check' || activeSection === 'rejection-check' || activeSection === 'blind-check')) {
+    return (
+      <EmptyState
+        size="page"
+        tone="info"
+        className="project-check-empty"
+        title="请先创建或选择工程项目"
+        hint="标书检查的文件和结果按工程项目保存。请前往工程项目，新建工程或选择已有工程后再开始检查。"
+      >
+        <button type="button" className="primary-action" onClick={() => {
+          onDashboardTabChange?.('workspace');
+          onSectionChange('dashboard');
+        }}>
+          前往工程项目
+        </button>
+      </EmptyState>
     );
   }
 
