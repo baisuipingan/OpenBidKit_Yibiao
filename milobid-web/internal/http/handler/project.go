@@ -386,11 +386,8 @@ func (p *Project) toProjectViewWithProgress(ctx context.Context, proj store.Proj
 		}
 	}
 
-	// 目录节点数 + AI 可成文小节数 + 正文完成数（对齐正文工作台口径）
-	if nodes, err := p.q.ListOutlineNodes(ctx, store.ListOutlineNodesParams{
-		ProjectID: projectID,
-		TenantID:  proj.TenantID,
-	}); err == nil {
+	// 目录节点数 + AI 可成文小节数 + 正文完成数（轻量元数据查询，不读取整篇正文 HTML）
+	if nodes, err := p.q.ListOutlineNodeProgressStats(ctx, proj.TenantID, projectID, false); err == nil {
 		v.OutlineNodeCount = len(nodes)
 		hasChildren := make(map[uuid.UUID]bool, len(nodes))
 		for _, n := range nodes {
@@ -416,12 +413,12 @@ func (p *Project) toProjectViewWithProgress(ctx context.Context, proj store.Proj
 			if hasChildren[n.NodeID] {
 				continue
 			}
-			mode := strings.TrimSpace(n.ContentMode.String)
+			mode := strings.TrimSpace(n.ContentMode)
 			if mode != "" && mode != "ai-generate" && mode != "technical" {
 				continue
 			}
 			v.AiSectionCount++
-			completed := strings.TrimSpace(n.Content) != "" || sectionStatus[n.NodeID] == "success"
+			completed := n.HasContent || sectionStatus[n.NodeID] == "success"
 			if !completed && extraSections != nil {
 				for _, candidateID := range []string{n.ExternalID, n.NodeID.String()} {
 					if candidateID == "" {
@@ -440,8 +437,8 @@ func (p *Project) toProjectViewWithProgress(ctx context.Context, proj store.Proj
 			if completed {
 				v.ContentCount++
 			}
-			if n.Content != "" {
-				nodeWords += len([]rune(n.Content))
+			if n.ContentChars > 0 {
+				nodeWords += n.ContentChars
 			}
 		}
 
@@ -544,7 +541,7 @@ func (p *Project) toProjectViewWithProgress(ctx context.Context, proj store.Proj
 		v.DocumentCount = int(docCount)
 	}
 	if activeID, err := p.q.GetActiveDocumentID(ctx, proj.TenantID, projectID); err == nil && activeID != nil {
-		if doc, dErr := p.q.GetBidDocument(ctx, proj.TenantID, projectID, *activeID); dErr == nil {
+		if doc, dErr := p.q.GetBidDocumentSummary(ctx, proj.TenantID, projectID, *activeID); dErr == nil {
 			v.ActiveDocumentID = doc.ID.String()
 			v.ActiveDocumentName = doc.Name
 		}

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -350,31 +351,6 @@ func (h *Content) Generate(c echo.Context) error {
 			h.recordContentEvent(tid, ev.Data)
 		}
 		mu.Unlock()
-		if tid == "" || ev.Type == "task_end" {
-			return
-		}
-		if layoutEnabled || wordRange.Enabled() || postprocessing.Audit || postprocessing.CleanTables() {
-			h.publishContentTask(tenantID, userID, projectID, map[string]any{"agentEvent": ev.Data})
-			return
-		}
-		h.publishContentTask(tenantID, userID, projectID, map[string]any{
-			"task": map[string]any{
-				"task_id":  tid,
-				"type":     "content-generation",
-				"status":   "running",
-				"progress": 15,
-			},
-			"technicalPlanPatch": map[string]any{
-				"contentGenerationTask": map[string]any{
-					"task_id":  tid,
-					"type":     "content-generation",
-					"status":   "running",
-					"progress": 15,
-					"logs":     []string{"正文生成进行中"},
-				},
-			},
-			"agentEvent": json.RawMessage(ev.Data),
-		})
 	}
 
 	var knowledgeFiles map[string][]byte
@@ -551,6 +527,8 @@ func (h *Content) contentSavingObserver(tenant, project, owner string) func(cont
 }
 
 func (h *Content) contentProgressObserver(tenantID, projectID, userID string, target service.TargetedContentGeneration) func(content.ProgressSnapshot) {
+	var persistedMu sync.Mutex
+	persistedHashes := make(map[string][32]byte)
 	return func(snap content.ProgressSnapshot) {
 		logLine := ""
 		if snap.TotalCount > 0 {
@@ -568,8 +546,8 @@ func (h *Content) contentProgressObserver(tenantID, projectID, userID string, ta
 		if sectionState == nil {
 			return
 		}
-		// 已完成小节提前落到节点表，load-state 与导出可见部分成果。
-		h.persistProgressedSections(tenantID, projectID, snap.Completed, target)
+		// 已完成小节提前落到节点表（仅写入新增或变化的小节，避免 O(N^2) 重复全量写库）。
+		h.persistProgressedSections(tenantID, projectID, snap.Completed, target, &persistedMu, persistedHashes)
 		h.publishContentTask(tenantID, userID, projectID, map[string]any{
 			"task": map[string]any{
 				"task_id":  snap.TaskID,
@@ -614,8 +592,14 @@ func (h *Content) publishContentTask(tenantID, userID, projectID string, payload
 	}, payload)
 }
 
-// persistProgressedSections 把增量成功小节写进节点正文。
-func (h *Content) persistProgressedSections(tenantID, projectID string, sections map[string]string, target service.TargetedContentGeneration) {
+// persistProgressedSections 把增量成功小节写进节点正文，跳过内容未变化的小节。
+func (h *Content) persistProgressedSections(
+	tenantID, projectID string,
+	sections map[string]string,
+	target service.TargetedContentGeneration,
+	persistedMu *sync.Mutex,
+	persistedHashes map[string][32]byte,
+) {
 	if h.planSvc == nil || len(sections) == 0 {
 		return
 	}
@@ -623,8 +607,25 @@ func (h *Content) persistProgressedSections(tenantID, projectID string, sections
 		if target.RetainsExistingBody(id) {
 			continue
 		}
-		if err := h.planSvc.UpdateSectionContentByProject(context.Background(), tenantID, projectID, id, body); err != nil && h.logger != nil {
-			h.logger.Warn("增量写入小节正文失败: " + err.Error())
+		sum := sha256.Sum256([]byte(body))
+		if persistedMu != nil && persistedHashes != nil {
+			persistedMu.Lock()
+			prev, seen := persistedHashes[id]
+			persistedMu.Unlock()
+			if seen && prev == sum {
+				continue
+			}
+		}
+		if err := h.planSvc.UpdateSectionContentByProject(context.Background(), tenantID, projectID, id, body); err != nil {
+			if h.logger != nil {
+				h.logger.Warn("增量写入小节正文失败: " + err.Error())
+			}
+			continue
+		}
+		if persistedMu != nil && persistedHashes != nil {
+			persistedMu.Lock()
+			persistedHashes[id] = sum
+			persistedMu.Unlock()
 		}
 	}
 }

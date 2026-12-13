@@ -99,38 +99,44 @@ export default function ProjectFoundationPanel({
   return (
     <section className="mb-dash-panel mb-shared-foundation" aria-labelledby="mb-foundation-title">
       <h2 id="mb-foundation-title" className="mb-foundation-title">技术标编制准备</h2>
-      <div className="mb-foundation-grid" role="group" aria-label="编制准备进度">
-        {tabs.map(({ id, title, guide, requirement }, index) => (
-          <button
-            type="button"
-            className={`mb-foundation-card${currentTab === id ? ' is-current' : ''}${tab === id ? ' is-open' : ''}${completed[id] ? ' is-complete' : ''}`}
-            key={id}
-            aria-current={state && currentTab === id ? 'step' : undefined}
-            aria-expanded={tab === id}
-            disabled={!state || !stepEnabled[id]}
-            onClick={() => setReviewTab(tab === id ? null : id)}
-          >
-            <span className="mb-foundation-step" aria-hidden="true">{completed[id] ? '✓' : index + 1}</span>
-            <span className="mb-foundation-copy">
-              <strong>{title}</strong>
-              <span>{!stepEnabled[id] ? requirement : status[id] || guide}</span>
-            </span>
-          </button>
-        ))}
-      </div>
-      {foundation?.reviewRequired && (
-        <p className="mb-foundation-review" role="status">项目资料有更新，请重新核对评分办法与工程事实，并复核已有大纲和正文。已编写的稿件仍可打开。</p>
-      )}
-      {ready && foundation && !tab && (
-        <div className="mb-panel-head mb-foundation-ready">
-          <div>
-            <h2>招标要求已确认</h2>
-            {foundation?.sectionTitle && <span>{foundation.sectionTitle}</span>}
+      {!state && !loadError ? (
+        <div className="mb-dash-loading" role="status" aria-live="polite">正在读取招标资料与核对进度...</div>
+      ) : (
+        <>
+          <div className="mb-foundation-grid" role="group" aria-label="编制准备进度">
+            {tabs.map(({ id, title, guide, requirement }, index) => (
+              <button
+                type="button"
+                className={`mb-foundation-card${currentTab === id ? ' is-current' : ''}${tab === id ? ' is-open' : ''}${completed[id] ? ' is-complete' : ''}`}
+                key={id}
+                aria-current={state && currentTab === id ? 'step' : undefined}
+                aria-expanded={tab === id}
+                disabled={!state || !stepEnabled[id]}
+                onClick={() => setReviewTab(tab === id ? null : id)}
+              >
+                <span className="mb-foundation-step" aria-hidden="true">{completed[id] ? '✓' : index + 1}</span>
+                <span className="mb-foundation-copy">
+                  <strong>{title}</strong>
+                  <span>{!stepEnabled[id] ? requirement : status[id] || guide}</span>
+                </span>
+              </button>
+            ))}
           </div>
-          <button type="button" className="primary-action" disabled={busy} onClick={() => onStartWriting(foundation)}>{startLabel(foundation)}</button>
-        </div>
+          {foundation?.reviewRequired && (
+            <p className="mb-foundation-review" role="status">项目资料有更新，请重新核对评分办法与工程事实，并复核已有大纲和正文。已编写的稿件仍可打开。</p>
+          )}
+          {ready && foundation && !tab && (
+            <div className="mb-panel-head mb-foundation-ready">
+              <div>
+                <h2>招标要求已确认</h2>
+                {foundation?.sectionTitle && <span>{foundation.sectionTitle}</span>}
+              </div>
+              <button type="button" className="primary-action" disabled={busy} onClick={() => onStartWriting(foundation)}>{startLabel(foundation)}</button>
+            </div>
+          )}
+          {loadError && <p role="alert">读取项目底料失败。 <button type="button" className="text-button" onClick={() => void refresh()}>重试</button></p>}
+        </>
       )}
-      {loadError && <p role="alert">读取项目底料失败。 <button type="button" className="text-button" onClick={() => void refresh()}>重试</button></p>}
       {tab === 'materials' && state && (
         <DocumentAnalysisPage
           tenderFile={state.tenderFile}

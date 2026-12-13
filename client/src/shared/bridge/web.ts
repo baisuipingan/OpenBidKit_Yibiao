@@ -111,6 +111,7 @@ export function clearTokens() {
   eventSource?.close();
   eventSource = null;
   eventStreamOpened = false;
+  inFlightReads.clear();
 }
 
 /** 当前项目 ID。技术方案等业务接口需要它做作用域隔离。 */
@@ -134,6 +135,7 @@ export function getProjectId(): string {
 
 export function setProjectId(id: string) {
   localStorage.setItem(projectStorageKey(), id);
+  inFlightReads.clear();
   window.dispatchEvent(new Event('milobid:project-changed'));
 }
 
@@ -151,6 +153,7 @@ export function onWebProjectChange(listener: () => void): () => void {
 
 /** 通知全局（侧边栏/顶栏/看板）项目元信息或列表有变更。 */
 export function notifyProjectUpdated() {
+  inFlightReads.clear();
   window.dispatchEvent(new Event('milobid:project-changed'));
 }
 
@@ -171,10 +174,12 @@ export function setDocumentId(docId: string, projectId?: string) {
   } else {
     localStorage.removeItem(key);
   }
+  inFlightReads.clear();
   window.dispatchEvent(new Event('milobid:document-changed'));
 }
 
 export function notifyDocumentUpdated() {
+  inFlightReads.clear();
   window.dispatchEvent(new Event('milobid:document-changed'));
 }
 
@@ -308,6 +313,7 @@ export function clearProject() {
   localStorage.removeItem(PROJECT_KEY);
   localStorage.removeItem(projectStorageKey());
   projectReady = null;
+  inFlightReads.clear();
   window.dispatchEvent(new Event('milobid:project-changed'));
 }
 
@@ -832,7 +838,22 @@ const listeners = new Map<string, Set<Listener>>();
 let eventSource: EventSource | null = null;
 let connectedTopics = new Set<string>();
 let eventStreamOpened = false;
+let eventSourceConnectScheduled = false;
 const eventReconnectListeners = new Set<() => void>();
+
+/** 对同一时间窗内并发发出的只读列表请求做 in-flight 合并，避免顶栏/侧栏/看板重复拉取。 */
+const inFlightReads = new Map<string, Promise<unknown>>();
+function coalesceRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  const existing = inFlightReads.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const promise = loader().finally(() => {
+    if (inFlightReads.get(key) === promise) {
+      inFlightReads.delete(key);
+    }
+  });
+  inFlightReads.set(key, promise);
+  return promise;
+}
 
 export function onWebEventReconnect(listener: () => void): () => void {
   eventReconnectListeners.add(listener);
@@ -940,19 +961,28 @@ function ensureEventSource() {
   };
 }
 
+function scheduleEventSource() {
+  if (eventSourceConnectScheduled) return;
+  eventSourceConnectScheduled = true;
+  queueMicrotask(() => {
+    eventSourceConnectScheduled = false;
+    ensureEventSource();
+  });
+}
+
 function subscribe(topic: string, cb: Listener): () => void {
   if (!listeners.has(topic)) {
     listeners.set(topic, new Set());
     if (!connectedTopics.has(topic)) {
       connectedTopics.add(topic);
-      // 新 topic 需要重连才能订阅
-      ensureEventSource();
+      // 合并同一渲染周期内的多个 topic 订阅，只建立一次 SSE 连接
+      scheduleEventSource();
     }
   }
   listeners.get(topic)!.add(cb);
 
   // 惰性建连
-  if (!eventSource) ensureEventSource();
+  if (!eventSource) scheduleEventSource();
 
   return () => {
     const set = listeners.get(topic);
@@ -1306,8 +1336,14 @@ async function downloadCheckWorkbook(path: string, filename: string, payload: un
 
 const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
   'ai.testImageModel': () => request('/ai/test-image-model', {}),
-  'projects.current': (options?: { projectId?: string }) =>
-    request('/projects/current', { projectId: options?.projectId || getProjectId() }),
+  'projects.current': (options?: { projectId?: string }) => {
+    const pid = options?.projectId || getProjectId();
+    return coalesceRead(`projects.current:${workspaceKey()}:${pid}`, () =>
+      request('/projects/current', { projectId: pid }),
+    );
+  },
+  'projects.list': () =>
+    coalesceRead(`projects.list:${workspaceKey()}`, () => request('/projects/list', {})),
 
   // Web 端不适用的接口先铺底，后面同名实现会覆盖
   ...WEB_NOOP_HANDLERS,
@@ -1433,7 +1469,10 @@ const NS_LOCAL: Record<string, (...args: any[]) => unknown> = {
     if (query?.docType) params.set('docType', query.docType);
     if (query?.status) params.set('status', query.status);
     const qs = params.toString();
-    return requestGet(`/documents${qs ? `?${qs}` : ''}`);
+    const pid = getProjectId();
+    return coalesceRead(`documents.list:${workspaceKey()}:${pid}:${qs}`, () =>
+      requestGet(`/documents${qs ? `?${qs}` : ''}`),
+    );
   },
   'documents.create': async (payload: unknown) => {
     const res = await request<{ document?: { id?: string } }>('/documents', payload || {});

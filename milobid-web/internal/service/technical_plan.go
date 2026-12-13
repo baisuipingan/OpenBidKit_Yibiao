@@ -301,18 +301,33 @@ func (s *TechnicalPlanService) LoadState(ctx context.Context, tenantID, projectI
 		return nil, err
 	}
 
-	meta, err := s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
+	// 优先走纯只读 SELECT，避免只读页面刷新对 technical_plan_meta / generation_config 加行级写锁；
+	// 仅在首次进入项目尚未建行时回退 Ensure* 幂等初始化。
+	meta, err := s.q.GetTechnicalPlanMeta(ctx, store.GetTechnicalPlanMetaParams{
 		ProjectID: pid,
 		TenantID:  tid,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		meta, err = s.q.EnsureTechnicalPlanMeta(ctx, store.EnsureTechnicalPlanMetaParams{
+			ProjectID: pid,
+			TenantID:  tid,
+		})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("初始化技术方案失败: %w", err)
 	}
 
-	if _, err := s.q.EnsureGenerationConfig(ctx, store.EnsureGenerationConfigParams{
+	cfg, err := s.q.GetGenerationConfig(ctx, store.GetGenerationConfigParams{
 		ProjectID: pid,
 		TenantID:  tid,
-	}); err != nil {
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		cfg, err = s.q.EnsureGenerationConfig(ctx, store.EnsureGenerationConfigParams{
+			ProjectID: pid,
+			TenantID:  tid,
+		})
+	}
+	if err != nil {
 		return nil, fmt.Errorf("初始化生成配置失败: %w", err)
 	}
 
@@ -332,16 +347,6 @@ func (s *TechnicalPlanService) LoadState(ctx context.Context, tenantID, projectI
 		return nil, fmt.Errorf("读取正文状态失败: %w", err)
 	}
 
-	// 生成配置：不读的话前端拿到的 outlineMode / globalFactsMode 等全是空，
-	// 生成设置页会显示「范围·undefined」这种坏文本。
-	cfg, err := s.q.GetGenerationConfig(ctx, store.GetGenerationConfigParams{
-		ProjectID: pid,
-		TenantID:  tid,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("读取生成配置失败: %w", err)
-	}
-
 	if err := s.resolveLegacyDocument(ctx, tid, pid, &meta); err != nil {
 		return nil, err
 	}
@@ -359,7 +364,7 @@ func (s *TechnicalPlanService) resolveLegacyDocument(ctx context.Context, tid, p
 			return e
 		}
 		if id != nil {
-			doc, e := s.q.GetBidDocument(ctx, tid, pid, *id)
+			doc, e := s.q.GetBidDocumentSummary(ctx, tid, pid, *id)
 			if e != nil {
 				return e
 			}

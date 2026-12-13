@@ -51,7 +51,7 @@ func (s *Service) List(ctx context.Context, tenantID, projectID, docType, status
 		return nil, err
 	}
 
-	allRows, err := s.q.ListBidDocuments(ctx, tid, pid, "", "")
+	allRows, err := s.q.ListBidDocumentSummaries(ctx, tid, pid, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -827,7 +827,7 @@ func (s *Service) Delete(ctx context.Context, tenantID, projectID, docID string)
 		return httpx.BadRequest("无效的方案标识")
 	}
 
-	allRows, err := s.q.ListBidDocuments(ctx, tid, pid, "", "")
+	allRows, err := s.q.ListBidDocumentSummaries(ctx, tid, pid, "", "")
 	if err != nil {
 		return err
 	}
@@ -1050,7 +1050,7 @@ func (s *Service) readLiveTechnicalPlanStats(ctx context.Context, tid, pid uuid.
 		}
 	}
 
-	if nodes, nErr := s.q.ListOutlineNodes(ctx, store.ListOutlineNodesParams{ProjectID: pid, TenantID: tid}); nErr == nil {
+	if nodes, nErr := s.q.ListOutlineNodeProgressStats(ctx, tid, pid, len(runtimeSectionWords) == 0); nErr == nil {
 		st.outlineNodeCount = len(nodes)
 		hasChildren := make(map[uuid.UUID]bool, len(nodes))
 		for _, n := range nodes {
@@ -1071,12 +1071,12 @@ func (s *Service) readLiveTechnicalPlanStats(ctx context.Context, tid, pid uuid.
 			if hasChildren[n.NodeID] {
 				continue
 			}
-			mode := strings.TrimSpace(n.ContentMode.String)
+			mode := strings.TrimSpace(n.ContentMode)
 			if mode != "" && mode != "ai-generate" && mode != "technical" {
 				continue
 			}
 			st.aiSectionCount++
-			completed := strings.TrimSpace(n.Content) != "" || sectionStatus[n.NodeID] == "success"
+			completed := n.HasContent || sectionStatus[n.NodeID] == "success"
 			if !completed && extraSections != nil {
 				for _, cand := range []string{n.ExternalID, n.NodeID.String()} {
 					if cand == "" {
@@ -1097,7 +1097,7 @@ func (s *Service) readLiveTechnicalPlanStats(ctx context.Context, tid, pid uuid.
 			if completed {
 				st.contentCount++
 			}
-			if n.Content != "" {
+			if len(runtimeSectionWords) == 0 && n.Content != "" {
 				nodeWords += textutil.CountReadableWords(readableTextFromBody(n.Content))
 			}
 		}

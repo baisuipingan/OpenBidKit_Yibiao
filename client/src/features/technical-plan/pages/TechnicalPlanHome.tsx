@@ -1944,17 +1944,25 @@ function TechnicalPlanHome({
     }] : []),
   ];
 
+  if (!hydrated) {
+    return (
+      <div className="page-stack technical-workbench">
+        <div className="mb-dash-loading" role="status" aria-live="polite">
+          正在加载标书编制工作台...
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="page-stack technical-workbench has-page-toolbar">
       <ProcessStepBar
         steps={processSteps}
         currentKey={activeStageKey}
-        disabled={!hydrated}
         onStepClick={handleStageBarClick}
       />
 
-      {hydrated && (
-        <section className="mb-content-extension-bar" aria-label="项目底料与编制设置">
+      <section className="mb-content-extension-bar" aria-label="项目底料与编制设置">
           <div className="mb-ext-group">
             <span className="mb-ext-label">{foundation?.sectionTitle || '编制依据'}</span>
             <span role="status">{wrongLot
@@ -1972,7 +1980,6 @@ function TechnicalPlanHome({
             <button type="button" className="mb-ext-chip" aria-expanded={advancedSettingsOpen} onClick={() => { setGenerationSettingsTab('content'); setAdvancedSettingsOpen(true); }}>编制方案</button>
           </div>
         </section>
-      )}
 
       <AdvancedSettingsDrawer
         open={advancedSettingsOpen}

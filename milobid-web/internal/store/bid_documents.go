@@ -168,6 +168,124 @@ func nullableJSONBytes(raw json.RawMessage) any {
 	return []byte(raw)
 }
 
+const bidDocumentSummaryColumns = `
+id, project_id, tenant_id, name, doc_type, status, is_primary,
+parent_doc_id,
+CASE WHEN bid_section_id = '' AND doc_type = 'technical_plan' AND outline_snapshot ? 'foundationReference'
+     THEN COALESCE(outline_snapshot #>> '{foundationReference,sectionId}', '')
+     ELSE bid_section_id END,
+CASE WHEN bid_section_id = '' AND doc_type = 'technical_plan' AND outline_snapshot ? 'foundationReference'
+     THEN COALESCE(outline_snapshot #>> '{foundationReference,sectionTitle}', '')
+     ELSE bid_section_title END,
+strategy_note, focus_prompt, bid_format_mode, service_tier, target_pages,
+step, outline_node_count, ai_section_count, content_count, total_words, estimated_pages,
+consistency_summary, latest_score::double precision, latest_docx_asset_id,
+outline_project_name, outline_project_overview,
+created_by, created_at, updated_at`
+
+func scanBidDocumentSummary(row pgx.Row) (BidDocument, error) {
+	var d BidDocument
+	err := row.Scan(
+		&d.ID, &d.ProjectID, &d.TenantID, &d.Name, &d.DocType, &d.Status, &d.IsPrimary,
+		&d.ParentDocID, &d.BidSectionID, &d.BidSectionTitle,
+		&d.StrategyNote, &d.FocusPrompt, &d.BidFormatMode, &d.ServiceTier, &d.TargetPages,
+		&d.Step, &d.OutlineNodeCount, &d.AiSectionCount, &d.ContentCount, &d.TotalWords, &d.EstimatedPages,
+		&d.ConsistencySummary, &d.LatestScore, &d.LatestDocxAssetID,
+		&d.OutlineProjectName, &d.OutlineProjectOverview,
+		&d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
+	)
+	return d, err
+}
+
+// ListBidDocumentSummaries 轻量列出项目内方案摘要，不读取 outline_snapshot / extra 等大 JSONB 字段。
+func (q *Queries) ListBidDocumentSummaries(ctx context.Context, tenantID, projectID uuid.UUID, docType, status string) ([]BidDocument, error) {
+	rows, err := q.db.Query(ctx, `
+SELECT `+bidDocumentSummaryColumns+`
+FROM bid_documents
+WHERE tenant_id = $1
+  AND project_id = $2
+  AND deleted_at IS NULL
+  AND ($3 = '' OR doc_type = $3)
+  AND ($4 = '' OR status = $4)
+ORDER BY is_primary DESC, updated_at DESC, created_at DESC`,
+		tenantID, projectID, docType, status,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]BidDocument, 0)
+	for rows.Next() {
+		d, err := scanBidDocumentSummary(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// GetBidDocumentSummary 轻量读取单份方案元信息，不读取大快照字段。
+func (q *Queries) GetBidDocumentSummary(ctx context.Context, tenantID, projectID, docID uuid.UUID) (BidDocument, error) {
+	row := q.db.QueryRow(ctx, `
+SELECT `+bidDocumentSummaryColumns+`
+FROM bid_documents
+WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND deleted_at IS NULL`,
+		tenantID, projectID, docID,
+	)
+	return scanBidDocumentSummary(row)
+}
+
+// OutlineNodeProgressStat 仅包含进度统计所需的目录节点轻量列，避免拉取整篇正文 HTML。
+type OutlineNodeProgressStat struct {
+	NodeID       uuid.UUID
+	ExternalID   string
+	ParentNodeID *uuid.UUID
+	ContentMode  string
+	HasContent   bool
+	ContentChars int
+	Content      string
+}
+
+// ListOutlineNodeProgressStats 查询项目目录节点进度元数据；includeContent 为 false 时不读取正文 HTML。
+func (q *Queries) ListOutlineNodeProgressStats(ctx context.Context, tenantID, projectID uuid.UUID, includeContent bool) ([]OutlineNodeProgressStat, error) {
+	rows, err := q.db.Query(ctx, `
+SELECT node_id,
+       COALESCE(external_id, ''),
+       parent_node_id,
+       COALESCE(content_mode, ''),
+       (btrim(COALESCE(content, '')) <> ''),
+       char_length(COALESCE(content, '')),
+       CASE WHEN $3 THEN COALESCE(content, '') ELSE '' END
+FROM technical_plan_outline_nodes
+WHERE tenant_id = $1 AND project_id = $2`,
+		tenantID, projectID, includeContent,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]OutlineNodeProgressStat, 0)
+	for rows.Next() {
+		var item OutlineNodeProgressStat
+		if err := rows.Scan(
+			&item.NodeID,
+			&item.ExternalID,
+			&item.ParentNodeID,
+			&item.ContentMode,
+			&item.HasContent,
+			&item.ContentChars,
+			&item.Content,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // ListBidDocuments 列出指定项目内的全部方案与文本（主投标版优先，其次按更新时间倒序）。
 func (q *Queries) ListBidDocuments(ctx context.Context, tenantID, projectID uuid.UUID, docType, status string) ([]BidDocument, error) {
 	rows, err := q.db.Query(ctx, `
