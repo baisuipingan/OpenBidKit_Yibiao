@@ -302,10 +302,13 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 	explicitProvider := req.Provider != nil && req.Provider.BaseURL != "" && req.Provider.APIKey != ""
 	// 收集事件
 	var (
-		mu     sync.Mutex
-		events []json.RawMessage
-		owner  string
+		mu          sync.Mutex
+		events      []json.RawMessage
+		earlyEvents []agent.TaskEvent
+		owner       string
+		started     bool
 	)
+	tracker := newOutlineProgressTracker()
 	ready := make(chan struct{})
 	defer close(ready)
 
@@ -315,12 +318,17 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		if len(events) > 1500 {
 			events = events[len(events)-1000:]
 		}
+		if !started {
+			earlyEvents = append(earlyEvents, ev)
+			mu.Unlock()
+			return
+		}
 		tid := owner
 		mu.Unlock()
 		if tid == "" {
 			return
 		}
-		t.recordAndPublishOutlineStage(ev, tenantID, projectID, userID, tid)
+		t.recordAndPublishOutlineEvent(tracker, ev, tenantID, projectID, userID, tid)
 	}
 
 	result, err := t.outline.Start(c.Request().Context(), outline.StartOptions{
@@ -402,12 +410,16 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 		c.Logger().Warnf("更新步骤失败: %v", err)
 	}
 
+	now := time.Now().UTC().Format(time.RFC3339)
 	runningTask := map[string]any{
-		"task_id":  result.TaskID,
-		"type":     "outline-generation",
-		"status":   "running",
-		"progress": 5,
-		"logs":     []string{"目录生成任务已启动"},
+		"task_id":    result.TaskID,
+		"type":       "outline-generation",
+		"status":     "running",
+		"progress":   5,
+		"message":    "目录生成进行中",
+		"started_at": now,
+		"updated_at": now,
+		"logs":       []string{"目录生成任务已启动"},
 	}
 	t.publishTask(tenantID, userID, projectID, map[string]any{
 		"projectId": projectID,
@@ -416,6 +428,22 @@ func (t *Task) StartOutlineGeneration(c echo.Context) error {
 			"outlineGenerationTask": runningTask,
 		},
 	})
+
+	// 回放启动窗口期内到达的事件（如第 0 阶段 stage_start），避免丢失初始阶段推进导致长期停留在 5%。
+	for {
+		mu.Lock()
+		if len(earlyEvents) == 0 {
+			started = true
+			mu.Unlock()
+			break
+		}
+		replay := earlyEvents
+		earlyEvents = nil
+		mu.Unlock()
+		for _, ev := range replay {
+			t.recordAndPublishOutlineEvent(tracker, ev, tenantID, projectID, userID, owner)
+		}
+	}
 
 	return httpx.OK(c, map[string]any{
 		"taskId": result.TaskID,
@@ -1287,37 +1315,6 @@ func (t *Task) ResyncContent(c echo.Context) error {
 		"written": n,
 		"message": fmt.Sprintf("已回写 %d 个章节正文", n),
 	})
-}
-
-func (t *Task) recordAndPublishOutlineStage(ev agent.TaskEvent, tenantID, projectID, userID, tid string) {
-	if ev.Type != "stage_start" {
-		return
-	}
-	var stage struct {
-		ID    string `json:"stageId"`
-		Index int    `json:"stageIndex"`
-		Count int    `json:"stageCount"`
-	}
-	if json.Unmarshal(ev.Data, &stage) != nil || stage.Count <= 0 {
-		return
-	}
-	label := outline.StageTitle(stage.ID)
-	if label == "" {
-		return
-	}
-	progress := 10 + 80*stage.Index/stage.Count
-	tpTask, err := t.tpSvc.PersistOutlineGenerationProgress(context.Background(), tenantID, projectID, tid, label, progress)
-	if err != nil {
-		t.logger.Warn("保存目录进度失败", "task_id", tid, "error", err)
-		return
-	}
-	if tpTask != nil {
-		t.publishTask(tenantID, userID, projectID, map[string]any{
-			"projectId":          projectID,
-			"task":               tpTask,
-			"technicalPlanPatch": map[string]any{"outlineGenerationTask": tpTask},
-		})
-	}
 }
 
 func (t *Task) StopAdjustment(c echo.Context) error {

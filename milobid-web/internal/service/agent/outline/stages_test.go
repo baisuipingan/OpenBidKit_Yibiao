@@ -96,3 +96,25 @@ func TestConfirmedOutlineMayKeepTechnicalLeaf(t *testing.T) {
 		})
 	}
 }
+
+func TestScoreAnalysisPrefersConfirmedBidRequirementsWhenAvailable(t *testing.T) {
+	withConfirmed := generationStages(StartOptions{
+		Mode:            "standalone-technical",
+		MaxLevels:       4,
+		BidRequirements: "## 技术评分\n1. 施工组织方案（20分）",
+	})
+	if len(withConfirmed) == 0 || withConfirmed[0].ID != "score-analysis" {
+		t.Fatalf("expected score-analysis first stage, got %+v", withConfirmed)
+	}
+	if !strings.Contains(withConfirmed[0].Prompt, "评分办法与投标要求.md") || !strings.Contains(withConfirmed[0].Prompt, "无需通读整份 tender.md") {
+		t.Fatalf("expected confirmed bid requirements shortcut in prompt: %s", withConfirmed[0].Prompt)
+	}
+
+	withoutConfirmed := generationStages(StartOptions{
+		Mode:      "standalone-technical",
+		MaxLevels: 4,
+	})
+	if strings.Contains(withoutConfirmed[0].Prompt, "无需通读整份 tender.md") {
+		t.Fatalf("unexpected shortcut without confirmed bid requirements: %s", withoutConfirmed[0].Prompt)
+	}
+}

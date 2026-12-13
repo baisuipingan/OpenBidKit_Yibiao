@@ -38,13 +38,15 @@ func (s *TechnicalPlanService) PersistOutlineGenerationStart(
 		extra = map[string]any{}
 	}
 	delete(extra, "outlineRecovery")
+	now := time.Now().UTC().Format(time.RFC3339)
 	task := map[string]any{
 		"task_id":    taskID,
 		"type":       "outline-generation",
 		"status":     "running",
 		"progress":   5,
 		"logs":       []string{"目录生成任务已启动"},
-		"started_at": time.Now().UTC().Format(time.RFC3339),
+		"started_at": now,
+		"updated_at": now,
 		"message":    "目录生成进行中",
 	}
 	if reference != nil {
@@ -272,8 +274,17 @@ func (s *TechnicalPlanService) PersistOutlineGenerationProgress(
 	err = s.pool.QueryRow(ctx, `
 UPDATE technical_plan_meta
 SET extra = jsonb_set(extra, '{outlineGenerationTask}', extra->'outlineGenerationTask' ||
-  jsonb_build_object('progress', $4::int, 'message', $5::text,
-    'logs', coalesce(extra->'outlineGenerationTask'->'logs','[]'::jsonb) || jsonb_build_array($5::text)))
+  jsonb_build_object(
+    'progress', GREATEST(COALESCE((extra->'outlineGenerationTask'->>'progress')::int, 0), $4::int),
+    'message', $5::text,
+    'updated_at', now(),
+    'logs', CASE
+      WHEN jsonb_array_length(COALESCE(extra->'outlineGenerationTask'->'logs', '[]'::jsonb)) > 0
+        AND extra->'outlineGenerationTask'->'logs'->>(jsonb_array_length(extra->'outlineGenerationTask'->'logs') - 1) = $5::text
+      THEN COALESCE(extra->'outlineGenerationTask'->'logs', '[]'::jsonb)
+      ELSE COALESCE(extra->'outlineGenerationTask'->'logs', '[]'::jsonb) || jsonb_build_array($5::text)
+    END)),
+  updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2
   AND extra->'outlineGenerationTask'->>'task_id' = $3
   AND extra->'outlineGenerationTask'->>'status' = 'running'

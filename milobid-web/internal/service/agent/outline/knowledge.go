@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"strings"
 
 	"milobid-web/internal/service/storage"
 )
@@ -78,6 +79,9 @@ func knowledgeStageNote(opts StartOptions, stageID string) string {
 	}
 	switch stageID {
 	case "score-analysis":
+		if strings.TrimSpace(opts.BidRequirements) != "" {
+			return "\n评分事项、分值及强制标题只依据已核对的「评分办法与投标要求.md」和 tender.md 提取，不引入知识库资料。"
+		}
 		return "\n评分事项、分值及强制标题只依据 tender.md 提取。"
 	case "initial-outline":
 		if opts.initialOutlineUsesKnowledge() {

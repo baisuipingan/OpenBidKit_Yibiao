@@ -109,6 +109,7 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 	if plan.HasOriginal {
 		originalPath = filepath.Join(task.WorkspaceDir, "original-plan.md")
 	}
+	tracker := newOutlineProgressTracker()
 	_, err = t.outline.Start(ctx, outline.StartOptions{
 		TenantID: task.TenantID, ProjectID: task.ProjectID, OwnerID: task.OwnerID,
 		Provider: provider, Model: model, ToolDecls: t.toolDecls,
@@ -132,7 +133,7 @@ func (t *Task) recoverOutlineTask(ctx context.Context, task service.OutlineResta
 			return t.waitForOutlineSelection(ctx, task.TenantID, task.ProjectID, task.OwnerID, taskID, selection, plan)
 		},
 		OnEvent: func(event agent.TaskEvent) {
-			t.recordAndPublishOutlineStage(event, task.TenantID, task.ProjectID, task.OwnerID, task.TaskID)
+			t.recordAndPublishOutlineEvent(tracker, event, task.TenantID, task.ProjectID, task.OwnerID, task.TaskID)
 		},
 	})
 	if err == nil {

@@ -301,8 +301,10 @@ export async function runTask(opts) {
           const effectivePrompt = applyStallNudges(stagePrompt);
 
           // 带空闲监控的执行：
+          // 每轮开始先刷新活动时间，避免上轮超时后残留旧时间戳导致重试立即再次超时。
           // 只要有事件（工具调用、文本输出）就重置计时。
-          // 长时间没有任何事件 → 判定卡死，抛错让上层重试。
+          // 长时间没有任何事件 → 判定卡死，抛错让上层中止会话后重试。
+          activity.at = Date.now();
           await withIdleTimeout(
             session.session.prompt(effectivePrompt, { expandPromptTemplates: false }),
             { idleMs: idleTimeoutMs, totalMs: timeoutMs },
@@ -364,6 +366,32 @@ export async function runTask(opts) {
           if (error.aborted || signal?.aborted) {
             throwIfAborted();
             throw error;
+          }
+
+          if (error?.timedOut) {
+            // 空闲/总超时后必须真正中止底层 Pi 会话并等待其进入空闲态，
+            // 否则下次调用 prompt() 会因 isStreaming=true 直接报 "Agent is already processing"。
+            try {
+              session.session?.abortCompaction?.();
+            } catch {
+              /* 忽略 */
+            }
+            let abortTimer;
+            try {
+              await Promise.race([
+                Promise.resolve(session.session?.abort?.()),
+                new Promise((resolve) => {
+                  abortTimer = setTimeout(resolve, 15000);
+                  abortTimer.unref?.();
+                }),
+              ]);
+            } catch {
+              /* 忽略 */
+            } finally {
+              clearTimeout(abortTimer);
+            }
+            activity.at = Date.now();
+            throwIfAborted();
           }
 
           if (stage.fallbackOnError) {
@@ -571,37 +599,25 @@ function withIdleTimeout(promise, { idleMs, totalMs }, getLastActivity, onIdle) 
 
       if (idle >= idleMs) {
         try { onIdle?.(); } catch { /* 忽略 */ }
-        finish(
-          reject,
-          new Error(
-            `Agent 已 ${Math.round(idle / 1000)} 秒没有任何活动，判定为卡死。` +
-            `可能是模型无响应或任务陷入死循环。`,
-          ),
+        const err = new Error(
+          `Agent 已 ${Math.round(idle / 1000)} 秒没有任何活动，判定为卡死。` +
+          `可能是模型无响应或任务陷入死循环。`,
         );
+        err.timedOut = true;
+        err.idleTimeout = true;
+        finish(reject, err);
         return;
       }
       if (total >= totalMs) {
-        finish(
-          reject,
-          new Error(`任务执行超过 ${Math.round(totalMs / 60000)} 分钟上限。`),
-        );
+        const err = new Error(`任务执行超过 ${Math.round(totalMs / 60000)} 分钟上限。`);
+        err.timedOut = true;
+        finish(reject, err);
       }
-    }, 5000); // 5 秒检查一次，开销可忽略
-
-    // 超时时主动中断会话，避免后台继续烧 token
-    const origFinish = finish;
-    const finishWithAbort = (fn, arg) => {
-      if (settled) return;
-      try {
-        // 只有失败路径才中断
-        if (fn === reject && promise?.abort) promise.abort();
-      } catch { /* 忽略 */ }
-      origFinish(fn, arg);
-    };
+    }, Math.min(5000, Math.max(50, Math.floor(idleMs / 2)))); // 默认 5 秒检查一次，小超时测试可及时触发
 
     Promise.resolve(promise).then(
-      (v) => finishWithAbort(resolve, v),
-      (e) => finishWithAbort(reject, e),
+      (v) => finish(resolve, v),
+      (e) => finish(reject, e),
     );
   });
 }

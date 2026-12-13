@@ -2,8 +2,11 @@ package handler
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+
+	"milobid-web/internal/service/agent"
 )
 
 func TestOutlineWordLimitsUseDatabaseIntegers(t *testing.T) {
@@ -72,5 +75,69 @@ func TestContentMarkDoneClearsFindRunning(t *testing.T) {
 	h.MarkDone("c1", "error")
 	if h.findRunning("content-generation") != "" {
 		t.Fatal("content lock not cleared")
+	}
+}
+
+func TestOutlineProgressTrackerAdvancesWithinStageAndAcrossStages(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	tracker := newOutlineProgressTracker()
+	tracker.now = func() time.Time { return now }
+
+	// Stage 0 start should immediately move off 5% to 10%.
+	p, msg, ok := tracker.consume(agent.TaskEvent{
+		Type: "stage_start",
+		Data: json.RawMessage(`{"stageId":"score-analysis","stageIndex":0,"stageCount":5}`),
+	})
+	if !ok || p != 10 || msg != "分析技术评分要求" {
+		t.Fatalf("stage 0 start = (%d, %q, %t), want (10, 分析技术评分要求, true)", p, msg, ok)
+	}
+
+	// Tool call within throttling window is skipped unless urgent.
+	now = now.Add(500 * time.Millisecond)
+	if _, _, ok := tracker.consume(agent.TaskEvent{
+		Type: "tool_start",
+		Data: json.RawMessage(`{"toolName":"read","args":{"path":"评分办法与投标要求.md"}}`),
+	}); ok {
+		t.Fatal("expected non-urgent tool_start inside throttle window to be skipped")
+	}
+
+	// After throttle window, tool_start advances progress and reports activity.
+	now = now.Add(2 * time.Second)
+	p, msg, ok = tracker.consume(agent.TaskEvent{
+		Type: "tool_start",
+		Data: json.RawMessage(`{"toolName":"read","args":{"path":"评分办法与投标要求.md"}}`),
+	})
+	if !ok || p != 11 || !strings.Contains(msg, "评分办法与投标要求") {
+		t.Fatalf("tool_start read = (%d, %q, %t)", p, msg, ok)
+	}
+
+	// Writing stage artifact is urgent and advances even without waiting.
+	p, msg, ok = tracker.consume(agent.TaskEvent{
+		Type: "tool_start",
+		Data: json.RawMessage(`{"toolName":"write","args":{"path":"score-analysis.md"}}`),
+	})
+	if !ok || p != 12 || !strings.Contains(msg, "写入技术评分分析") {
+		t.Fatalf("tool_start write = (%d, %q, %t)", p, msg, ok)
+	}
+
+	// Retries are urgent and never exceed stage ceiling (24 for stage 0 of 5).
+	for range 20 {
+		now = now.Add(2 * time.Second)
+		p, msg, ok = tracker.consume(agent.TaskEvent{
+			Type: "model_retry_start",
+			Data: json.RawMessage(`{}`),
+		})
+		if !ok || p > 24 || !strings.Contains(msg, "模型服务繁忙") {
+			t.Fatalf("retry event = (%d, %q, %t)", p, msg, ok)
+		}
+	}
+
+	// Stage 1 start jumps to 26%.
+	p, msg, ok = tracker.consume(agent.TaskEvent{
+		Type: "stage_start",
+		Data: json.RawMessage(`{"stageId":"initial-outline","stageIndex":1,"stageCount":5}`),
+	})
+	if !ok || p != 26 || msg != "编制一级目录" {
+		t.Fatalf("stage 1 start = (%d, %q, %t), want (26, 编制一级目录, true)", p, msg, ok)
 	}
 }

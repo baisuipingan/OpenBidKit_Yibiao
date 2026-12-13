@@ -48,8 +48,11 @@ func generationStages(opts StartOptions) []agent.Stage {
 	}
 	scoreNote := "本任务按招标文件要求组织目录，不建立评分分组。"
 	if !opts.NoTechnicalScoreMode && opts.Mode != "standalone-business" {
-		add("score-analysis", AnalysisFile,
-			"读取招标原文，逐条记录技术评分事项、分值、定位及强制标题，按内容关系分组。缺少评分表时如实记录。输出 Markdown。")
+		scoreTask := "读取招标原文，逐条记录技术评分事项、分值、定位及强制标题，按内容关系分组。缺少评分表时如实记录。输出 Markdown。"
+		if strings.TrimSpace(opts.BidRequirements) != "" {
+			scoreTask = "工作区已提供经人工核对的「评分办法与投标要求.md」。先直接读取该文件，以其技术评分事项、分值及强制要求为主干整理分组；仅当其中缺少强制章节标题或原文定位时，再用 grep 在 tender.md 中按需检索补充，无需通读整份 tender.md。缺少评分表时如实记录。输出 Markdown。"
+		}
+		add("score-analysis", AnalysisFile, scoreTask)
 		scoreNote = "结合 score-analysis.md 中的评分分组、事项与原文引用。"
 	}
 	const schema = `目录 JSON 形状为 {"project_name":"招标项目名称","outline":[{"title":"章节名称","description":"本章应答要点","content_mode":"ai-generate","children":[]}] }。
