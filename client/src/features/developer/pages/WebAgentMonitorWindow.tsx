@@ -7,7 +7,7 @@ import {
   loadAgentMonitor,
   loadAgentMonitorTask,
   downloadAgentMonitorOutput,
-  PROJECT_KEY,
+  projectStorageKey,
   subscribeAgentMonitor,
   type AgentMonitorTaskDetail,
   type AgentMonitorTimelineEvent,
@@ -241,7 +241,7 @@ function watchProject(onChange: () => void) {
       window.location.reload();
       return;
     }
-    if (event.key === PROJECT_KEY) onChange();
+    if (event.key === projectStorageKey()) onChange();
   };
   window.addEventListener('storage', onStorage);
   return () => window.removeEventListener('storage', onStorage);

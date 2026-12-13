@@ -27,10 +27,10 @@ func (h *Public) Register(g *echo.Group) {
 // BootstrapInfo 是登录页需要的前置信息。
 type BootstrapInfo struct {
 	// TenantID 单租户部署时直接给出，前端不必手填。
-	// 多租户部署为空，登录页需用户输入租户标识。
+	// 多租户部署为空，登录时根据账号自动定位。
 	TenantID   string `json:"tenantId"`
 	TenantName string `json:"tenantName"`
-	// MultiTenant 为 true 表示需要用户指定租户
+	// MultiTenant 为 true 表示有多个独立工作区
 	MultiTenant bool `json:"multiTenant"`
 	// AppName 站点名称，便于白标部署
 	AppName string `json:"appName"`

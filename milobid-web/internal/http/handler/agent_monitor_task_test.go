@@ -87,7 +87,9 @@ func TestAgentMonitorTaskScopesPublishedOutputs(t *testing.T) {
 	createTenant(tenant)
 	createTenant(otherTenant)
 	owner, otherOwner, tenantOwner := uuid.New(), uuid.New(), uuid.New()
-	for user, scope := range map[uuid.UUID]uuid.UUID{owner: tenant, otherOwner: tenant, tenantOwner: otherTenant} {
+	otherWorkspace := uuid.New()
+	createTenant(otherWorkspace)
+	for user, scope := range map[uuid.UUID]uuid.UUID{owner: tenant, otherOwner: otherWorkspace, tenantOwner: otherTenant} {
 		exec("INSERT INTO users (id, tenant_id, email, password_hash) VALUES ($1, $2, $3, 'fixture')", user, scope, user.String()+"@example.invalid")
 	}
 	project, otherProject, tenantProject := uuid.New(), uuid.New(), uuid.New()

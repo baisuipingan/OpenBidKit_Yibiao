@@ -169,7 +169,11 @@ type createProjectRequest struct {
 
 // Create 创建项目。
 func (p *Project) Create(c echo.Context) error {
-	tenantStr, _ := identity(c)
+	tenantStr, userStr := identity(c)
+	userID, err := uuid.Parse(userStr)
+	if err != nil {
+		return httpx.Unauthorized("账号标识非法")
+	}
 	tenantID, err := uuid.Parse(tenantStr)
 	if err != nil {
 		return httpx.Unauthorized("租户标识非法")
@@ -189,8 +193,9 @@ func (p *Project) Create(c echo.Context) error {
 	}
 
 	created, err := p.q.CreateProject(c.Request().Context(), store.CreateProjectParams{
-		TenantID: tenantID,
-		Name:     name,
+		TenantID:  tenantID,
+		Name:      name,
+		CreatedBy: &userID,
 	})
 	if err != nil {
 		return httpx.Internal(fmt.Errorf("创建项目失败: %w", err))

@@ -22,9 +22,12 @@ const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 // ---------- 令牌管理 ----------
 
 const TOKEN_KEY = 'yb_access_token';
+const USER_KEY = 'yb_user';
+let sessionOwner = typeof localStorage === 'undefined' ? null : localStorage.getItem(USER_KEY);
 const REFRESH_KEY = 'yb_refresh_token';
 
 export function getAccessToken(): string {
+  if (sessionOwner !== localStorage.getItem(USER_KEY)) return '';
   return localStorage.getItem(TOKEN_KEY) || '';
 }
 
@@ -58,7 +61,28 @@ export function isDemoAuthBypass(): boolean {
   return demoAuthBypass;
 }
 
-export function setTokens(access: string, refresh: string) {
+// 账号切换时重置内存中的项目、上传队列与页面状态，其他标签页同步重新校验身份。
+export function startWebSession(user: WebSessionUser, access: string, refresh: string) {
+  clearProject();
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_KEY);
+  sessionOwner = JSON.stringify({ id: user.id, tenantId: user.tenantId, role: user.role });
+  localStorage.setItem(USER_KEY, sessionOwner);
+  localStorage.removeItem('yb_tenant_id');
+  setTokens(access, refresh);
+}
+
+export function watchWebSession() {
+  const onStorage = (event: StorageEvent) => {
+    if ((event.key === USER_KEY || event.key === null) && sessionOwner !== localStorage.getItem(USER_KEY)) {
+      window.location.reload();
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
+}
+
+function setTokens(access: string, refresh: string) {
   localStorage.setItem(TOKEN_KEY, access);
   localStorage.setItem(REFRESH_KEY, refresh);
 
@@ -75,8 +99,13 @@ export function setTokens(access: string, refresh: string) {
 }
 
 export function clearTokens() {
+  if (sessionOwner !== localStorage.getItem(USER_KEY)) return;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(REFRESH_KEY);
+  sessionOwner = null;
+  localStorage.removeItem(USER_KEY);
+  localStorage.removeItem('yb_tenant_id');
+  sessionStorage.removeItem('milobid.reviewTab');
 
   // 退出登录必须断开 SSE，否则会用旧 token 继续收事件
   eventSource?.close();
@@ -87,18 +116,30 @@ export function clearTokens() {
 /** 当前项目 ID。技术方案等业务接口需要它做作用域隔离。 */
 export const PROJECT_KEY = 'yb_current_project';
 
+export function projectStorageKey(): string {
+  return `${PROJECT_KEY}:${workspaceKey()}`;
+}
+
+function workspaceKey(): string {
+  if (!sessionOwner) return 'anonymous';
+  try {
+    const { tenantId, id } = JSON.parse(sessionOwner);
+    return `${tenantId}:${id}`;
+  } catch { return 'anonymous'; }
+}
+
 export function getProjectId(): string {
-  return localStorage.getItem(PROJECT_KEY) || '';
+  return localStorage.getItem(projectStorageKey()) || '';
 }
 
 export function setProjectId(id: string) {
-  localStorage.setItem(PROJECT_KEY, id);
+  localStorage.setItem(projectStorageKey(), id);
   window.dispatchEvent(new Event('milobid:project-changed'));
 }
 
 export function onWebProjectChange(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (event.key === PROJECT_KEY || event.key === null) listener();
+    if (event.key === projectStorageKey() || event.key === null) listener();
   };
   window.addEventListener('milobid:project-changed', listener);
   window.addEventListener('storage', onStorage);
@@ -116,7 +157,7 @@ export function notifyProjectUpdated() {
 /** 当前项目内活跃方案/文本 ID（按项目维度隔离存储）。 */
 function docStorageKey(projectId?: string): string {
   const pid = projectId || getProjectId();
-  return pid ? `yb_current_document_${pid}` : 'yb_current_document';
+  return `yb_current_document:${workspaceKey()}:${pid}`;
 }
 
 export function getDocumentId(projectId?: string): string {
@@ -265,6 +306,7 @@ export async function ensureProjectValid(): Promise<string> {
 /** 清除项目（切换账号时调用）。 */
 export function clearProject() {
   localStorage.removeItem(PROJECT_KEY);
+  localStorage.removeItem(projectStorageKey());
   projectReady = null;
   window.dispatchEvent(new Event('milobid:project-changed'));
 }
@@ -294,12 +336,13 @@ interface Envelope<T> {
 let refreshPromise: Promise<boolean> | null = null;
 
 async function tryRefresh(): Promise<boolean> {
+  if (sessionOwner !== localStorage.getItem(USER_KEY)) return false;
   if (refreshPromise) return refreshPromise;
+  const refresh = localStorage.getItem(REFRESH_KEY);
+  if (!refresh) return false;
 
+  const owner = sessionOwner;
   refreshPromise = (async () => {
-    const refresh = localStorage.getItem(REFRESH_KEY);
-    if (!refresh) return false;
-
     try {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST',
@@ -311,6 +354,8 @@ async function tryRefresh(): Promise<boolean> {
       const body = (await res.json()) as Envelope<{ accessToken: string; refreshToken: string }>;
       if (!body.ok || !body.data) return false;
 
+      if (owner !== sessionOwner || owner !== localStorage.getItem(USER_KEY)) return false;
+      if (refresh !== localStorage.getItem(REFRESH_KEY)) return !!getAccessToken();
       setTokens(body.data.accessToken, body.data.refreshToken);
       return true;
     } catch {
@@ -360,8 +405,7 @@ export async function logoutWeb() {
   await request('/auth/logout', { refreshToken });
   clearTokens();
   clearProject();
-  localStorage.removeItem('yb_user');
-  onUnauthorized?.();
+  window.location.reload();
 }
 
 async function requestWithMethod<T>(
@@ -397,7 +441,8 @@ async function requestWithMethod<T>(
     const pid = opts?.projectId ?? await ensureProject();
     if (pid) {
       headers['X-Project-Id'] = pid;
-      const did = getDocumentId(pid);
+      // 文稿列表和切换操作只依赖项目，允许从已删除的缓存文稿恢复。
+      const did = path.startsWith('/documents') ? '' : getDocumentId(pid);
       if (did) headers['X-Document-Id'] = did;
     }
   }

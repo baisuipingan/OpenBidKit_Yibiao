@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -51,16 +52,18 @@ func EnsureDefaults(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config,
 		log.Info("已创建默认租户", slog.String("tenant_id", tenant.ID.String()))
 	}
 
-	// 配置里显式指定了默认租户则以其为准（防止指向已删除的租户）
-	if cfg.Auth.DefaultTenantID != "" && cfg.Auth.DefaultTenantID != tenant.ID.String() {
-		log.Warn("DEFAULT_TENANT_ID 与默认租户不一致，以配置为准",
-			slog.String("config", cfg.Auth.DefaultTenantID),
-			slog.String("actual", tenant.ID.String()),
-		)
+	rows, err := pool.Query(ctx, `SELECT id FROM tenants WHERE status='active'`)
+	if err != nil {
+		return fmt.Errorf("查询工作区失败: %w", err)
 	}
-
-	if err := ensureExportTemplates(ctx, pool, tenant.ID); err != nil {
-		return fmt.Errorf("初始化导出模板失败: %w", err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := ensureExportTemplates(ctx, pool, id); err != nil {
+			return fmt.Errorf("初始化导出模板失败: %w", err)
+		}
 	}
 
 	_, err = q.GetUserByEmail(ctx, store.GetUserByEmailParams{

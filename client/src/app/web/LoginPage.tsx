@@ -2,51 +2,21 @@
  * milobid Web 版登录页（方案三：清透现代蓝灰分栏设计）。
  * 只在 Web 模式下渲染，由 AuthGate 控制是否显示。
  */
-import { useEffect, useState, type FormEvent } from 'react';
-import { clearProject, setTokens } from '../../shared/bridge/web';
-import type { WebSessionUser } from '../../shared/bridge/webSession';
+import { useState, type FormEvent } from 'react';
+import { startWebSession } from '../../shared/bridge/web';
 import milobidLogoUrl from '../../../assets/brand/milobid-logo.png';
 
 interface LoginPageProps {
-  onSuccess: (user: WebSessionUser) => void;
+  onSuccess: () => void;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
-interface BootstrapInfo {
-  tenantId: string;
-  tenantName: string;
-  multiTenant: boolean;
-  appName: string;
-}
-
 export default function LoginPage({ onSuccess }: LoginPageProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [tenantId, setTenantId] = useState(localStorage.getItem('yb_tenant_id') || '');
-  const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch(`${API_BASE}/public/bootstrap`)
-      .then((res) => res.json())
-      .then((body) => {
-        if (cancelled || !body?.ok) return;
-        const info = body.data as BootstrapInfo;
-        setBootstrap(info);
-        if (info.tenantId) setTenantId(info.tenantId);
-        if (info.multiTenant) setShowAdvanced(true);
-      })
-      .catch(() => {
-        // 拉取失败不阻塞登录
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -57,7 +27,7 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
       const res = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, tenantId: tenantId || undefined }),
+        body: JSON.stringify({ email: email.trim(), password }),
       });
 
       const body = await res.json().catch(() => null);
@@ -68,12 +38,8 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
       }
 
       const { accessToken, refreshToken, user } = body.data;
-      clearProject();
-      localStorage.setItem('yb_tenant_id', user.tenantId);
-      localStorage.setItem('yb_user', JSON.stringify(user));
-      setTokens(accessToken, refreshToken);
-
-      onSuccess(user);
+      startWebSession(user, accessToken, refreshToken);
+      onSuccess();
     } catch (e) {
       setError(e instanceof Error ? e.message : '网络连接失败');
     } finally {
@@ -147,12 +113,8 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
           </div>
 
           <div className="yb-login-head">
-            <h2>登录 {bootstrap?.appName && bootstrap.appName !== '标书工作台' ? bootstrap.appName : 'MiloBid'}</h2>
-            <p>
-              {bootstrap?.multiTenant
-                ? '输入账号进入您的 MiloBid AI 标书制作平台'
-                : `登录 ${bootstrap?.tenantName ? `${bootstrap.tenantName} ` : ''}工作区，开启智能编标`}
-            </p>
+            <h2>登录 MiloBid</h2>
+            <p>登录后自动进入你的独立工作区</p>
           </div>
 
           <label className="yb-login-field">
@@ -178,26 +140,6 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
               required
             />
           </label>
-
-          {showAdvanced ? (
-            <label className="yb-login-field">
-              <span>工作区标识（租户 ID）</span>
-              <input
-                type="text"
-                value={tenantId}
-                onChange={(e) => setTenantId(e.target.value)}
-                placeholder="默认工作区可留空"
-              />
-            </label>
-          ) : (
-            <button
-              type="button"
-              className="yb-login-link"
-              onClick={() => setShowAdvanced(true)}
-            >
-              切换其他工作区
-            </button>
-          )}
 
           {error ? <div className="yb-login-error" role="alert">{error}</div> : null}
 

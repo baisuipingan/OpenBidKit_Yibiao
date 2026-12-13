@@ -5,6 +5,7 @@ import {
   loadWebSession,
   setDemoAuthBypass,
   setUnauthorizedHandler,
+  watchWebSession,
 } from '../../shared/bridge/web';
 import { WebSessionContext, type WebSessionUser } from '../../shared/bridge/webSession';
 import LoginPage from './LoginPage';
@@ -20,6 +21,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!web) return;
+    const stopWatching = watchWebSession();
     const controller = new AbortController();
     const { signal } = controller;
     const requireLogin = () => {
@@ -50,6 +52,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     })();
 
     return () => {
+      stopWatching();
       controller.abort();
       setUnauthorizedHandler(null);
     };
@@ -60,7 +63,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     return <WebSessionContext.Provider value={session.user}>{children}</WebSessionContext.Provider>;
   }
   if (session.status === 'need-login') {
-    return <LoginPage onSuccess={(user) => setSession({ status: 'ready', user })} />;
+    return <LoginPage onSuccess={() => window.location.reload()} />;
   }
   return (
     <div className="yb-login-page">

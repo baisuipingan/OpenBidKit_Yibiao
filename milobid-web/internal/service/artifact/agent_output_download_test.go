@@ -32,16 +32,16 @@ func TestGetAgentTaskOutputUsesCompleteOwnerScope(t *testing.T) {
 	}
 	defer pool.Close()
 
-	tenantID, otherTenantID := uuid.New(), uuid.New()
+	tenantID, otherTenantID, ownerTenantID := uuid.New(), uuid.New(), uuid.New()
 	ownerID, otherOwnerID := uuid.New(), uuid.New()
 	projectID, otherProjectID := uuid.New(), uuid.New()
 	taskID, otherTaskID := uuid.New(), uuid.New()
-	for _, tenantID := range []uuid.UUID{tenantID, otherTenantID} {
+	for _, tenantID := range []uuid.UUID{tenantID, otherTenantID, ownerTenantID} {
 		if _, err := pool.Exec(ctx, "INSERT INTO tenants (id, slug, name) VALUES ($1,$2,'agent output test')", tenantID, tenantID.String()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for userID, tenantID := range map[uuid.UUID]uuid.UUID{ownerID: tenantID, otherOwnerID: tenantID} {
+	for userID, tenantID := range map[uuid.UUID]uuid.UUID{ownerID: tenantID, otherOwnerID: ownerTenantID} {
 		if _, err := pool.Exec(ctx, "INSERT INTO users (id,tenant_id,email,password_hash) VALUES ($1,$2,$3,'fixture')", userID, tenantID, userID.String()+"@example.invalid"); err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ func TestGetAgentTaskOutputUsesCompleteOwnerScope(t *testing.T) {
 			return
 		}
 		defer cleanup.Close()
-		if _, err := cleanup.Exec(context.Background(), "DELETE FROM tenants WHERE id = ANY($1)", []uuid.UUID{tenantID, otherTenantID}); err != nil {
+		if _, err := cleanup.Exec(context.Background(), "DELETE FROM tenants WHERE id = ANY($1)", []uuid.UUID{tenantID, otherTenantID, ownerTenantID}); err != nil {
 			t.Error(err)
 		}
 	})

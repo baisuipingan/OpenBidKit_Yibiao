@@ -445,7 +445,7 @@ func New(d Deps) (*echo.Echo, func()) {
 	consistencyRunner := consistency.NewRunner(agentSvc, d.Logger)
 
 	// --- 装配 handler ---
-	authH := handler.NewAuth(authSvc, d.Config.Auth.DefaultTenantID, d.Pool)
+	authH := handler.NewAuth(authSvc)
 
 	// 演示旁路：解析默认管理员身份。失败则启动失败，避免半开半关。
 	var demoIdentity *auth.DemoIdentity
@@ -604,6 +604,7 @@ func New(d Deps) (*echo.Echo, func()) {
 	api := e.Group("/api")
 	api.Use(middleware.Auth(authMgr, demoIdentity))
 	api.Use(middleware.ProjectScope())
+	api.Use(middleware.WorkspaceScope(d.Pool))
 
 	// 当前用户
 	api.GET("/auth/me", authH.Me)

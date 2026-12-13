@@ -4,7 +4,7 @@
 //
 //	go run ./cmd/cli create-project --tenant <slug> --name "项目名"
 //	go run ./cmd/cli list-projects --tenant <slug>
-//	go run ./cmd/cli create-user --tenant <slug> --email x@y --password zzz
+//	go run ./cmd/cli create-user [--tenant <新工作区标识>] --email x@y --password zzz
 //
 // 生产环境不应该用这个工具管理数据，只用于开发期快速验证。
 package main
@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"milobid-web/internal/auth"
+	"milobid-web/internal/bootstrap"
 	"milobid-web/internal/config"
 	"milobid-web/internal/store"
 )
@@ -55,9 +56,9 @@ func main() {
 	case "list-projects":
 		cmdListProjects(ctx, q, os.Args[2:])
 	case "create-user":
-		cmdCreateUser(ctx, q, cfg, os.Args[2:])
+		cmdCreateUser(ctx, pool, cfg, os.Args[2:])
 	case "list-tenants":
-		cmdListTenants(ctx, q)
+		cmdListTenants(ctx, pool)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -71,7 +72,7 @@ func usage() {
 用法:
   cli create-project --tenant <slug> --name <名称> [--code <编号>] [--desc <描述>]
   cli list-projects  --tenant <slug>
-  cli create-user    --tenant <slug> --email <邮箱> --password <密码> [--name <昵称>] [--role <角色>]
+  cli create-user    [--tenant <新工作区标识>] --email <邮箱> --password <密码> [--name <昵称>] [--role <角色>]
   cli list-tenants
 
 环境变量同服务端（DATABASE_URL 等）。
@@ -155,24 +156,23 @@ func cmdListProjects(ctx context.Context, q *store.Queries, args []string) {
 	}
 }
 
-func cmdCreateUser(ctx context.Context, q *store.Queries, cfg *config.Config, args []string) {
+func cmdCreateUser(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config, args []string) {
 	fs := flag.NewFlagSet("create-user", flag.ExitOnError)
-	tenantSlug := fs.String("tenant", "default", "租户 slug")
+	tenantSlug := fs.String("tenant", "", "新工作区标识，留空自动生成")
 	email := fs.String("email", "", "邮箱（必填）")
 	password := fs.String("password", "", "密码（必填，至少 8 位）")
 	name := fs.String("name", "", "显示名")
 	role := fs.String("role", "member", "角色: owner|admin|member")
 	_ = fs.Parse(args)
 
+	*email = strings.TrimSpace(*email)
 	if *email == "" || *password == "" {
 		fatal("--email 和 --password 必填")
 	}
 
-	tenant, err := q.GetTenantBySlug(ctx, *tenantSlug)
-	if err != nil {
-		fatal("找不到租户 %q: %v", *tenantSlug, err)
+	if *tenantSlug == "" {
+		*tenantSlug = "personal-" + uuid.NewString()
 	}
-
 	mgr := auth.NewManager(cfg.Auth)
 	hash, err := mgr.HashPassword(*password)
 	if err != nil {
@@ -184,29 +184,52 @@ func cmdCreateUser(ctx context.Context, q *store.Queries, cfg *config.Config, ar
 		display = *email
 	}
 
-	u, err := q.CreateUser(ctx, store.CreateUserParams{
-		TenantID:           tenant.ID,
-		Email:              *email,
-		DisplayName:        display,
-		PasswordHash:       hash,
-		Role:               *role,
-		Status:             "active",
-		MustChangePassword: false,
+	var u store.User
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		tenant, err := q.CreateTenant(ctx, store.CreateTenantParams{Slug: *tenantSlug, Name: display + "工作区", Settings: []byte(`{}`)})
+		if err != nil {
+			return fmt.Errorf("需使用未占用的工作区标识: %w", err)
+		}
+		if err := bootstrap.InstallExportTemplates(ctx, tx, tenant.ID); err != nil {
+			return err
+		}
+		u, err = q.CreateUser(ctx, store.CreateUserParams{
+			TenantID:           tenant.ID,
+			Email:              *email,
+			DisplayName:        display,
+			PasswordHash:       hash,
+			Role:               *role,
+			Status:             "active",
+			MustChangePassword: false,
+		})
+		return err
 	})
 	if err != nil {
 		fatal("创建用户失败: %v", err)
 	}
 
-	fmt.Printf("✓ 用户已创建\n  id:    %s\n  email: %s\n  role:  %s\n", u.ID, u.Email, u.Role)
+	fmt.Printf("✓ 用户已创建\n  id:    %s\n  email: %s\n  role:  %s\n  workspace: %s\n", u.ID, u.Email, u.Role, *tenantSlug)
 }
 
-func cmdListTenants(ctx context.Context, q *store.Queries) {
-	t, err := q.GetTenantBySlug(ctx, "default")
+func cmdListTenants(ctx context.Context, pool *pgxpool.Pool) {
+	rows, err := pool.Query(ctx, `SELECT id, slug, name FROM tenants ORDER BY created_at, id`)
 	if err != nil {
 		fatal("查询租户失败: %v", err)
 	}
 	fmt.Printf("%-38s  %-12s  %s\n", "ID", "slug", "名称")
-	fmt.Printf("%-38s  %-12s  %s\n", t.ID, t.Slug, t.Name)
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var slug, name string
+		if err := rows.Scan(&id, &slug, &name); err != nil {
+			fatal("读取工作区失败: %v", err)
+		}
+		fmt.Printf("%-38s  %-12s  %s\n", id, slug, name)
+	}
+	if err := rows.Err(); err != nil {
+		fatal("查询工作区失败: %v", err)
+	}
 }
 
 func fatal(format string, a ...any) {

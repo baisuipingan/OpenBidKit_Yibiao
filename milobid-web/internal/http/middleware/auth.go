@@ -4,6 +4,8 @@ package middleware
 import (
 	"strings"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 
 	"milobid-web/internal/auth"
@@ -96,8 +98,7 @@ func RequireAdministrator(next echo.HandlerFunc) echo.HandlerFunc {
 
 // ProjectScope 从 X-Project-Id 或路径参数读取项目 ID，写入 context。
 //
-// 只做「取出来」这一件事，归属校验由 service 层查库完成
-// （必须验证该项目属于当前租户，否则是越权）。
+// WorkspaceScope 在路由执行业务逻辑前校验归属。
 func ProjectScope() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -136,4 +137,46 @@ func bearerToken(c echo.Context) string {
 		return h[len(prefix):]
 	}
 	return ""
+}
+
+// WorkspaceScope rejects stale identities after reassignment, including still-valid signed tokens.
+// Check the selected project and document in the same round trip as membership.
+func WorkspaceScope(pool *pgxpool.Pool) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			ctx := c.Request().Context()
+			id := auth.IdentityFrom(ctx)
+			project, document := auth.ProjectFrom(ctx), auth.DocumentFrom(ctx)
+			if (project != "" && uuid.Validate(project) != nil) || (document != "" && (project == "" || uuid.Validate(document) != nil)) {
+				return httpx.NotFound("项目或文稿不存在")
+			}
+			var active, allowed bool
+			err := pool.QueryRow(ctx, `SELECT EXISTS (
+     SELECT 1 FROM users u JOIN tenants t ON u.tenant_id=t.id
+     WHERE u.id=$1 AND t.id=$2 AND u.role=$3 AND u.status='active' AND t.status='active'
+   ), ($4::uuid IS NULL OR EXISTS (
+     SELECT 1 FROM projects p WHERE p.tenant_id=$2 AND p.id=$4 AND p.deleted_at IS NULL
+       AND ($5::uuid IS NULL OR EXISTS (
+         SELECT 1 FROM bid_documents d WHERE d.id=$5 AND d.project_id=p.id AND d.tenant_id=p.tenant_id AND d.deleted_at IS NULL
+       ))
+   ))`, id.UserID, id.TenantID, id.Role, optionalScopeID(project), optionalScopeID(document)).Scan(&active, &allowed)
+			if err != nil {
+				return httpx.Internal(err)
+			}
+			if !active {
+				return httpx.Unauthorized("工作区已变更，请重新登录")
+			}
+			if !allowed {
+				return httpx.NotFound("项目或文稿不存在")
+			}
+			return next(c)
+		}
+	}
+}
+
+func optionalScopeID(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
 }

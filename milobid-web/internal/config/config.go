@@ -58,9 +58,6 @@ type AuthConfig struct {
 	SecretsKey      string
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
-	// DefaultTenantID 单租户阶段的默认租户。
-	// 多租户上线后，租户由登录态决定，此值仅用于初始化和开发。
-	DefaultTenantID string
 	// DemoAuthBypass 打开后，未带令牌的请求会以默认管理员身份继续。
 	// 仅用于演示/本地联调，生产环境禁止开启；登录与租户代码仍保留。
 	DemoAuthBypass bool
@@ -163,7 +160,6 @@ func Load() (*Config, error) {
 			SecretsKey:      env("SECRETS_KEY", ""),
 			AccessTokenTTL:  envDuration("ACCESS_TOKEN_TTL", 15*time.Minute),
 			RefreshTokenTTL: envDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
-			DefaultTenantID: env("DEFAULT_TENANT_ID", ""),
 			DemoAuthBypass:  envBool("DEMO_AUTH_BYPASS", false),
 		},
 		Store: StoreConfig{

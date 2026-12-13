@@ -54,15 +54,12 @@ type UserInfo struct {
 }
 
 // Login 校验凭据并签发令牌。
-func (s *AuthService) Login(ctx context.Context, tenantID, email, password, userAgent string, ip netip.Addr) (*LoginResult, error) {
-	if tenantID == "" {
-		return nil, fmt.Errorf("缺少租户标识")
-	}
-
-	u, err := s.q.GetUserByEmail(ctx, store.GetUserByEmailParams{
-		TenantID:   mustUUID(tenantID),
-		EmailLower: strings.ToLower(email),
-	})
+func (s *AuthService) Login(ctx context.Context, email, password, userAgent string, ip netip.Addr) (*LoginResult, error) {
+	var u store.User
+	err := s.pool.QueryRow(ctx, `SELECT u.id, u.tenant_id, u.email, u.display_name, u.password_hash, u.role, u.status, u.must_change_password
+ FROM users u JOIN tenants t ON t.id = u.tenant_id
+ WHERE lower(btrim(u.email)) = lower($1) AND t.status = 'active'`, strings.TrimSpace(email)).Scan(
+		&u.ID, &u.TenantID, &u.Email, &u.DisplayName, &u.PasswordHash, &u.Role, &u.Status, &u.MustChangePassword)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// 不区分「用户不存在」和「密码错误」，避免枚举
@@ -99,7 +96,11 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, userAgent strin
 	if err != nil {
 		return nil, auth.ErrTokenInvalid
 	}
-	if u.Status != "active" {
+	tenant, err := s.q.GetTenantByID(ctx, u.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("查询工作区失败: %w", err)
+	}
+	if tenant.Status != "active" || u.Status != "active" {
 		return nil, auth.ErrAccountDisabled
 	}
 
