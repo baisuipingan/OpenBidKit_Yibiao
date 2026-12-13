@@ -911,9 +911,18 @@
   max-height: none;
   min-height: 0;
   overflow: auto;
+  overflow-wrap: anywhere;
   padding: 22px 24px 28px;
 }
 
+.bid-analysis-output table {
+  width: 100%;
+}
+
+.bid-analysis-output th,
+.bid-analysis-output td {
+  min-width: 5em;
+}
 .bid-analysis-json-table-wrap {
   max-height: none;
   min-height: 0;
